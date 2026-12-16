@@ -131,7 +131,7 @@ class EligibilityQueryIntegrationTest {
         b1State.setActiveCapturedAt(now.minus(30, ChronoUnit.MINUTES));
         b1State.setActiveValidFrom(validFrom);
         b1State.setActiveValidTo(validTo);
-        b1State.setSourceStatus("OK");
+        b1State.setSourceStatus("VALID");
         scopeStateRepository.save(b1State);
 
         RoomSlotEligibilityEntity elig = new RoomSlotEligibilityEntity();
@@ -270,7 +270,7 @@ class EligibilityQueryIntegrationTest {
         futureState.setActiveCapturedAt(Instant.now());
         futureState.setActiveValidFrom(Instant.now().plus(2, ChronoUnit.HOURS));
         futureState.setActiveValidTo(Instant.now().plus(4, ChronoUnit.HOURS));
-        futureState.setSourceStatus("OK");
+        futureState.setSourceStatus("VALID");
         scopeStateRepository.save(futureState);
 
         mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/eligibility")
@@ -295,7 +295,7 @@ class EligibilityQueryIntegrationTest {
         expiredState.setActiveCapturedAt(Instant.now().minus(5, ChronoUnit.HOURS));
         expiredState.setActiveValidFrom(Instant.now().minus(4, ChronoUnit.HOURS));
         expiredState.setActiveValidTo(Instant.now().minus(1, ChronoUnit.HOURS));
-        expiredState.setSourceStatus("OK");
+        expiredState.setSourceStatus("VALID");
         scopeStateRepository.save(expiredState);
 
         mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/eligibility")

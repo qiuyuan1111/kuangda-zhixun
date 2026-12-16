@@ -191,8 +191,13 @@ public class EligibilityQueryUseCase {
         }
 
         List<Map<String, Object>> unavailableScopes = scopeStates.stream()
-                .filter(s -> EligibilityPolicy.REASON_SOURCE_UNAVAILABLE.equals(s.getSourceStatus()))
                 .filter(s -> filterBuildingId == null || filterBuildingId.equals(s.getBuildingId()))
+                .peek(s -> {
+                    String sKey = scopeKey(s.getCampus(), s.getBuildingId(), s.getVenueCategory());
+                    snapshotFingerprints.putIfAbsent("scope:" + sKey,
+                            s.getVersion() + ":" + s.getSourceStatus() + ":" + s.getActiveNoticeVersion());
+                })
+                .filter(s -> EligibilityPolicy.REASON_SOURCE_UNAVAILABLE.equals(s.getSourceStatus()))
                 .sorted(Comparator.comparing(NoticeScopeStateEntity::getBuildingId)
                         .thenComparing(NoticeScopeStateEntity::getVenueCategory))
                 .map(s -> {
