@@ -51,7 +51,8 @@ class CandidateQueryServiceTest {
         monitor = new FakeMonitor();
         governance = new FakeGovernance();
         properties = new SearchProperties();
-        service = new CandidateQueryService(resource, monitor, governance, properties);
+        service = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
     }
 
     private static RoomEligibility room(String roomId, String building, String eligibility, boolean closed, String category) {
@@ -224,10 +225,18 @@ class CandidateQueryServiceTest {
                 () -> service.query(new CandidateQuery(DATE, "S11", null, 0, null, 1, 20), TRACE));
         assertEquals(40001, ex.getErrorCode().getCode());
 
-        // S3 可由 A 规则映射；A 规则未列出的 S1 使用冻结默认口径。
+        // A 返回非空映射但缺 S1：不得回落硬编码默认口径，仍按 40001 处理。
+        BizException missing = assertThrows(BizException.class,
+                () -> service.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, missing.getErrorCode().getCode());
+
+        // 仅当 A 规则未返回 doubleSlots（空映射）时使用冻结默认口径（新建服务避开已缓存的非空映射）。
+        resource.mapping = new OpeningSlotMapping(Map.of());
+        CandidateQueryService freshService = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
         resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
         monitor.frames.put("J1-306", freshFrame("J1-306", 12));
-        RoomListResult s1 = service.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE);
+        RoomListResult s1 = freshService.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE);
         assertEquals("S1-S2", s1.items().get(0).noticeSlot());
     }
 
@@ -292,6 +301,30 @@ class CandidateQueryServiceTest {
         assertTrue(result.items().stream().allMatch(c -> c.recommendableFree() == null
                 && c.stale() == StaleState.UNKNOWN));
         assertTrue(elapsedMs < 1500, "query should stop at the budget, elapsed=" + elapsedMs + "ms");
+    }
+
+    @Test
+    void concurrentCacheMissesShareOneUpstreamRead() throws Exception {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        monitor.delayMs = 200;
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<RoomListResult> call = () -> service.query(query(null, 0, null, 1, 20), TRACE);
+            java.util.concurrent.Future<RoomListResult> first = pool.submit(call);
+            Thread.sleep(30);
+            java.util.concurrent.Future<RoomListResult> second = pool.submit(call);
+            RoomListResult r1 = first.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            RoomListResult r2 = second.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1, r1.total());
+            assertEquals(1, r2.total());
+            assertEquals(1, resource.eligibilityCalls.get(), "eligibility single-flight");
+            assertEquals(1, monitor.calls.get(), "monitor single-flight");
+            assertEquals(1, governance.calls.get(), "restriction single-flight");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static MonitorFrame freshFrame(String roomId, int available) {

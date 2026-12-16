@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.search.infrastructure.cache;
 
+import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
+
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -7,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 进程内有界 TTL 只读投影缓存：仅缓存成功读取的上游只读投影，不缓存异常。
  * ttlMillis &lt;= 0 表示禁用。条目数超过上限时清理过期条目，仍超限则整体清空（保证内存有界）。
  */
-public final class TtlCache<K, V> {
+public final class TtlCache<K, V> implements ProjectionCache<K, V> {
 
     private record Entry<V>(V value, long expiresAtNanos) {
     }

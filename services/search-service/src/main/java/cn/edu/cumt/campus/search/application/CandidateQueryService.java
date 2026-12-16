@@ -22,11 +22,11 @@ import cn.edu.cumt.campus.search.domain.policy.SeatAvailabilityPolicy;
 import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
-import cn.edu.cumt.campus.search.infrastructure.cache.TtlCache;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import jakarta.annotation.PreDestroy;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -36,6 +36,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -60,18 +62,21 @@ public class CandidateQueryService {
     private final GovernanceQueryPort governanceQueryPort;
     private final SearchProperties properties;
     private final BoundedCallRunner callRunner;
-    private final TtlCache<String, EligibilitySnapshot> eligibilityCache;
-    private final TtlCache<String, List<BuildingBrief>> buildingCache;
-    private final TtlCache<LocalDate, Optional<CalendarDay>> calendarCache;
-    private final TtlCache<String, OpeningSlotMapping> openingMappingCache;
-    private final TtlCache<String, Optional<MonitorFrame>> monitorCache;
-    private final TtlCache<String, RestrictionSnapshot> restrictionCache;
+    private final ProjectionCache<String, EligibilitySnapshot> eligibilityCache;
+    private final ProjectionCache<String, List<BuildingBrief>> buildingCache;
+    private final ProjectionCache<LocalDate, Optional<CalendarDay>> calendarCache;
+    private final ProjectionCache<String, OpeningSlotMapping> openingMappingCache;
+    private final ProjectionCache<String, Optional<MonitorFrame>> monitorCache;
+    private final ProjectionCache<String, RestrictionSnapshot> restrictionCache;
+    /** single-flight：同一缓存键的并发未命中只向上游发起一次读取。 */
+    private final ConcurrentHashMap<ProjectionCache<?, ?>, ConcurrentHashMap<Object, CompletableFuture<Object>>> inFlight =
+            new ConcurrentHashMap<>();
 
-    @Autowired
     public CandidateQueryService(ResourceQueryPort resourceQueryPort,
                                  MonitorQueryPort monitorQueryPort,
                                  GovernanceQueryPort governanceQueryPort,
-                                 SearchProperties properties) {
+                                 SearchProperties properties,
+                                 ProjectionCacheFactory cacheFactory) {
         this.resourceQueryPort = resourceQueryPort;
         this.monitorQueryPort = monitorQueryPort;
         this.governanceQueryPort = governanceQueryPort;
@@ -79,12 +84,12 @@ public class CandidateQueryService {
         this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
         SearchProperties.Cache cache = properties.getCache();
         int maxEntries = Math.max(16, cache.getMaxEntries());
-        this.eligibilityCache = new TtlCache<>(secondsToMillis(cache.getEligibilityTtlSeconds()), maxEntries);
-        this.buildingCache = new TtlCache<>(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
-        this.calendarCache = new TtlCache<>(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
-        this.openingMappingCache = new TtlCache<>(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
-        this.monitorCache = new TtlCache<>(secondsToMillis(cache.getMonitorTtlSeconds()), maxEntries);
-        this.restrictionCache = new TtlCache<>(secondsToMillis(cache.getRestrictionTtlSeconds()), maxEntries);
+        this.eligibilityCache = cacheFactory.create(secondsToMillis(cache.getEligibilityTtlSeconds()), maxEntries);
+        this.buildingCache = cacheFactory.create(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
+        this.calendarCache = cacheFactory.create(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
+        this.openingMappingCache = cacheFactory.create(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
+        this.monitorCache = cacheFactory.create(secondsToMillis(cache.getMonitorTtlSeconds()), maxEntries);
+        this.restrictionCache = cacheFactory.create(secondsToMillis(cache.getRestrictionTtlSeconds()), maxEntries);
     }
 
     @PreDestroy
@@ -239,10 +244,7 @@ public class CandidateQueryService {
         OpeningSlotMapping mapping = cached(openingMappingCache, "current", () -> loadOpeningMapping(traceId));
         String periodPair = mapping.periodPairFor(slot);
         if (periodPair == null) {
-            // A 规则未包含该单节时，仅对 A 冻结默认口径的 S1~S10 使用默认近似映射；S11/S12 不得自行扩展。
-            periodPair = OpeningSlotMapping.defaults().periodPairFor(slot);
-        }
-        if (periodPair == null) {
+            // 映射只来自 A 规则（为空时 loadOpeningMapping 已回退冻结默认口径）；非空但缺项按 40001，不猜测。
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的教学时段编号: " + slot);
         }
         return periodPair;
@@ -252,6 +254,7 @@ public class CandidateQueryService {
         try {
             OpeningSlotMapping mapping = resourceQueryPort.getOpeningSlotMapping(traceId);
             if (mapping == null || mapping.isEmpty()) {
+                // 仅当 A 规则未返回 doubleSlots 时使用冻结默认口径（S1~S10）。
                 return OpeningSlotMapping.defaults();
             }
             return mapping;
@@ -285,14 +288,57 @@ public class CandidateQueryService {
                 () -> governanceQueryPort.getRestrictionSnapshot(roomId, layoutVersion, traceId));
     }
 
-    private <K, V> V cached(TtlCache<K, V> cache, K key, Supplier<V> loader) {
+    /**
+     * 同一缓存键的并发未命中只向上游读取一次（single-flight）：首个调用方执行 loader，
+     * 其余并发方等待同一结果；loader 抛出的异常原样传播且不写入缓存。
+     */
+    @SuppressWarnings("unchecked")
+    private <K, V> V cached(ProjectionCache<K, V> cache, K key, Supplier<V> loader) {
+        if (key == null) {
+            return loader.get();
+        }
         Optional<V> hit = cache.get(key);
         if (hit.isPresent()) {
             return hit.get();
         }
-        V value = loader.get();
-        cache.put(key, value);
-        return value;
+        ConcurrentHashMap<Object, CompletableFuture<Object>> perCache =
+                inFlight.computeIfAbsent(cache, c -> new ConcurrentHashMap<>());
+        CompletableFuture<Object> created = new CompletableFuture<>();
+        CompletableFuture<Object> existing = perCache.putIfAbsent(key, created);
+        if (existing != null) {
+            return (V) awaitShared(existing);
+        }
+        try {
+            V value = loader.get();
+            if (value != null) {
+                cache.put(key, value);
+            }
+            created.complete(value);
+            return value;
+        } catch (RuntimeException | Error ex) {
+            created.completeExceptionally(ex);
+            throw ex;
+        } finally {
+            perCache.remove(key, created);
+        }
+    }
+
+    private static Object awaitShared(CompletableFuture<Object> shared) {
+        try {
+            return shared.get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "读取上游只读投影时被中断");
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游只读投影不可用");
+        }
     }
 
     private void validateOpenWeek(LocalDate date, String traceId) {
