@@ -237,6 +237,27 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.ticketNo").value("TK-20261216-0001"));
 
+        // R08 回归验证：expectedTicketVersion 1 -> 2 接受并持久化后，再重放 expectedTicketVersion=1 必须返回 40901
+        mockMvc.perform(post("/api/v1/resource/notice-handovers")
+                        .header("Authorization", "Bearer service-e-token")
+                        .header("Idempotency-Key", "idem-ho-v2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(handoverBody.replace("\"expectedTicketVersion\": 1", "\"expectedTicketVersion\": 2")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ticketNo").value("TK-20261216-0001"));
+
+        org.assertj.core.api.Assertions.assertThat(
+                handoverRepository.findByTicketNo("TK-20261216-0001").orElseThrow().getExpectedTicketVersion()
+        ).isEqualTo(2L);
+
+        mockMvc.perform(post("/api/v1/resource/notice-handovers")
+                        .header("Authorization", "Bearer service-e-token")
+                        .header("Idempotency-Key", "idem-ho-v1-stale")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(handoverBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40901));
+
         // A-API-24: CORRECTED 缺少 correctedNoticeVersion -> 40001
         mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
                         .header("Authorization", "Bearer admin-token")
@@ -244,7 +265,7 @@ class GovernanceAndRulesIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "version": 1,
+                                  "version": 2,
                                   "status": "CORRECTED",
                                   "correctedNoticeVersion": null,
                                   "conclusion": "未提供新版本号"
@@ -253,14 +274,14 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
 
-        // A-API-24: 管理员签收并处置完成
+        // A-API-24: 管理员签收并处置完成（因 expectedTicketVersion 升级过一次，当前 version=2）
         mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
                         .header("Authorization", "Bearer admin-token")
                         .header("Idempotency-Key", "idem-ho-resolve-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "version": 1,
+                                  "version": 2,
                                   "status": "CORRECTED",
                                   "correctedNoticeVersion": "NTC-20261216-000003",
                                   "conclusion": "已通过人工补传更正并发布新版公告"
@@ -277,7 +298,7 @@ class GovernanceAndRulesIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "version": 2,
+                                  "version": 3,
                                   "status": "CLOSED_NO_CHANGE",
                                   "correctedNoticeVersion": null,
                                   "conclusion": "重复处置"

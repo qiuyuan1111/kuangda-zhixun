@@ -98,7 +98,11 @@ public class GovernanceAndRulesUseCase {
         requireRole(RULE_READ_ROLES, "无权读取开放规则");
         OpeningRuleEntity entity;
         if (version != null && !version.isBlank()) {
-            entity = openingRuleRepository.findByRuleVersion(version.trim())
+            String trimmedVersion = version.trim();
+            if (trimmedVersion.length() > 24) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "version 长度超过上限（24）");
+            }
+            entity = openingRuleRepository.findByRuleVersion(trimmedVersion)
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "未找到指定规则版本: " + version));
         } else {
             entity = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc()
@@ -351,6 +355,16 @@ public class GovernanceAndRulesUseCase {
             if (!sameScope || expectedTicketVersion < old.getExpectedTicketVersion()) {
                 throw new BizException(ErrorCode.CONFLICT,
                         "重复移交工单与既有范围或 expectedTicketVersion 冲突: " + ticketNo);
+            }
+            if (expectedTicketVersion > old.getExpectedTicketVersion()) {
+                Map<String, Object> before = buildHandoverReceipt(old);
+                old.setExpectedTicketVersion(expectedTicketVersion);
+                old.setUpdatedAt(Instant.now());
+                old = handoverRepository.saveAndFlush(old);
+                Map<String, Object> updated = buildHandoverReceipt(old);
+                writeAudit("HANDOVER", "UPDATE_HANDOVER_TICKET_VERSION", "HANDOVER", ticketNo, ticketNo, before, updated, principal);
+                idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, updated);
+                return updated;
             }
             Map<String, Object> reused = buildHandoverReceipt(old);
             idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, reused);
