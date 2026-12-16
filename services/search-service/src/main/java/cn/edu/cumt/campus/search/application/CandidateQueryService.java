@@ -8,6 +8,7 @@ import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
 import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
@@ -22,7 +23,10 @@ import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.infrastructure.cache.TtlCache;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -31,13 +35,22 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /**
  * FR-C-001 / FR-C-002 / FR-C-003 / FR-C-004 / FR-C-005 / FR-C-007：
  * 按日期时段的候选教室查询与服务端不可用/失效过滤。
  *
- * <p>数据来源全为只读投影：A IF-A-01（资格与范围来源失败）、B IF-B-02（逐座最新状态）、
- * E IF-E-03（完整布局限制快照）；C 不落库、不跨库访问、不推断资格。</p>
+ * <p>数据来源全为只读投影：A IF-A-01（资格与范围来源失败）、A IF-A-11a（时段映射）、
+ * B IF-B-02（逐座最新状态）、E IF-E-03（完整布局限制快照）；C 不落库、不跨库访问、不推断资格。</p>
+ *
+ * <p>PR #210 评审返工：座位评估有界并发（{@link BoundedCallRunner}）+ 单次查询总耗时预算 + A/B/E 只读投影短 TTL
+ * 进程内缓存；超预算或单侧不可读的教室按未知展示（recommendableFree=null），不折算为 0。</p>
  */
 @Service
 public class CandidateQueryService {
@@ -46,7 +59,15 @@ public class CandidateQueryService {
     private final MonitorQueryPort monitorQueryPort;
     private final GovernanceQueryPort governanceQueryPort;
     private final SearchProperties properties;
+    private final BoundedCallRunner callRunner;
+    private final TtlCache<String, EligibilitySnapshot> eligibilityCache;
+    private final TtlCache<String, List<BuildingBrief>> buildingCache;
+    private final TtlCache<LocalDate, Optional<CalendarDay>> calendarCache;
+    private final TtlCache<String, OpeningSlotMapping> openingMappingCache;
+    private final TtlCache<String, Optional<MonitorFrame>> monitorCache;
+    private final TtlCache<String, RestrictionSnapshot> restrictionCache;
 
+    @Autowired
     public CandidateQueryService(ResourceQueryPort resourceQueryPort,
                                  MonitorQueryPort monitorQueryPort,
                                  GovernanceQueryPort governanceQueryPort,
@@ -55,6 +76,20 @@ public class CandidateQueryService {
         this.monitorQueryPort = monitorQueryPort;
         this.governanceQueryPort = governanceQueryPort;
         this.properties = properties;
+        this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
+        SearchProperties.Cache cache = properties.getCache();
+        int maxEntries = Math.max(16, cache.getMaxEntries());
+        this.eligibilityCache = new TtlCache<>(secondsToMillis(cache.getEligibilityTtlSeconds()), maxEntries);
+        this.buildingCache = new TtlCache<>(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
+        this.calendarCache = new TtlCache<>(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
+        this.openingMappingCache = new TtlCache<>(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
+        this.monitorCache = new TtlCache<>(secondsToMillis(cache.getMonitorTtlSeconds()), maxEntries);
+        this.restrictionCache = new TtlCache<>(secondsToMillis(cache.getRestrictionTtlSeconds()), maxEntries);
+    }
+
+    @PreDestroy
+    public void close() {
+        callRunner.close();
     }
 
     public RoomListResult query(CandidateQuery query, String traceId) {
@@ -62,8 +97,6 @@ public class CandidateQueryService {
         if (slotNo == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "slot 格式非法，应为 S1~S12");
         }
-        String periodPair = SlotPolicy.toPeriodPair(slotNo);
-        String noticeSlot = SlotPolicy.toNoticeSlot(periodPair);
 
         validateOpenWeek(query.date(), traceId);
 
@@ -71,9 +104,12 @@ public class CandidateQueryService {
             validateBuilding(query.building(), traceId);
         }
 
+        String periodPair = resolvePeriodPair(query.slot(), traceId);
+        String noticeSlot = SlotPolicy.toNoticeSlot(periodPair);
+
         EligibilitySnapshot snapshot;
         try {
-            snapshot = resourceQueryPort.listRoomEligibility(query.date(), query.slot(), query.building(), traceId);
+            snapshot = loadEligibility(query.date(), query.slot(), query.building(), traceId);
         } catch (UpstreamUnavailableException ex) {
             // A 资格投影完全不可读且无缓存：无法产生候选列表，按契约返回 50301。
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游资格投影不可用，无法查询候选教室");
@@ -86,12 +122,19 @@ public class CandidateQueryService {
         Duration freshThreshold = Duration.ofSeconds(
                 Math.max(1, properties.getMonitor().getFreshThresholdSeconds()));
 
-        List<RoomCandidate> candidates = new ArrayList<>();
+        List<RoomEligibility> eligibleRooms = new ArrayList<>();
         for (RoomEligibility room : snapshot.items()) {
-            if (!EligibilityPolicy.isAvailable(room, query.date(), periodPair, scopes)) {
-                continue;
+            if (EligibilityPolicy.isAvailable(room, query.date(), periodPair, scopes)) {
+                eligibleRooms.add(room);
             }
-            SeatEvaluation evaluation = evaluateSeats(room.roomId(), now, freshThreshold, traceId);
+        }
+
+        List<SeatEvaluation> evaluations = evaluateSeatsConcurrently(eligibleRooms, now, freshThreshold, traceId);
+
+        List<RoomCandidate> candidates = new ArrayList<>();
+        for (int i = 0; i < eligibleRooms.size(); i++) {
+            RoomEligibility room = eligibleRooms.get(i);
+            SeatEvaluation evaluation = evaluations.get(i);
             candidates.add(new RoomCandidate(
                     room.roomId(),
                     room.buildingId(),
@@ -116,8 +159,9 @@ public class CandidateQueryService {
         String sortRule = sortOption.ruleText();
 
         int total = candidates.size();
-        int fromIndex = Math.min((query.page() - 1) * query.pageSize(), total);
-        int toIndex = Math.min(fromIndex + query.pageSize(), total);
+        long fromLong = ((long) query.page() - 1L) * (long) query.pageSize();
+        int fromIndex = (int) Math.min(fromLong, total);
+        int toIndex = (int) Math.min((long) fromIndex + query.pageSize(), total);
         List<RoomCandidate> pageItems = new ArrayList<>();
         for (RoomCandidate c : candidates.subList(fromIndex, toIndex)) {
             pageItems.add(new RoomCandidate(
@@ -129,10 +173,49 @@ public class CandidateQueryService {
         return new RoomListResult(pageItems, query.page(), query.pageSize(), total, sortRule, scopes);
     }
 
+    private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
+                                                           Instant now,
+                                                           Duration freshThreshold,
+                                                           String traceId) {
+        if (rooms.isEmpty()) {
+            return List.of();
+        }
+        long budgetMs = Math.max(1, properties.getQuery().getTotalBudgetMs());
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        List<Future<SeatEvaluation>> futures = new ArrayList<>(rooms.size());
+        for (RoomEligibility room : rooms) {
+            futures.add(callRunner.submit(() -> evaluateSeats(room.roomId(), now, freshThreshold, traceId)));
+        }
+        List<SeatEvaluation> evaluations = new ArrayList<>(rooms.size());
+        for (Future<SeatEvaluation> future : futures) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                future.cancel(true);
+                evaluations.add(SeatEvaluation.unknown(null, "QUERY_BUDGET_EXCEEDED"));
+                continue;
+            }
+            try {
+                evaluations.add(future.get(remainingNanos, TimeUnit.NANOSECONDS));
+            } catch (TimeoutException ex) {
+                future.cancel(true);
+                evaluations.add(SeatEvaluation.unknown(null, "QUERY_BUDGET_EXCEEDED"));
+            } catch (CancellationException ex) {
+                evaluations.add(SeatEvaluation.unknown(null, "QUERY_BUDGET_EXCEEDED"));
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                evaluations.add(SeatEvaluation.unknown(null, "QUERY_INTERRUPTED"));
+            } catch (ExecutionException ex) {
+                evaluations.add(SeatEvaluation.unknown(null, "EVALUATION_FAILED"));
+            }
+        }
+        return evaluations;
+    }
+
     private SeatEvaluation evaluateSeats(String roomId, Instant now, Duration freshThreshold, String traceId) {
         Optional<MonitorFrame> monitor;
         try {
-            monitor = monitorQueryPort.getLatestState(roomId, traceId);
+            monitor = loadMonitor(roomId, traceId);
         } catch (UpstreamUnavailableException ex) {
             // B 单侧不可读：按未知展示，不折算为 0（BR-C-003）。
             return SeatEvaluation.unknown(null, "MONITOR_UNAVAILABLE");
@@ -144,13 +227,72 @@ public class CandidateQueryService {
         RestrictionSnapshot restrictions = null;
         boolean restrictionsUnavailable = false;
         try {
-            restrictions = governanceQueryPort.getRestrictionSnapshot(
-                    roomId, frame.layoutVersion(), traceId);
+            restrictions = loadRestriction(roomId, frame.layoutVersion(), traceId);
         } catch (UpstreamUnavailableException ex) {
             // E 单侧不可读：限制未知则无法确认未被暂停推荐 → 空座未知，保留 stale 标注。
             restrictionsUnavailable = true;
         }
         return SeatAvailabilityPolicy.evaluate(frame, restrictions, restrictionsUnavailable, now, freshThreshold);
+    }
+
+    private String resolvePeriodPair(String slot, String traceId) {
+        OpeningSlotMapping mapping = cached(openingMappingCache, "current", () -> loadOpeningMapping(traceId));
+        String periodPair = mapping.periodPairFor(slot);
+        if (periodPair == null) {
+            // A 规则未包含该单节时，仅对 A 冻结默认口径的 S1~S10 使用默认近似映射；S11/S12 不得自行扩展。
+            periodPair = OpeningSlotMapping.defaults().periodPairFor(slot);
+        }
+        if (periodPair == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的教学时段编号: " + slot);
+        }
+        return periodPair;
+    }
+
+    private OpeningSlotMapping loadOpeningMapping(String traceId) {
+        try {
+            OpeningSlotMapping mapping = resourceQueryPort.getOpeningSlotMapping(traceId);
+            if (mapping == null || mapping.isEmpty()) {
+                return OpeningSlotMapping.defaults();
+            }
+            return mapping;
+        } catch (UpstreamUnavailableException ex) {
+            // 规则读取失败时无法确认时段映射，不得猜测；按不可用处理。
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "无法读取开放规则时段映射");
+        }
+    }
+
+    private EligibilitySnapshot loadEligibility(LocalDate date, String slot, String building, String traceId) {
+        String key = date + "|" + (slot == null ? "" : slot.trim()) + "|" + (building == null ? "" : building.trim());
+        return cached(eligibilityCache, key,
+                () -> resourceQueryPort.listRoomEligibility(date, slot, building, traceId));
+    }
+
+    private Optional<CalendarDay> loadCalendarDay(LocalDate date, String traceId) {
+        return cached(calendarCache, date, () -> resourceQueryPort.findCalendarDay(date, traceId));
+    }
+
+    private List<BuildingBrief> loadBuildings(String traceId) {
+        return cached(buildingCache, "all", () -> resourceQueryPort.listBuildings(traceId));
+    }
+
+    private Optional<MonitorFrame> loadMonitor(String roomId, String traceId) {
+        return cached(monitorCache, roomId, () -> monitorQueryPort.getLatestState(roomId, traceId));
+    }
+
+    private RestrictionSnapshot loadRestriction(String roomId, Integer layoutVersion, String traceId) {
+        String key = roomId + "|" + layoutVersion;
+        return cached(restrictionCache, key,
+                () -> governanceQueryPort.getRestrictionSnapshot(roomId, layoutVersion, traceId));
+    }
+
+    private <K, V> V cached(TtlCache<K, V> cache, K key, Supplier<V> loader) {
+        Optional<V> hit = cache.get(key);
+        if (hit.isPresent()) {
+            return hit.get();
+        }
+        V value = loader.get();
+        cache.put(key, value);
+        return value;
     }
 
     private void validateOpenWeek(LocalDate date, String traceId) {
@@ -159,7 +301,7 @@ public class CandidateQueryService {
         }
         Optional<CalendarDay> calendarDay;
         try {
-            calendarDay = resourceQueryPort.findCalendarDay(date, traceId);
+            calendarDay = loadCalendarDay(date, traceId);
         } catch (UpstreamUnavailableException ex) {
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "无法校验开放周，上游校历不可用");
         }
@@ -171,7 +313,7 @@ public class CandidateQueryService {
     private void validateBuilding(String building, String traceId) {
         List<BuildingBrief> buildings;
         try {
-            buildings = resourceQueryPort.listBuildings(traceId);
+            buildings = loadBuildings(traceId);
         } catch (UpstreamUnavailableException ex) {
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游楼栋清单不可用");
         }
@@ -181,5 +323,9 @@ public class CandidateQueryService {
         if (!found) {
             throw new BizException(ErrorCode.NOT_FOUND, "楼宇不存在或已停用");
         }
+    }
+
+    private static long secondsToMillis(int seconds) {
+        return seconds <= 0 ? 0L : seconds * 1000L;
     }
 }

@@ -20,11 +20,7 @@ class SlotPolicyTest {
     }
 
     @Test
-    void mapsSlotToPeriodPairAndNoticeSlot() {
-        assertEquals("1-2", SlotPolicy.toPeriodPair(1));
-        assertEquals("1-2", SlotPolicy.toPeriodPair(2));
-        assertEquals("3-4", SlotPolicy.toPeriodPair(3));
-        assertEquals("11-12", SlotPolicy.toPeriodPair(11));
+    void mapsPeriodPairToNoticeSlot() {
         assertEquals("S3-S4", SlotPolicy.toNoticeSlot("3-4"));
         assertEquals("S1-S2", SlotPolicy.toNoticeSlot("1-2"));
         assertNull(SlotPolicy.toNoticeSlot(null));

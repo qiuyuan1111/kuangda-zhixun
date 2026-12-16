@@ -100,4 +100,17 @@ class SeatAvailabilityPolicyTest {
         assertEquals(StaleState.FRESH, ev.stale());
         assertFalse(ev.stale() == StaleState.UNKNOWN);
     }
+
+    @Test
+    void validFrameWithOnlyUnknownSeatStatesIsUnknownNotNullZero() {
+        MonitorFrame f = frame(NOW.minusSeconds(5), seats(
+                new SeatState("P1", SeatState.UNKNOWN, true),
+                new SeatState("P2", SeatState.UNKNOWN, true)
+        ));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f, new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertNull(ev.recommendableFree());
+        assertEquals(StaleState.UNKNOWN, ev.stale());
+        assertEquals("SEAT_STATE_UNKNOWN", ev.reason());
+        assertNotNull(ev.latestCaptureTime());
+    }
 }

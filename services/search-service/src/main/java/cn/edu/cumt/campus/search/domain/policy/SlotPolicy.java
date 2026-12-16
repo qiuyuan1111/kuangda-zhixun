@@ -27,22 +27,6 @@ public final class SlotPolicy {
     }
 
     /**
-     * 单节编号映射到所属双节段（A 口径 1-2 ~ 9-10；S11/S12 按 11-12 处理，待组长确认，见 PR）。
-     */
-    public static String toPeriodPair(int slotNo) {
-        int pairStart = switch (slotNo) {
-            case 1, 2 -> 1;
-            case 3, 4 -> 3;
-            case 5, 6 -> 5;
-            case 7, 8 -> 7;
-            case 9, 10 -> 9;
-            case 11, 12 -> 11;
-            default -> throw new IllegalArgumentException("slot 超出范围: " + slotNo);
-        };
-        return pairStart + "-" + (pairStart + 1);
-    }
-
-    /**
      * 公告适用时段展示口径：双节段 3-4 -> S3-S4（见 module-c.yaml 响应示例）。
      */
     public static String toNoticeSlot(String periodPair) {

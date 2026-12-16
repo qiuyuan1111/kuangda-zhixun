@@ -3,6 +3,7 @@ package cn.edu.cumt.campus.search.domain.port;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -27,4 +28,10 @@ public interface ResourceQueryPort {
      * A-API-20：按日期查询校历映射，用于开放周校验。
      */
     Optional<CalendarDay> findCalendarDay(LocalDate date, String traceId);
+
+    /**
+     * IF-A-11a：读取当前开放规则中的时段映射（slotMapping.doubleSlots）。
+     * 规则未定义任何双节段时返回空映射，由应用层使用 A 冻结的默认口径。
+     */
+    OpeningSlotMapping getOpeningSlotMapping(String traceId);
 }

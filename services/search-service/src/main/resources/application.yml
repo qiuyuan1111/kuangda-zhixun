@@ -30,3 +30,14 @@ campus:
       per-second: ${RATE_LIMIT_PER_SECOND:20}
     open-week:
       enabled: ${OPEN_WEEK_CHECK_ENABLED:true}
+    query:
+      # 座位可推荐性评估的有界并发度与单次查询总耗时预算（超出预算的教室按未知展示）
+      upstream-parallelism: ${QUERY_UPSTREAM_PARALLELISM:16}
+      total-budget-ms: ${QUERY_TOTAL_BUDGET_MS:3000}
+    cache:
+      # 进程内只读投影短 TTL 缓存（秒；0 表示禁用）
+      eligibility-ttl-seconds: ${CACHE_ELIGIBILITY_TTL_SECONDS:5}
+      metadata-ttl-seconds: ${CACHE_METADATA_TTL_SECONDS:300}
+      monitor-ttl-seconds: ${CACHE_MONITOR_TTL_SECONDS:2}
+      restriction-ttl-seconds: ${CACHE_RESTRICTION_TTL_SECONDS:2}
+      max-entries: ${CACHE_MAX_ENTRIES:4096}

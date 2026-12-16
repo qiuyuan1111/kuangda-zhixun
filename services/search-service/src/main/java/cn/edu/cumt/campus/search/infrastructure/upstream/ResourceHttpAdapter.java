@@ -4,6 +4,7 @@ import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
@@ -14,8 +15,11 @@ import org.springframework.stereotype.Component;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -41,6 +45,7 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
         List<UnavailableScope> scopes = new ArrayList<>();
         String snapshotVersion = null;
         int page = 1;
+        boolean truncated = false;
         while (page <= MAX_PAGES) {
             StringBuilder query = new StringBuilder();
             query.append("date=").append(date);
@@ -75,7 +80,14 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
             if (pageSize <= 0 || page * pageSize >= total) {
                 break;
             }
+            if (page == MAX_PAGES) {
+                truncated = true;
+            }
             page++;
+        }
+        if (truncated) {
+            throw new UpstreamUnavailableException(
+                    "IF-A-01 分页超过上限 " + MAX_PAGES + " 页，拒绝返回不完整资格清单");
         }
         return new EligibilitySnapshot(items, scopes, snapshotVersion);
     }
@@ -120,6 +132,29 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
         return Optional.empty();
     }
 
+    @Override
+    public OpeningSlotMapping getOpeningSlotMapping(String traceId) {
+        String base = properties.getUpstream().getResourceBaseUrl();
+        JsonNode data = http.get(base, "/api/v1/resource/opening-rules", null, traceId);
+        Map<String, String> slotToPair = new LinkedHashMap<>();
+        JsonNode doubleSlots = data == null ? null : data.path("slotMapping").path("doubleSlots");
+        if (doubleSlots != null && doubleSlots.isObject()) {
+            doubleSlots.fields().forEachRemaining(entry -> {
+                String pair = entry.getKey();
+                JsonNode slots = entry.getValue().path("slots");
+                if (pair == null || pair.isBlank() || slots == null || !slots.isArray()) {
+                    return;
+                }
+                for (JsonNode slotNode : slots) {
+                    if (slotNode != null && slotNode.isTextual()) {
+                        slotToPair.put(slotNode.asText(), pair);
+                    }
+                }
+            });
+        }
+        return new OpeningSlotMapping(slotToPair);
+    }
+
     private static RoomEligibility toRoom(JsonNode node) {
         return new RoomEligibility(
                 text(node, "roomId"),
@@ -139,11 +174,19 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
     }
 
     private static UnavailableScope toScope(JsonNode node) {
+        LocalDate date = null;
+        if (node.hasNonNull("date")) {
+            try {
+                date = LocalDate.parse(node.get("date").asText());
+            } catch (DateTimeParseException ex) {
+                throw new UpstreamUnavailableException("IF-A-01 范围条目 date 格式非法: " + node.get("date").asText(), ex);
+            }
+        }
         return new UnavailableScope(
                 text(node, "campus"),
                 text(node, "buildingId"),
                 text(node, "venueCategory"),
-                node.hasNonNull("date") ? LocalDate.parse(node.get("date").asText()) : null,
+                date,
                 text(node, "periodPair"),
                 text(node, "reason")
         );

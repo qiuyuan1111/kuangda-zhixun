@@ -16,6 +16,8 @@ public class SearchProperties {
     private Monitor monitor = new Monitor();
     private RateLimit rateLimit = new RateLimit();
     private OpenWeek openWeek = new OpenWeek();
+    private Query query = new Query();
+    private Cache cache = new Cache();
 
     public Auth getAuth() {
         return auth;
@@ -55,6 +57,22 @@ public class SearchProperties {
 
     public void setOpenWeek(OpenWeek openWeek) {
         this.openWeek = openWeek;
+    }
+
+    public Query getQuery() {
+        return query;
+    }
+
+    public void setQuery(Query query) {
+        this.query = query;
+    }
+
+    public Cache getCache() {
+        return cache;
+    }
+
+    public void setCache(Cache cache) {
+        this.cache = cache;
     }
 
     public static class Auth {
@@ -180,6 +198,81 @@ public class SearchProperties {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+    }
+
+    /**
+     * 候选查询的并发与总耗时预算（PR #210 评审主要问题 1）。
+     */
+    public static class Query {
+        private int upstreamParallelism = 16;
+        private int totalBudgetMs = 3000;
+
+        public int getUpstreamParallelism() {
+            return upstreamParallelism;
+        }
+
+        public void setUpstreamParallelism(int upstreamParallelism) {
+            this.upstreamParallelism = upstreamParallelism;
+        }
+
+        public int getTotalBudgetMs() {
+            return totalBudgetMs;
+        }
+
+        public void setTotalBudgetMs(int totalBudgetMs) {
+            this.totalBudgetMs = totalBudgetMs;
+        }
+    }
+
+    /**
+     * 进程内只读投影短 TTL 缓存（仅缓存成功读取结果，单位秒；0 表示禁用）。
+     */
+    public static class Cache {
+        private int eligibilityTtlSeconds = 5;
+        private int metadataTtlSeconds = 300;
+        private int monitorTtlSeconds = 2;
+        private int restrictionTtlSeconds = 2;
+        private int maxEntries = 4096;
+
+        public int getEligibilityTtlSeconds() {
+            return eligibilityTtlSeconds;
+        }
+
+        public void setEligibilityTtlSeconds(int eligibilityTtlSeconds) {
+            this.eligibilityTtlSeconds = eligibilityTtlSeconds;
+        }
+
+        public int getMetadataTtlSeconds() {
+            return metadataTtlSeconds;
+        }
+
+        public void setMetadataTtlSeconds(int metadataTtlSeconds) {
+            this.metadataTtlSeconds = metadataTtlSeconds;
+        }
+
+        public int getMonitorTtlSeconds() {
+            return monitorTtlSeconds;
+        }
+
+        public void setMonitorTtlSeconds(int monitorTtlSeconds) {
+            this.monitorTtlSeconds = monitorTtlSeconds;
+        }
+
+        public int getRestrictionTtlSeconds() {
+            return restrictionTtlSeconds;
+        }
+
+        public void setRestrictionTtlSeconds(int restrictionTtlSeconds) {
+            this.restrictionTtlSeconds = restrictionTtlSeconds;
+        }
+
+        public int getMaxEntries() {
+            return maxEntries;
+        }
+
+        public void setMaxEntries(int maxEntries) {
+            this.maxEntries = maxEntries;
         }
     }
 }

@@ -13,6 +13,8 @@ import org.springframework.web.client.RestClientResponseException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * 上游只读 HTTP 调用公共封装：透传 X-Trace-Id 与服务身份令牌，统一解析统一响应体（code/message/data）。
@@ -23,6 +25,7 @@ public class UpstreamHttpClient {
 
     private final SearchProperties properties;
     private final ObjectMapper objectMapper;
+    private final ConcurrentMap<String, RestClient> clients = new ConcurrentHashMap<>();
 
     public UpstreamHttpClient(SearchProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
@@ -41,15 +44,7 @@ public class UpstreamHttpClient {
     }
 
     private JsonNode get(String baseUrl, String path, String query, String traceId, boolean allowNotFound) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        int connectTimeout = properties.getUpstream().getConnectTimeoutMs();
-        int readTimeout = properties.getUpstream().getReadTimeoutMs();
-        factory.setConnectTimeout(Duration.ofMillis(Math.max(1, connectTimeout)));
-        factory.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeout)));
-        RestClient client = RestClient.builder()
-                .baseUrl(baseUrl)
-                .requestFactory(factory)
-                .build();
+        RestClient client = clients.computeIfAbsent(baseUrl, this::createClient);
 
         String url = baseUrl + path + (query == null || query.isBlank() ? "" : "?" + query);
         RestClient.RequestHeadersSpec<?> request = client.get()
@@ -90,6 +85,18 @@ public class UpstreamHttpClient {
             throw new UpstreamUnavailableException("上游业务码非 0: path=" + path + " code=" + code);
         }
         return root.get("data");
+    }
+
+    private RestClient createClient(String baseUrl) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        int connectTimeout = properties.getUpstream().getConnectTimeoutMs();
+        int readTimeout = properties.getUpstream().getReadTimeoutMs();
+        factory.setConnectTimeout(Duration.ofMillis(Math.max(1, connectTimeout)));
+        factory.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeout)));
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
     }
 
     static String decode(byte[] bytes) {

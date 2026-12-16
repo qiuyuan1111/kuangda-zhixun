@@ -50,6 +50,22 @@ public final class SeatAvailabilityPolicy {
         if (!anyValid) {
             return SeatEvaluation.expired(captureTime, "MONITOR_INVALID");
         }
+        boolean anyKnownState = false;
+        for (SeatState seat : frame.seats()) {
+            if (seat == null || !seat.valid()) {
+                continue;
+            }
+            if (SeatState.AVAILABLE.equals(seat.state())
+                    || SeatState.OCCUPIED.equals(seat.state())
+                    || SeatState.RESERVED_BY_ITEM.equals(seat.state())) {
+                anyKnownState = true;
+                break;
+            }
+        }
+        if (!anyKnownState) {
+            // B 可能产出 valid=true 但全部 state=UNKNOWN 的帧：无可判定座位即未知，不得折算为 0。
+            return SeatEvaluation.unknown(captureTime, "SEAT_STATE_UNKNOWN");
+        }
         if (restrictionsUnavailable || restrictions == null) {
             return SeatEvaluation.unknown(captureTime, "RESTRICTION_UNAVAILABLE");
         }

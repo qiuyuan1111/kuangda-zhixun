@@ -6,6 +6,7 @@ import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
 import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -215,6 +217,83 @@ class CandidateQueryServiceTest {
         assertEquals("S3-S4", result.items().get(0).noticeSlot());
     }
 
+    @Test
+    void slotOutsideOpeningRuleMappingIsBadRequestNotGuessed() {
+        resource.mapping = new OpeningSlotMapping(Map.of("S3", "3-4"));
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(new CandidateQuery(DATE, "S11", null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, ex.getErrorCode().getCode());
+
+        // S3 可由 A 规则映射；A 规则未列出的 S1 使用冻结默认口径。
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        RoomListResult s1 = service.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE);
+        assertEquals("S1-S2", s1.items().get(0).noticeSlot());
+    }
+
+    @Test
+    void secondQueryReusesCachedReadOnlyProjections() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+
+        service.query(query(null, 0, null, 1, 20), TRACE);
+        int eligibilityCalls = resource.eligibilityCalls.get();
+        int calendarCalls = resource.calendarCalls.get();
+        int mappingCalls = resource.mappingCalls.get();
+        int monitorCalls = monitor.calls.get();
+        int restrictionCalls = governance.calls.get();
+
+        service.query(query(null, 0, null, 1, 20), TRACE);
+
+        assertEquals(eligibilityCalls, resource.eligibilityCalls.get());
+        assertEquals(calendarCalls, resource.calendarCalls.get());
+        assertEquals(mappingCalls, resource.mappingCalls.get());
+        assertEquals(monitorCalls, monitor.calls.get());
+        assertEquals(restrictionCalls, governance.calls.get());
+    }
+
+    @Test
+    void manyRoomsAreEvaluatedConcurrentlyWithinBudget() {
+        properties.getQuery().setUpstreamParallelism(8);
+        properties.getQuery().setTotalBudgetMs(5000);
+        List<RoomEligibility> rooms = new java.util.ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            rooms.add(room("R-" + i, "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+            monitor.frames.put("R-" + i, freshFrame("R-" + i, 5));
+        }
+        resource.items = rooms;
+        monitor.delayMs = 25;
+
+        long started = System.nanoTime();
+        RoomListResult result = service.query(query(null, 0, null, 1, 50), TRACE);
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+
+        assertEquals(40, result.total());
+        assertTrue(result.items().stream().allMatch(c -> c.recommendableFree() != null && c.recommendableFree() == 5));
+        // 串行 40×25ms=1000ms 以上；8 并发应明显低于串行下界。
+        assertTrue(elapsedMs < 900, "expected concurrent evaluation, elapsed=" + elapsedMs + "ms");
+    }
+
+    @Test
+    void slowUpstreamBeyondBudgetDegradesToUnknownWithinBudget() {
+        properties.getQuery().setUpstreamParallelism(4);
+        properties.getQuery().setTotalBudgetMs(150);
+        resource.items = List.of(
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-307", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.delayMs = 2000;
+
+        long started = System.nanoTime();
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+
+        assertEquals(2, result.total());
+        assertTrue(result.items().stream().allMatch(c -> c.recommendableFree() == null
+                && c.stale() == StaleState.UNKNOWN));
+        assertTrue(elapsedMs < 1500, "query should stop at the budget, elapsed=" + elapsedMs + "ms");
+    }
+
     private static MonitorFrame freshFrame(String roomId, int available) {
         List<SeatState> seats = new java.util.ArrayList<>();
         for (int i = 0; i < available; i++) {
@@ -229,10 +308,15 @@ class CandidateQueryServiceTest {
         List<UnavailableScope> scopes = List.of();
         List<BuildingBrief> buildings = List.of();
         Optional<CalendarDay> calendar = Optional.of(new CalendarDay("2026-12-17", 16, 4, "TEACHING_DAY", true));
+        OpeningSlotMapping mapping = OpeningSlotMapping.defaults();
+        final AtomicInteger eligibilityCalls = new AtomicInteger();
+        final AtomicInteger calendarCalls = new AtomicInteger();
+        final AtomicInteger mappingCalls = new AtomicInteger();
         boolean fail;
 
         @Override
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
+            eligibilityCalls.incrementAndGet();
             if (fail) {
                 throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("A down");
             }
@@ -246,16 +330,33 @@ class CandidateQueryServiceTest {
 
         @Override
         public Optional<CalendarDay> findCalendarDay(LocalDate date, String traceId) {
+            calendarCalls.incrementAndGet();
             return calendar;
+        }
+
+        @Override
+        public OpeningSlotMapping getOpeningSlotMapping(String traceId) {
+            mappingCalls.incrementAndGet();
+            return mapping;
         }
     }
 
     private static class FakeMonitor implements MonitorQueryPort {
         Map<String, MonitorFrame> frames = new HashMap<>();
+        final AtomicInteger calls = new AtomicInteger();
+        long delayMs;
         boolean fail;
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
+            calls.incrementAndGet();
+            if (delayMs > 0) {
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (fail) {
                 throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("B down");
             }
@@ -265,9 +366,11 @@ class CandidateQueryServiceTest {
 
     private static class FakeGovernance implements GovernanceQueryPort {
         boolean fail;
+        final AtomicInteger calls = new AtomicInteger();
 
         @Override
         public RestrictionSnapshot getRestrictionSnapshot(String roomId, Integer layoutVersion, String traceId) {
+            calls.incrementAndGet();
             if (fail) {
                 throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("E down");
             }
