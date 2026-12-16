@@ -1,0 +1,277 @@
+package cn.edu.cumt.campus.search.application;
+
+import cn.edu.cumt.campus.search.domain.exception.BizException;
+import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.CalendarDay;
+import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
+import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
+import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
+import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
+import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
+import cn.edu.cumt.campus.search.domain.model.RoomListResult;
+import cn.edu.cumt.campus.search.domain.model.SeatState;
+import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
+import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
+import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
+import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CandidateQueryServiceTest {
+
+    private static final LocalDate DATE = LocalDate.parse("2026-12-17");
+    private static final String TRACE = "trace-test";
+
+    private FakeResource resource;
+    private FakeMonitor monitor;
+    private FakeGovernance governance;
+    private SearchProperties properties;
+    private CandidateQueryService service;
+
+    @BeforeEach
+    void setUp() {
+        resource = new FakeResource();
+        monitor = new FakeMonitor();
+        governance = new FakeGovernance();
+        properties = new SearchProperties();
+        service = new CandidateQueryService(resource, monitor, governance, properties);
+    }
+
+    private static RoomEligibility room(String roomId, String building, String eligibility, boolean closed, String category) {
+        return new RoomEligibility(roomId, building, building + "楼", 3, "305", category,
+                eligibility, null, closed, "NTC-1", "RULE-1", "2026-12-17T08:00:00+08:00", "2026-12-17T22:00:00+08:00");
+    }
+
+    private static CandidateQuery query(String building, int minFree, String sort, int page, int pageSize) {
+        return new CandidateQuery(DATE, "S3", building, minFree, sort, page, pageSize);
+    }
+
+    @Test
+    void excludesUnavailableTemporarilyClosedAndScopeFailedRooms() {
+        resource.items = List.of(
+                room("J1-305", "J1", RoomEligibility.AVAILABLE, true, "公用多媒体"),
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-307", "J1", RoomEligibility.UNAVAILABLE, false, "公用多媒体"),
+                room("J2-201", "J2", RoomEligibility.AVAILABLE, false, "自习室")
+        );
+        resource.scopes = List.of(new UnavailableScope("C1", "J2", "自习室", DATE, "3-4", "SOURCE_UNAVAILABLE"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        monitor.frames.put("J2-201", freshFrame("J2-201", 30));
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+
+        assertEquals(1, result.total());
+        assertEquals("J1-306", result.items().get(0).roomId());
+        assertEquals("S3-S4", result.items().get(0).noticeSlot());
+        assertEquals("AVAILABLE", result.items().get(0).eligibility());
+        assertEquals(List.of(resource.scopes.get(0)), result.unavailableScopes());
+    }
+
+    @Test
+    void minFreeFiltersAndUnknownDoesNotCountAsZero() {
+        resource.items = List.of(
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-307", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-308", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.frames.put("J1-306", freshFrame("J1-306", 2));
+        monitor.frames.put("J1-307", freshFrame("J1-307", 10));
+        // J1-308 无监测快照 → 未知 null
+
+        RoomListResult result = service.query(query(null, 1, null, 1, 20), TRACE);
+
+        assertEquals(2, result.total());
+        assertEquals("J1-307", result.items().get(0).roomId());
+        assertEquals("J1-306", result.items().get(1).roomId());
+
+        RoomListResult noFilter = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(3, noFilter.total());
+        RoomCandidate unknown = noFilter.items().stream().filter(c -> c.roomId().equals("J1-308")).findFirst().orElseThrow();
+        assertNull(unknown.recommendableFree());
+        assertEquals(StaleState.UNKNOWN, unknown.stale());
+        assertNull(unknown.latestCaptureTime());
+    }
+
+    @Test
+    void expiredMonitorKeepsCaptureTimeAndIsFilteredByMinFree() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant old = Instant.now().minusSeconds(600);
+        monitor.frames.put("J1-306", new MonitorFrame("J1-306", 1, old,
+                List.of(new SeatState("P1", SeatState.AVAILABLE, true))));
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        RoomCandidate c = result.items().get(0);
+        assertEquals(StaleState.EXPIRED, c.stale());
+        assertNull(c.recommendableFree());
+        assertEquals(old, c.latestCaptureTime().toInstant());
+
+        assertEquals(0, service.query(query(null, 1, null, 1, 20), TRACE).total());
+    }
+
+    @Test
+    void sortsAndPaginates() {
+        resource.items = List.of(
+                room("J2-201", "J2", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-305", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.frames.put("J2-201", freshFrame("J2-201", 9));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 9));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 2));
+
+        RoomListResult first = service.query(query(null, 0, "FREE_DESC", 1, 2), TRACE);
+        assertEquals(3, first.total());
+        assertEquals(2, first.items().size());
+        assertEquals("J1-305", first.items().get(0).roomId());
+        assertEquals("J2-201", first.items().get(1).roomId());
+        assertTrue(first.sortRule().contains("空座数降序"));
+        assertTrue(first.items().get(0).sortRule().contains("空座数降序"));
+
+        RoomListResult second = service.query(query(null, 0, "FREE_DESC", 2, 2), TRACE);
+        assertEquals(1, second.items().size());
+        assertEquals("J1-306", second.items().get(0).roomId());
+
+        RoomListResult loc = service.query(query(null, 0, "LOCATION_ASC", 1, 20), TRACE);
+        assertEquals("J1-305", loc.items().get(0).roomId());
+        assertEquals("J1-306", loc.items().get(1).roomId());
+        assertEquals("J2-201", loc.items().get(2).roomId());
+    }
+
+    @Test
+    void governanceOutageMakesSeatsUnknownNotEmptyFault() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        governance.fail = true;
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        assertNull(result.items().get(0).recommendableFree());
+        assertEquals(StaleState.UNKNOWN, result.items().get(0).stale());
+    }
+
+    @Test
+    void monitorOutageMakesSeatsUnknown() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.fail = true;
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        assertNull(result.items().get(0).recommendableFree());
+        assertEquals(StaleState.UNKNOWN, result.items().get(0).stale());
+    }
+
+    @Test
+    void eligibilityOutageReturns50301StyleBizException() {
+        resource.fail = true;
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(query(null, 0, null, 1, 20), TRACE));
+        assertEquals(50301, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void dateOutsideOpenWeekIsBadRequest() {
+        resource.calendar = Optional.empty();
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(query(null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void unknownBuildingIs40401() {
+        resource.buildings = List.of(new BuildingBrief("J1", "J1楼", "TEACHING"));
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(query("XX", 0, null, 1, 20), TRACE));
+        assertEquals(40401, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void invalidSlotIsBadRequest() {
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(new CandidateQuery(DATE, "S99", null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void noticeSlotComesFromMatchedPeriodPair() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        RoomListResult result = service.query(new CandidateQuery(DATE, "S4", null, 0, null, 1, 20), TRACE);
+        assertEquals("S3-S4", result.items().get(0).noticeSlot());
+    }
+
+    private static MonitorFrame freshFrame(String roomId, int available) {
+        List<SeatState> seats = new java.util.ArrayList<>();
+        for (int i = 0; i < available; i++) {
+            seats.add(new SeatState("POS-" + i, SeatState.AVAILABLE, true));
+        }
+        seats.add(new SeatState("POS-OCC", SeatState.OCCUPIED, true));
+        return new MonitorFrame(roomId, 1, Instant.now().minusSeconds(5), seats);
+    }
+
+    private static class FakeResource implements ResourceQueryPort {
+        List<RoomEligibility> items = List.of();
+        List<UnavailableScope> scopes = List.of();
+        List<BuildingBrief> buildings = List.of();
+        Optional<CalendarDay> calendar = Optional.of(new CalendarDay("2026-12-17", 16, 4, "TEACHING_DAY", true));
+        boolean fail;
+
+        @Override
+        public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
+            if (fail) {
+                throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("A down");
+            }
+            return new EligibilitySnapshot(items, scopes, "SNAP-1");
+        }
+
+        @Override
+        public List<BuildingBrief> listBuildings(String traceId) {
+            return buildings;
+        }
+
+        @Override
+        public Optional<CalendarDay> findCalendarDay(LocalDate date, String traceId) {
+            return calendar;
+        }
+    }
+
+    private static class FakeMonitor implements MonitorQueryPort {
+        Map<String, MonitorFrame> frames = new HashMap<>();
+        boolean fail;
+
+        @Override
+        public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
+            if (fail) {
+                throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("B down");
+            }
+            return Optional.ofNullable(frames.get(roomId));
+        }
+    }
+
+    private static class FakeGovernance implements GovernanceQueryPort {
+        boolean fail;
+
+        @Override
+        public RestrictionSnapshot getRestrictionSnapshot(String roomId, Integer layoutVersion, String traceId) {
+            if (fail) {
+                throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("E down");
+            }
+            return new RestrictionSnapshot(roomId, layoutVersion, 1, List.of());
+        }
+    }
+}
