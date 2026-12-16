@@ -1,0 +1,3369 @@
+﻿openapi: 3.1.0
+info:
+  title: 校园智能寻座平台 E 模块
+  version: 0.2.0
+  description: 五模块联合修订冻结基线 V0.2（2026-12-16 经 Apifox 实际导入确认冻结；非运行验收结果）。x-review-status 标识已批准/冻结或明确延期处置，配套 review_issues.csv 与设计说明优先解释变更。
+servers:
+- url: https://api.example.invalid
+  description: 设计占位
+paths:
+  /api/v1/governance/feedbacks:
+    post:
+      operationId: IF_E_01
+      summary: IF-E-01 feedbacks
+      description: 验证D签发的10分钟上下文及当前开放资格；不接受客户端直接指定内部位置；先鉴权再查幂等结果，首次提交原子建单，不触发限制。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: &id001
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      ticketNo: &id002
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                      status:
+                        type: string
+                        enum:
+                        - PENDING
+                      createdAt: &id005
+                        type: string
+                        format: date-time
+                    required:
+                    - ticketNo
+                    - status
+                    - createdAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: 40301 / 40302 教室不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ctx:
+                  type: string
+                  minLength: 1
+                type: &id004
+                  type: string
+                  enum:
+                  - DAMAGED
+                  - FACILITY
+                  - STATE_MISMATCH
+                description:
+                  type: string
+                  minLength: 1
+              required:
+              - ctx
+              - type
+              - description
+              additionalProperties: false
+      x-interface-id: IF-E-01
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/governance/feedbacks/mine:
+    get:
+      operationId: IF_E_02
+      summary: IF-E-02 mine
+      description: 仅按令牌身份查询本人；不返回内部位置、他人身份或内部审计。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema: &id010
+          type: integer
+          minimum: 1
+          default: 1
+      - name: pageSize
+        in: query
+        required: false
+        schema: &id011
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: status
+        in: query
+        required: false
+        schema: &id003
+          type: string
+          enum:
+          - PENDING
+          - PROCESSING
+          - MANUAL_REVIEW
+          - REPAIRED
+          - CLOSED
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            ticketNo: *id002
+                            status: *id003
+                            type: *id004
+                            description:
+                              type: string
+                            createdAt: *id005
+                            updatedAt: *id005
+                          required:
+                          - ticketNo
+                          - status
+                          - type
+                          - description
+                          - createdAt
+                          - updatedAt
+                          additionalProperties: false
+                      page: &id006
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-002
+      x-interface-id: IF-E-02
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/governance/restrictions:
+    get:
+      operationId: IF_E_03
+      summary: IF-E-03 restrictions
+      description: 完整教室布局限制快照。仅在 E 确认快照完整且版本有效时返回200；items=[] 表示已确认没有生效限制，不表示未知。snapshotVersion 为教室+布局快照单调水位（按 roomId+layoutVersion 持久化于 restriction_snapshot_state，与限制变更同事务递增）；restriction.changed 载荷携带 snapshotVersion，C/D 发现事件水位跳变或缺口时回查 IF-E-03。
+        无授权或快照不可读返回403/503；C/D 禁止把未知视作无故障。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: query
+        required: true
+        schema: *id002
+      - name: layoutVersion
+        in: query
+        required: true
+        schema: &id007
+          type: integer
+          minimum: 1
+        description: 指定 A 当前布局版本。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            roomId: *id002
+                            posId: *id002
+                            layoutVersion: *id006
+                            restricted: &id008
+                              type: boolean
+                            reason:
+                              type: string
+                            version: *id006
+                            updatedAt: *id005
+                          required:
+                          - roomId
+                          - posId
+                          - layoutVersion
+                          - restricted
+                          - reason
+                          - version
+                          - updatedAt
+                          additionalProperties: false
+                      roomId:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                      layoutVersion: *id007
+                      snapshotVersion: *id007
+                      asOf:
+                        type: string
+                        format: date-time
+                    required:
+                    - items
+                    - roomId
+                    - layoutVersion
+                    - snapshotVersion
+                    - asOf
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-006
+      x-review-status: 已批准并冻结：快照水位表 restriction_snapshot_state（E V20261217_008）+ 事件携带 snapshotVersion
+      x-interface-id: IF-E-03
+      x-allowed-principals:
+      - SERVICE_C
+      - SERVICE_D
+  /open/v1/seat-conditions:
+    get:
+      operationId: IF_E_05
+      summary: IF-E-05 seat-conditions
+      description: 仅授权范围；按已核实状态及时间区间返回，不因缺记录推断GOOD；对 condition=FAULTY 的已核实故障返回授权 conditionId 供 IF-E-06 回传；不泄露工单、学生或内部位置。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: query
+        required: true
+        schema: *id002
+      - name: from
+        in: query
+        required: true
+        schema: *id005
+      - name: to
+        in: query
+        required: true
+        schema: *id005
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            conditionId:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 64
+                              description: 已核实故障的授权维修标识；仅 condition=FAULTY 时非空，供 IF-E-06 回传。
+                            roomId: *id002
+                            seatLabel:
+                              type: string
+                            condition:
+                              type: string
+                              enum:
+                              - GOOD
+                              - FAULTY
+                            faultType:
+                              type:
+                              - string
+                              - 'null'
+                            from: *id005
+                            to: *id005
+                          required:
+                          - conditionId
+                          - roomId
+                          - seatLabel
+                          - condition
+                          - from
+                          - to
+                          additionalProperties: false
+                    required:
+                    - items
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-006
+      x-interface-id: IF-E-05
+      x-allowed-principals:
+      - EXTERNAL
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /open/v1/seat-conditions/{conditionId}/repaired:
+    post:
+      operationId: IF_E_06
+      summary: IF-E-06 repaired
+      description: 可选接入；维修身份及授权范围校验；回传证据后由治理管理员核实，不能直接解除限制。conditionId 由 IF-E-05 在授权范围内下发（仅已核实故障）；外部维修回传为可选接入，首版可延期启用；回传仅登记维修证据，须治理管理员核实后才能解除限制。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conditionId
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      conditionId: *id002
+                      received: *id008
+                    required:
+                    - conditionId
+                    - received
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-005
+      - FR-E-006
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repairedAt: *id005
+                evidence:
+                  type: string
+                  minLength: 1
+              required:
+              - repairedAt
+              - evidence
+              additionalProperties: false
+      x-interface-id: IF-E-06
+      x-allowed-principals:
+      - EXTERNAL
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/governance/reports:
+    post:
+      operationId: IF_E_07a
+      summary: IF-E-07a reports
+      description: 异步任务；结构化范围或自然语言至少一项；解析后校验授权范围，缺失数据标记，不编造。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: &id009
+                    type: object
+                    properties:
+                      reportId: *id002
+                      status:
+                        type: string
+                        enum:
+                        - PENDING
+                        - RUNNING
+                        - SUCCESS
+                        - FAILED
+                      createdAt: *id005
+                      downloadUrl:
+                        type: string
+                    required:
+                    - reportId
+                    - status
+                    - createdAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-010
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: *id005
+                to: *id005
+                roomId: *id002
+                prompt:
+                  type: string
+              required: []
+              additionalProperties: false
+      x-interface-id: IF-E-07a
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/governance/reports/{id}:
+    get:
+      operationId: IF_E_07b
+      summary: IF-E-07b {id}
+      description: 仅授权任务可读；成功时返回短期授权下载链接（仅授权任务、短有效期，下载时再次鉴权），禁止公开OBS对象。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id009
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-010
+      x-interface-id: IF-E-07b
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/governance/tickets:
+    get:
+      operationId: E_API_08
+      summary: E-API-08 tickets
+      description: 按授权范围分页筛选工单。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema: *id010
+      - name: pageSize
+        in: query
+        required: false
+        schema: *id011
+      - name: roomId
+        in: query
+        required: false
+        schema: *id002
+      - name: status
+        in: query
+        required: false
+        schema: *id003
+      - name: type
+        in: query
+        required: false
+        schema: *id004
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: &id012
+                          type: object
+                          properties:
+                            ticketNo: *id002
+                            status: *id003
+                            type: *id004
+                            description:
+                              type: string
+                            roomId: *id002
+                            posId: *id002
+                            layoutVersion: *id006
+                            version: *id006
+                            createdAt: *id005
+                            observedAt: *id005
+                            source:
+                              type: string
+                              enum:
+                              - SIMULATED
+                              - REPLAY
+                              - LIVE
+                          required:
+                          - ticketNo
+                          - status
+                          - type
+                          - description
+                          - roomId
+                          - posId
+                          - layoutVersion
+                          - version
+                          - createdAt
+                          - observedAt
+                          - source
+                          additionalProperties: false
+                      page: *id006
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-003
+      x-interface-id: E-API-08
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}:
+    get:
+      operationId: E_API_09
+      summary: E-API-09 {ticketNo}
+      description: 查看原布局位置、证据及历史；审计另附明细。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      ticket: *id012
+                      audit:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            action:
+                              type: string
+                            operatorId: *id002
+                            occurredAt: *id005
+                            conclusion:
+                              type: string
+                          required:
+                          - action
+                          - operatorId
+                          - occurredAt
+                          additionalProperties: false
+                      evidence:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            evidenceId: *id002
+                            description:
+                              type: string
+                          required:
+                          - evidenceId
+                          additionalProperties: false
+                    required:
+                    - ticket
+                    - audit
+                    - evidence
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-003
+      - FR-E-004
+      x-interface-id: E-API-09
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/accept:
+    post:
+      operationId: E_API_10
+      summary: E-API-10 accept
+      description: PENDING→PROCESSING；记录受理人。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: &id013
+                    type: object
+                    properties:
+                      ticketNo: *id002
+                      status: *id003
+                      version: *id006
+                    required:
+                    - ticketNo
+                    - status
+                    - version
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+              required:
+              - version
+              additionalProperties: false
+      x-interface-id: E-API-10
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/verify:
+    post:
+      operationId: E_API_11
+      summary: E-API-11 verify
+      description: 仅确认影响使用时创建独立故障项并更新聚合限制；同一事务写outbox。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id013
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-003
+      - FR-E-005
+      - FR-E-006
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+                affectsUse: *id008
+                conclusion:
+                  type: string
+                  minLength: 1
+                evidence:
+                  type: string
+                  minLength: 1
+              required:
+              - version
+              - affectsUse
+              - conclusion
+              - evidence
+              additionalProperties: false
+      x-interface-id: E-API-11
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/repair:
+    post:
+      operationId: E_API_12
+      summary: E-API-12 repair
+      description: 核实指定故障项修复；全部活动故障清零才解除限制；不得覆盖B观测。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id013
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-005
+      - FR-E-006
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+                conditionId: *id002
+                evidence:
+                  type: string
+                  minLength: 1
+                conclusion:
+                  type: string
+                  minLength: 1
+              required:
+              - version
+              - conditionId
+              - evidence
+              - conclusion
+              additionalProperties: false
+      x-interface-id: E-API-12
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/close:
+    post:
+      operationId: E_API_13
+      summary: E-API-13 close
+      description: 记录结论及关闭原因；关闭不等于修复，不得绕过限制解除条件。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id013
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-004
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+                conclusion:
+                  type: string
+                  minLength: 1
+                closeReason:
+                  type: string
+                  minLength: 1
+              required:
+              - version
+              - conclusion
+              - closeReason
+              additionalProperties: false
+      x-interface-id: E-API-13
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/handover:
+    post:
+      operationId: E_API_14
+      summary: E-API-14 handover
+      description: 人工移交A；原工单唯一，保留公告版本和日期节次；A签收及回执由E登记。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id013
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-004
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+                noticeVersion:
+                  type: string
+                  maxLength: 36
+                date:
+                  type: string
+                  format: date
+                slot:
+                  type: string
+                evidence:
+                  type: string
+                  minLength: 1
+              required:
+              - version
+              - noticeVersion
+              - date
+              - slot
+              - evidence
+              additionalProperties: false
+      x-interface-id: E-API-14
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/handover-receipt:
+    post:
+      operationId: E_API_15
+      summary: E-API-15 handover-receipt
+      description: 仅 SERVICE_A 回执。version 是 E 工单期望版本，由移交时携带并在 E 校验；receiverId 来自 A 已鉴权审计。若版本冲突不得覆盖，人工对账；newNoticeVersion
+        与 A correctedNoticeVersion 同值。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id013
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-004
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+                receiverId: *id002
+                receivedAt: *id005
+                conclusion:
+                  type: string
+                  minLength: 1
+                newNoticeVersion:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 36
+              required:
+              - version
+              - receiverId
+              - receivedAt
+              - conclusion
+              - newNoticeVersion
+              additionalProperties: false
+      x-review-status: 已批准并冻结（R08 联调映射按 V0.2 执行）
+      x-interface-id: E-API-15
+      x-allowed-principals:
+      - SERVICE_A
+  /api/v1/governance/tickets/{ticketNo}/layout-mapping:
+    post:
+      operationId: E_API_16
+      summary: E-API-16 layout-mapping
+      description: 保留旧布局；可靠映射才关联新位置，否则待人工复核。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data: *id013
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id006
+                newLayoutVersion: *id006
+                newPosId:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 64
+                reliable: *id008
+                evidence:
+                  type: string
+                  minLength: 1
+              required:
+              - version
+              - newLayoutVersion
+              - newPosId
+              - reliable
+              - evidence
+              additionalProperties: false
+      x-interface-id: E-API-16
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/tickets/{ticketNo}/relations:
+    get:
+      operationId: E_API_17
+      summary: E-API-17 relations
+      description: 同布局、同位置、同类、相近时段候选；时间窗按 V0.2 冻结口径，调参需变更记录。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            relationId: *id002
+                            relatedTicketNo: *id002
+                            status:
+                              type: string
+                              enum:
+                              - PENDING
+                              - CONFIRMED
+                              - REJECTED
+                          required:
+                          - relationId
+                          - relatedTicketNo
+                          - status
+                          additionalProperties: false
+                    required:
+                    - items
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-007
+      x-interface-id: E-API-17
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/relations/{relationId}/decision:
+    post:
+      operationId: E_API_18
+      summary: E-API-18 decision
+      description: 确认或拒绝关联，不删除原工单；仅待确认记录可处置。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: relationId
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      relationId: *id002
+                      status:
+                        type: string
+                        enum:
+                        - CONFIRMED
+                        - REJECTED
+                    required:
+                    - relationId
+                    - status
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-007
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action:
+                  type: string
+                  enum:
+                  - CONFIRM
+                  - REJECT
+                reason:
+                  type: string
+                  minLength: 1
+              required:
+              - action
+              - reason
+              additionalProperties: false
+      x-interface-id: E-API-18
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/statistics:
+    get:
+      operationId: E_API_19
+      summary: E-API-19 statistics
+      description: 按教室、类型、状态汇总，与同快照明细一致。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: groupBy
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - roomId
+          - type
+          - status
+      - name: roomId
+        in: query
+        required: false
+        schema: *id002
+      - name: from
+        in: query
+        required: false
+        schema: *id005
+      - name: to
+        in: query
+        required: false
+        schema: *id005
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      snapshotAt: *id005
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key:
+                              type: string
+                            count:
+                              type: integer
+                              minimum: 0
+                          required:
+                          - key
+                          - count
+                          additionalProperties: false
+                    required:
+                    - snapshotAt
+                    - items
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-008
+      x-interface-id: E-API-19
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/health-events:
+    get:
+      operationId: E_API_20
+      summary: E-API-20 health-events
+      description: 查询异常及恢复；诊断由事件及巡检触发，不由管理员伪造恢复。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema: *id010
+      - name: pageSize
+        in: query
+        required: false
+        schema: *id011
+      - name: roomId
+        in: query
+        required: false
+        schema: *id002
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - OPEN
+          - RECOVERED
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            eventId: *id002
+                            sourceModule:
+                              type: string
+                              enum:
+                              - A
+                              - B
+                              - E
+                            healthType:
+                              type: string
+                            status:
+                              type: string
+                              enum:
+                              - OPEN
+                              - RECOVERED
+                            occurredAt: *id005
+                            detectedAt: *id005
+                          required:
+                          - eventId
+                          - sourceModule
+                          - healthType
+                          - status
+                          - occurredAt
+                          - detectedAt
+                          additionalProperties: false
+                      page: *id006
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-009
+      x-interface-id: E-API-20
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/health-events/{eventId}:
+    get:
+      operationId: E_API_21
+      summary: E-API-21 {eventId}
+      description: 查询健康事件及诊断证据、恢复记录。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema: *id002
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      eventId: *id002
+                      healthType:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                        - OPEN
+                        - RECOVERED
+                      logs:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            action:
+                              type: string
+                            occurredAt: *id005
+                            evidence:
+                              type: object
+                          required:
+                          - action
+                          - occurredAt
+                          - evidence
+                          additionalProperties: false
+                    required:
+                    - eventId
+                    - healthType
+                    - status
+                    - logs
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: '42901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: '50001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-E-009
+      x-interface-id: E-API-21
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Error:
+      type: object
+      properties:
+        code:
+          type: integer
+          enum:
+          - 40001
+          - 40101
+          - 40301
+          - 40401
+          - 40901
+          - 42901
+          - 50001
+          - 50301
+          - 40302
+        message:
+          type: string
+        traceId:
+          type: string
+          format: uuid
+        data:
+          type: 'null'
+      required:
+      - code
+      - message
+      - traceId
+      - data
+      additionalProperties: false

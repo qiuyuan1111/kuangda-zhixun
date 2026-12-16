@@ -1,0 +1,151 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "seat.state.published"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "sourceModule": {
+      "const": "B"
+    },
+    "aggregateKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "aggregateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "traceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "layoutVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cameraId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "captureTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "publishTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "SIMULATED",
+            "REPLAY",
+            "LIVE"
+          ]
+        },
+        "modelVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "seats": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "posId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "AVAILABLE",
+                  "OCCUPIED",
+                  "UNKNOWN",
+                  "RESERVED_BY_ITEM"
+                ]
+              },
+              "valid": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "posId",
+              "state",
+              "valid"
+            ],
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "valid": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "state": {
+                  "const": "UNKNOWN"
+                }
+              }
+            }
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "roomId",
+        "layoutVersion",
+        "cameraId",
+        "sessionId",
+        "captureTime",
+        "publishTime",
+        "source",
+        "modelVersion",
+        "seats"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "sourceModule",
+    "aggregateKey",
+    "aggregateVersion",
+    "occurredAt",
+    "traceId",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

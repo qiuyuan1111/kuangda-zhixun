@@ -1,0 +1,928 @@
+﻿asyncapi: 3.0.0
+info:
+  title: Campus seat event contracts
+  version: 0.2.0
+  description: 接口联合评审候选：六类事件。原五类主题保持，新增 IF-A-06，原 A 模块事件草稿采用统一信封。
+defaultContentType: application/json
+channels:
+  layout_changed:
+    address: campus.layout.changed.v1
+    messages:
+      layout_changed:
+        $ref: '#/components/messages/layout_changed'
+  room_eligibility_changed:
+    address: campus.room.eligibility.changed.v1
+    messages:
+      room_eligibility_changed:
+        $ref: '#/components/messages/room_eligibility_changed'
+  seat_state_published:
+    address: campus.seat.state.published.v1
+    messages:
+      seat_state_published:
+        $ref: '#/components/messages/seat_state_published'
+  monitor_invalid:
+    address: campus.monitor.invalid.v1
+    messages:
+      monitor_invalid:
+        $ref: '#/components/messages/monitor_invalid'
+  restriction_changed:
+    address: campus.restriction.changed.v1
+    messages:
+      restriction_changed:
+        $ref: '#/components/messages/restriction_changed'
+  health_notice:
+    address: campus.health.notice.v1
+    messages:
+      health_notice:
+        $ref: '#/components/messages/health_notice'
+operations:
+  A_layout_changed:
+    action: send
+    channel:
+      $ref: '#/channels/layout_changed'
+    messages:
+    - $ref: '#/channels/layout_changed/messages/layout_changed'
+    x-module: A
+  B_layout_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/layout_changed'
+    messages:
+    - $ref: '#/channels/layout_changed/messages/layout_changed'
+    x-module: B
+  D_layout_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/layout_changed'
+    messages:
+    - $ref: '#/channels/layout_changed/messages/layout_changed'
+    x-module: D
+  E_layout_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/layout_changed'
+    messages:
+    - $ref: '#/channels/layout_changed/messages/layout_changed'
+    x-module: E
+  A_room_eligibility_changed:
+    action: send
+    channel:
+      $ref: '#/channels/room_eligibility_changed'
+    messages:
+    - $ref: '#/channels/room_eligibility_changed/messages/room_eligibility_changed'
+    x-module: A
+  B_room_eligibility_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/room_eligibility_changed'
+    messages:
+    - $ref: '#/channels/room_eligibility_changed/messages/room_eligibility_changed'
+    x-module: B
+  C_room_eligibility_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/room_eligibility_changed'
+    messages:
+    - $ref: '#/channels/room_eligibility_changed/messages/room_eligibility_changed'
+    x-module: C
+  D_room_eligibility_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/room_eligibility_changed'
+    messages:
+    - $ref: '#/channels/room_eligibility_changed/messages/room_eligibility_changed'
+    x-module: D
+  B_seat_state_published:
+    action: send
+    channel:
+      $ref: '#/channels/seat_state_published'
+    messages:
+    - $ref: '#/channels/seat_state_published/messages/seat_state_published'
+    x-module: B
+  C_seat_state_published:
+    action: receive
+    channel:
+      $ref: '#/channels/seat_state_published'
+    messages:
+    - $ref: '#/channels/seat_state_published/messages/seat_state_published'
+    x-module: C
+  D_seat_state_published:
+    action: receive
+    channel:
+      $ref: '#/channels/seat_state_published'
+    messages:
+    - $ref: '#/channels/seat_state_published/messages/seat_state_published'
+    x-module: D
+  B_monitor_invalid:
+    action: send
+    channel:
+      $ref: '#/channels/monitor_invalid'
+    messages:
+    - $ref: '#/channels/monitor_invalid/messages/monitor_invalid'
+    x-module: B
+  C_monitor_invalid:
+    action: receive
+    channel:
+      $ref: '#/channels/monitor_invalid'
+    messages:
+    - $ref: '#/channels/monitor_invalid/messages/monitor_invalid'
+    x-module: C
+  D_monitor_invalid:
+    action: receive
+    channel:
+      $ref: '#/channels/monitor_invalid'
+    messages:
+    - $ref: '#/channels/monitor_invalid/messages/monitor_invalid'
+    x-module: D
+  E_monitor_invalid:
+    action: receive
+    channel:
+      $ref: '#/channels/monitor_invalid'
+    messages:
+    - $ref: '#/channels/monitor_invalid/messages/monitor_invalid'
+    x-module: E
+  E_restriction_changed:
+    action: send
+    channel:
+      $ref: '#/channels/restriction_changed'
+    messages:
+    - $ref: '#/channels/restriction_changed/messages/restriction_changed'
+    x-module: E
+  C_restriction_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/restriction_changed'
+    messages:
+    - $ref: '#/channels/restriction_changed/messages/restriction_changed'
+    x-module: C
+  D_restriction_changed:
+    action: receive
+    channel:
+      $ref: '#/channels/restriction_changed'
+    messages:
+    - $ref: '#/channels/restriction_changed/messages/restriction_changed'
+    x-module: D
+  A_health_notice:
+    action: send
+    channel:
+      $ref: '#/channels/health_notice'
+    messages:
+    - $ref: '#/channels/health_notice/messages/health_notice'
+    x-module: A
+  E_health_notice:
+    action: receive
+    channel:
+      $ref: '#/channels/health_notice'
+    messages:
+    - $ref: '#/channels/health_notice/messages/health_notice'
+    x-module: E
+components:
+  messages:
+    layout_changed:
+      name: layout_changed
+      payload:
+        $ref: '#/components/schemas/layout_changed'
+      correlationId:
+        location: $message.payload#/traceId
+    room_eligibility_changed:
+      name: room_eligibility_changed
+      payload:
+        type: object
+        properties:
+          eventId:
+            type: string
+            format: uuid
+          eventType:
+            const: room.eligibility.changed
+          schemaVersion:
+            const: 1
+          sourceModule:
+            const: A
+          aggregateKey:
+            type: string
+            minLength: 1
+            maxLength: 256
+          aggregateVersion:
+            type: integer
+            minimum: 1
+          occurredAt:
+            type: string
+            format: date-time
+          traceId:
+            type: string
+            format: uuid
+          payload:
+            type: object
+            properties:
+              scopeKey:
+                type: string
+                minLength: 1
+                maxLength: 256
+              scopeType:
+                type: string
+                enum:
+                - BUILDING
+                - ROOM
+                - NOTICE
+                - SOURCE
+                - RULE
+              buildingId:
+                type: string
+                minLength: 1
+                maxLength: 64
+              roomId:
+                type: string
+                minLength: 1
+                maxLength: 64
+              date:
+                type: string
+                format: date
+              slot:
+                type: string
+                minLength: 1
+                maxLength: 64
+              scope:
+                type: string
+                minLength: 1
+                maxLength: 256
+              version:
+                type: integer
+                minimum: 1
+              effectiveAt:
+                type: string
+                format: date-time
+              reason:
+                type: string
+                minLength: 1
+                maxLength: 256
+              ruleVersion:
+                type: string
+                minLength: 1
+                maxLength: 24
+            required:
+            - scopeKey
+            - scopeType
+            - version
+            - effectiveAt
+            - reason
+            additionalProperties: false
+            allOf:
+            - if:
+                properties:
+                  scopeType:
+                    const: BUILDING
+              then:
+                required:
+                - buildingId
+            - if:
+                properties:
+                  scopeType:
+                    const: ROOM
+              then:
+                required:
+                - roomId
+            - if:
+                properties:
+                  scopeType:
+                    const: NOTICE
+              then:
+                required:
+                - date
+                - slot
+                - scope
+            - if:
+                properties:
+                  scopeType:
+                    const: SOURCE
+              then:
+                required:
+                - date
+                - slot
+                - scope
+            - if:
+                properties:
+                  scopeType:
+                    const: RULE
+              then:
+                required:
+                - ruleVersion
+        required:
+        - eventId
+        - eventType
+        - schemaVersion
+        - sourceModule
+        - aggregateKey
+        - aggregateVersion
+        - occurredAt
+        - traceId
+        - payload
+        additionalProperties: false
+      correlationId:
+        location: $message.payload#/traceId
+    seat_state_published:
+      name: seat_state_published
+      payload:
+        type: object
+        properties:
+          eventId:
+            type: string
+            format: uuid
+          eventType:
+            const: seat.state.published
+          schemaVersion:
+            const: 1
+          sourceModule:
+            const: B
+          aggregateKey:
+            type: string
+            minLength: 1
+            maxLength: 256
+          aggregateVersion:
+            type: integer
+            minimum: 1
+          occurredAt:
+            type: string
+            format: date-time
+          traceId:
+            type: string
+            format: uuid
+          payload:
+            type: object
+            properties:
+              roomId:
+                type: string
+                minLength: 1
+                maxLength: 64
+              layoutVersion:
+                type: integer
+                minimum: 1
+              cameraId:
+                type: string
+                minLength: 1
+                maxLength: 64
+              sessionId:
+                type: string
+                minLength: 1
+                maxLength: 64
+              captureTime:
+                type: string
+                format: date-time
+              publishTime:
+                type: string
+                format: date-time
+              source:
+                type: string
+                enum:
+                - SIMULATED
+                - REPLAY
+                - LIVE
+              modelVersion:
+                type: string
+                minLength: 1
+                maxLength: 64
+              seats:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    posId:
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                    state:
+                      type: string
+                      enum:
+                      - AVAILABLE
+                      - OCCUPIED
+                      - UNKNOWN
+                      - RESERVED_BY_ITEM
+                    valid:
+                      type: boolean
+                  required:
+                  - posId
+                  - state
+                  - valid
+                  additionalProperties: false
+                  if:
+                    properties:
+                      valid:
+                        const: false
+                  then:
+                    properties:
+                      state:
+                        const: UNKNOWN
+                minItems: 1
+            required:
+            - roomId
+            - layoutVersion
+            - cameraId
+            - sessionId
+            - captureTime
+            - publishTime
+            - source
+            - modelVersion
+            - seats
+            additionalProperties: false
+        required:
+        - eventId
+        - eventType
+        - schemaVersion
+        - sourceModule
+        - aggregateKey
+        - aggregateVersion
+        - occurredAt
+        - traceId
+        - payload
+        additionalProperties: false
+      correlationId:
+        location: $message.payload#/traceId
+    monitor_invalid:
+      name: monitor_invalid
+      payload:
+        $ref: '#/components/schemas/monitor_invalid'
+      correlationId:
+        location: $message.payload#/traceId
+    restriction_changed:
+      name: restriction_changed
+      payload:
+        $ref: '#/components/schemas/restriction_changed'
+      correlationId:
+        location: $message.payload#/traceId
+    health_notice:
+      name: health.notice
+      contentType: application/json
+      payload:
+        type: object
+        properties:
+          eventId:
+            type: string
+            format: uuid
+          eventType:
+            const: health.notice
+          schemaVersion:
+            const: 1
+          sourceModule:
+            const: A
+          aggregateKey:
+            type: string
+            minLength: 1
+            maxLength: 256
+          aggregateVersion:
+            type: integer
+            minimum: 1
+          occurredAt:
+            type: string
+            format: date-time
+          traceId:
+            type: string
+            format: uuid
+          payload:
+            type: object
+            properties:
+              healthType:
+                type: string
+                enum:
+                - NO_NOTICE
+                - EXPIRED
+                - FETCH_FAILED
+                - ROW_COUNT_MISMATCH
+                - PARSE_FAILED
+                - REVIEW_OVERDUE
+                - RECOVERED
+              taskId:
+                type:
+                - string
+                - 'null'
+              noticeId:
+                type:
+                - string
+                - 'null'
+              scopeKey:
+                type: string
+                minLength: 1
+                maxLength: 256
+                description: 健康范围规范键，格式 scope:{campus}:{buildingId}:{venueCategory}:{date}:{periodPair}，同时作为 aggregateKey。
+              scope:
+                type: object
+                description: A 实际失败范围，结构与 A UnavailableScopeItem 对齐；来自任务/公告。
+                properties:
+                  campus:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                  buildingId:
+                    type: string
+                    minLength: 1
+                    maxLength: 16
+                  venueCategory:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                  date:
+                    type: string
+                    format: date
+                  periodPair:
+                    type: string
+                    minLength: 1
+                    maxLength: 16
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                required:
+                - campus
+                - buildingId
+                - venueCategory
+                - date
+                - periodPair
+                additionalProperties: false
+              occurredAt:
+                type: string
+                format: date-time
+              recoveredAt:
+                type:
+                - string
+                - 'null'
+                format: date-time
+            required:
+            - healthType
+            - scopeKey
+            - scope
+            - occurredAt
+            additionalProperties: false
+        required:
+        - eventId
+        - eventType
+        - schemaVersion
+        - sourceModule
+        - aggregateKey
+        - aggregateVersion
+        - occurredAt
+        - traceId
+        - payload
+        additionalProperties: false
+  schemas:
+    layout_changed:
+      type: object
+      properties:
+        eventId: &id001
+          type: string
+          format: uuid
+        eventType:
+          const: layout.changed
+        schemaVersion:
+          const: 1
+        sourceModule:
+          const: A
+        aggregateKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        aggregateVersion: &id002
+          type: integer
+          minimum: 1
+        occurredAt: &id003
+          type: string
+          format: date-time
+        traceId: *id001
+        payload:
+          type: object
+          properties:
+            roomId: &id004
+              type: string
+              minLength: 1
+              maxLength: 64
+            layoutVersion: *id002
+          required:
+          - roomId
+          - layoutVersion
+          additionalProperties: false
+      required:
+      - eventId
+      - eventType
+      - schemaVersion
+      - sourceModule
+      - aggregateKey
+      - aggregateVersion
+      - occurredAt
+      - traceId
+      - payload
+      additionalProperties: false
+    room_eligibility_changed:
+      type: object
+      properties:
+        eventId: *id001
+        eventType:
+          const: room.eligibility.changed
+        schemaVersion:
+          const: 1
+        sourceModule:
+          const: A
+        aggregateKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        aggregateVersion: *id002
+        occurredAt: *id003
+        traceId: *id001
+        payload:
+          type: object
+          properties:
+            scopeKey:
+              type: string
+              minLength: 1
+              maxLength: 256
+            scopeType:
+              type: string
+              enum:
+              - BUILDING
+              - ROOM
+              - NOTICE
+              - SOURCE
+            buildingId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            roomId: *id004
+            date:
+              type: string
+              format: date
+            slot:
+              type: string
+              minLength: 1
+              maxLength: 64
+            scope:
+              type: string
+              minLength: 1
+              maxLength: 256
+            version: *id002
+            effectiveAt: *id003
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 256
+          required:
+          - scopeKey
+          - scopeType
+          - version
+          - effectiveAt
+          - reason
+          additionalProperties: false
+          allOf:
+          - if:
+              properties:
+                scopeType:
+                  const: BUILDING
+            then:
+              required:
+              - buildingId
+          - if:
+              properties:
+                scopeType:
+                  const: ROOM
+            then:
+              required:
+              - roomId
+          - if:
+              properties:
+                scopeType:
+                  const: NOTICE
+            then:
+              required:
+              - date
+              - slot
+              - scope
+          - if:
+              properties:
+                scopeType:
+                  const: SOURCE
+            then:
+              required:
+              - date
+              - slot
+              - scope
+      required:
+      - eventId
+      - eventType
+      - schemaVersion
+      - sourceModule
+      - aggregateKey
+      - aggregateVersion
+      - occurredAt
+      - traceId
+      - payload
+      additionalProperties: false
+    seat_state_published:
+      type: object
+      properties:
+        eventId: *id001
+        eventType:
+          const: seat.state.published
+        schemaVersion:
+          const: 1
+        sourceModule:
+          const: B
+        aggregateKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        aggregateVersion: *id002
+        occurredAt: *id003
+        traceId: *id001
+        payload:
+          type: object
+          properties:
+            roomId: *id004
+            layoutVersion: *id002
+            cameraId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            sessionId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            captureTime: *id003
+            publishTime: *id003
+            source:
+              type: string
+              enum:
+              - SIMULATED
+              - REPLAY
+              - LIVE
+            modelVersion:
+              type: string
+              minLength: 1
+              maxLength: 64
+            seats:
+              type: array
+              items:
+                type: object
+                properties:
+                  posId:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                  state:
+                    type: string
+                    enum:
+                    - AVAILABLE
+                    - OCCUPIED
+                    - UNKNOWN
+                    - RESERVED_BY_ITEM
+                  valid: &id005
+                    type: boolean
+                required:
+                - posId
+                - state
+                - valid
+                additionalProperties: false
+          required:
+          - roomId
+          - layoutVersion
+          - cameraId
+          - sessionId
+          - captureTime
+          - publishTime
+          - source
+          - modelVersion
+          - seats
+          additionalProperties: false
+      required:
+      - eventId
+      - eventType
+      - schemaVersion
+      - sourceModule
+      - aggregateKey
+      - aggregateVersion
+      - occurredAt
+      - traceId
+      - payload
+      additionalProperties: false
+    monitor_invalid:
+      type: object
+      properties:
+        eventId: *id001
+        eventType:
+          const: monitor.invalid
+        schemaVersion:
+          const: 1
+        sourceModule:
+          const: B
+        aggregateKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        aggregateVersion: *id002
+        occurredAt: *id003
+        traceId: *id001
+        payload:
+          type: object
+          properties:
+            roomId: *id004
+            cameraId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            type:
+              type: string
+              enum:
+              - PAUSED
+              - STREAM_LOST
+              - INFERENCE_FAILED
+              - STALE
+            lastValidCaptureTime:
+              type:
+              - string
+              - 'null'
+              format: date-time
+            occurredAt: *id003
+            recoveredAt: *id003
+          required:
+          - roomId
+          - cameraId
+          - type
+          - lastValidCaptureTime
+          - occurredAt
+          additionalProperties: false
+      required:
+      - eventId
+      - eventType
+      - schemaVersion
+      - sourceModule
+      - aggregateKey
+      - aggregateVersion
+      - occurredAt
+      - traceId
+      - payload
+      additionalProperties: false
+    restriction_changed:
+      type: object
+      properties:
+        eventId: *id001
+        eventType:
+          const: restriction.changed
+        schemaVersion:
+          const: 1
+        sourceModule:
+          const: E
+        aggregateKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        aggregateVersion: *id002
+        occurredAt: *id003
+        traceId: *id001
+        payload:
+          type: object
+          properties:
+            roomId: *id004
+            posId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            layoutVersion: *id002
+            snapshotVersion:
+              type: integer
+              minimum: 1
+            restricted: *id005
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 256
+            verifiedAt: *id003
+            repairedAt: *id003
+            ticketNo:
+              type: string
+              minLength: 1
+              maxLength: 64
+          required:
+          - roomId
+          - posId
+          - layoutVersion
+          - snapshotVersion
+          - restricted
+          - reason
+          - ticketNo
+          additionalProperties: false
+          if:
+            properties:
+              restricted:
+                const: true
+          then:
+            required:
+            - verifiedAt
+          else:
+            required:
+            - repairedAt
+      required:
+      - eventId
+      - eventType
+      - schemaVersion
+      - sourceModule
+      - aggregateKey
+      - aggregateVersion
+      - occurredAt
+      - traceId
+      - payload
+      additionalProperties: false

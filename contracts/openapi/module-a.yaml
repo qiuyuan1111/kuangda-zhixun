@@ -1,0 +1,4700 @@
+openapi: 3.1.0
+info:
+  title: 校园智能寻座平台 A 模块（教室资源与空闲公告管理）
+  version: 0.2.0
+  description: 五模块联合修订冻结基线 V0.2（2026-12-16 经 Apifox 实际导入确认冻结；非运行验收结果）。x-review-status 标识已批准/冻结或明确延期处置，配套 review_issues.csv 与设计说明优先解释变更。
+servers:
+- url: https://api.example.invalid
+  description: 设计占位
+paths:
+  /api/v1/resource/rooms:
+    get:
+      operationId: IF_A_01_listRoomEligibility
+      tags:
+      - SRS基线
+      summary: IF-A-01 开放资格清单查询
+      description: 仅 B/C/D/E 服务身份与资源管理员可调用；按日期、节次和楼栋返回二态资格与 unavailableScopes（仅列来源最终失败范围），不泄露 posId。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: date
+        in: query
+        required: true
+        description: 目标业务日期（YYYY-MM-DD，按校园当地时区解释）
+        schema:
+          type: string
+          format: date
+      - name: slot
+        in: query
+        required: true
+        description: 教学时段编号（单节 S1~S12 或双节段 1-2~9-10，单节自动映射所属双节段）
+        schema:
+          type: string
+          maxLength: 16
+      - name: building
+        in: query
+        required: false
+        description: 楼栋编号 buildingId（A IF-A-12）；参数名 building 沿用 SRS 接口表。禁止以名称猜测编号。
+        schema:
+          type: string
+          maxLength: 16
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: &id001
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/RoomEligibilityItem'
+                      unavailableScopes:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/UnavailableScopeItem'
+                      snapshotVersion:
+                        type: string
+                        maxLength: 64
+                      page:
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - unavailableScopes
+                    - snapshotVersion
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440001
+                data:
+                  items:
+                  - roomId: B2-A302
+                    buildingId: B2
+                    buildingName: 博学楼2号楼
+                    floor: 3
+                    roomNo: A302
+                    venueCategory: 公用多媒体
+                    eligibility: AVAILABLE
+                    reason: null
+                    temporarilyClosed: false
+                    noticeVersion: NTC-20261206-000001
+                    ruleVersion: RULE-2026-V1.0
+                    validFrom: '2026-12-06T10:10:00+08:00'
+                    validTo: '2026-12-06T12:00:00+08:00'
+                  unavailableScopes: []
+                  snapshotVersion: SNAP-20261206-34-00012
+                  page: 1
+                  pageSize: 20
+                  total: 1
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-01
+      x-requirements:
+      - FR-A-010
+      - FR-A-012
+      x-business-rules:
+      - BR-A-003
+      - BR-A-004
+      - BR-A-009
+      - BR-A-013
+      - BR-A-014
+      - BR-A-015
+      x-db-tables:
+      - building
+      - classroom
+      - notice_scope_state
+      - room_slot_eligibility
+      - opening_rule
+      x-allowed-principals:
+      - SERVICE_B
+      - SERVICE_C
+      - SERVICE_D
+      - SERVICE_E
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+    post:
+      operationId: A_API_14_createClassroom
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-14 新增教室基础台账
+      description: 仅资源管理员可新增；强制校验同楼宇 roomNo 唯一及 (buildingId, venueCategory, academicVenueName) 唯一，重复返 40901。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      roomId:
+                        type: string
+                      buildingId:
+                        type: string
+                      floor:
+                        type: integer
+                      roomNo:
+                        type: string
+                      venueCategory:
+                        type: string
+                      enabled:
+                        type: boolean
+                      temporarilyClosed:
+                        type: boolean
+                      version:
+                        type: integer
+                        minimum: 1
+                    required:
+                    - roomId
+                    - buildingId
+                    - floor
+                    - roomNo
+                    - venueCategory
+                    - enabled
+                    - temporarilyClosed
+                    - version
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440030
+                data:
+                  roomId: B2-A401
+                  buildingId: B2
+                  floor: 4
+                  roomNo: A401
+                  venueCategory: 公用多媒体
+                  enabled: true
+                  temporarilyClosed: false
+                  version: 1
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-14
+      x-requirements:
+      - FR-A-002
+      x-business-rules:
+      - BR-A-010
+      - BR-A-015
+      x-db-tables:
+      - classroom
+      - building
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                roomId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                buildingId:
+                  type: string
+                  minLength: 1
+                  maxLength: 16
+                floor:
+                  type: integer
+                roomNo:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+                academicVenueName:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                venueCategory:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+                  default: 公用多媒体
+              required:
+              - roomId
+              - buildingId
+              - floor
+              - roomNo
+              - academicVenueName
+              - venueCategory
+              additionalProperties: false
+            example:
+              roomId: B2-A401
+              buildingId: B2
+              floor: 4
+              roomNo: A401
+              academicVenueName: 博2-A401
+              venueCategory: 公用多媒体
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/rooms/{roomId}/eligibility:
+    get:
+      operationId: IF_A_02_getRoomEligibility
+      tags:
+      - SRS基线
+      summary: IF-A-02 单间教室自习资格校验
+      description: 仅内部服务身份与资源管理员可调用；严格返回 AVAILABLE/UNAVAILABLE 与 6 类原因码（可用时 reason=null），禁用第三态。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        description: 教室唯一标识（如 B2-A302）
+        schema:
+          type: string
+          maxLength: 64
+      - name: date
+        in: query
+        required: true
+        description: 目标日期 YYYY-MM-DD
+        schema:
+          type: string
+          format: date
+      - name: slot
+        in: query
+        required: true
+        description: 教学时段编号（单节或双节段）
+        schema:
+          type: string
+          maxLength: 16
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    $ref: '#/components/schemas/RoomEligibilityDetail'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440003
+                data:
+                  roomId: B2-A302
+                  date: '2026-12-06'
+                  slot: S3
+                  periodPair: 3-4
+                  eligibility: UNAVAILABLE
+                  reason: CLOSED
+                  noticeVersion: NTC-20261206-000001
+                  ruleVersion: RULE-2026-V1.0
+                  validFrom: '2026-12-06T10:10:00+08:00'
+                  validTo: '2026-12-06T12:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-02
+      x-requirements:
+      - FR-A-010
+      - FR-D-001
+      x-business-rules:
+      - BR-A-003
+      - BR-A-004
+      - BR-A-009
+      - BR-A-013
+      - BR-A-014
+      x-db-tables:
+      - building
+      - classroom
+      - notice_scope_state
+      - room_slot_eligibility
+      - opening_rule
+      x-allowed-principals:
+      - SERVICE_B
+      - SERVICE_C
+      - SERVICE_D
+      - SERVICE_E
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/rooms/{roomId}/layout:
+    get:
+      operationId: IF_A_03_getRoomLayout
+      tags:
+      - SRS基线
+      summary: IF-A-03 获取教室座位布局与内部位置标识
+      description: 严禁普通学生直接访问（含内部 posId）；B/D/E 服务按 version（缺省最新已发布版）拉取，D 渲染学生端前必须剥离 posId。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        description: 教室唯一标识
+        schema:
+          type: string
+          maxLength: 64
+      - name: version
+        in: query
+        required: false
+        description: 指定布局版本号（正整数，缺省取当前已发布版本）
+        schema:
+          type: integer
+          minimum: 1
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    $ref: '#/components/schemas/RoomLayoutData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440005
+                data:
+                  roomId: B2-A302
+                  layoutVersion: 1
+                  capacity: 108
+                  gridRows: 9
+                  gridCols: 12
+                  seats:
+                  - posId: P-B2A302-V1-0101
+                    row: 1
+                    col: 1
+                    x: 0.08
+                    y: 0.12
+                    prevPosId: null
+                  publishedAt: '2026-12-05T09:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-03
+      x-requirements:
+      - FR-A-003
+      x-business-rules:
+      - BR-A-011
+      - BR-A-016
+      - SYS-BR-03
+      x-db-tables:
+      - classroom
+      - seat_layout
+      - seat_position
+      x-allowed-principals:
+      - SERVICE_B
+      - SERVICE_D
+      - SERVICE_E
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/notices:
+    post:
+      operationId: IF_A_07a_uploadNoticeSource
+      tags:
+      - SRS基线
+      summary: IF-A-07a 上传教务原件/副本或备用公众号原图
+      description: multipart/form-data 上传；collector 仅允许 ACADEMIC_EXCEL 且必传 taskId 与 annotatedFile，上传 WECHAT_IMAGE
+        返 40301；同键同体返原 noticeId，同键异体返 40901。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      noticeId:
+                        type: string
+                        maxLength: 36
+                      taskId:
+                        type: string
+                        maxLength: 36
+                      status:
+                        type: string
+                        const: PENDING_REVIEW
+                      reviewVersion:
+                        type: integer
+                        minimum: 1
+                      comparedNoticeVersion:
+                        type:
+                        - string
+                        - 'null'
+                        maxLength: 36
+                      isZeroEmptyList:
+                        type: boolean
+                      totalRowCount:
+                        type: integer
+                        minimum: 0
+                      unresolvedErrorCount:
+                        type: integer
+                        minimum: 0
+                      capacityDiffCount:
+                        type: integer
+                        minimum: 0
+                      reviewDueAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - noticeId
+                    - taskId
+                    - status
+                    - reviewVersion
+                    - comparedNoticeVersion
+                    - isZeroEmptyList
+                    - totalRowCount
+                    - unresolvedErrorCount
+                    - capacityDiffCount
+                    - reviewDueAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440007
+                data:
+                  noticeId: NTC-ID-20261205-2100-B2-34
+                  taskId: TASK-20261205-2100-B2-34
+                  status: PENDING_REVIEW
+                  reviewVersion: 1
+                  comparedNoticeVersion: null
+                  isZeroEmptyList: false
+                  totalRowCount: 8
+                  unresolvedErrorCount: 0
+                  capacityDiffCount: 1
+                  reviewDueAt: '2026-12-05T22:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-07a
+      x-requirements:
+      - FR-A-004
+      - FR-A-005
+      - FR-A-006
+      - FR-A-014
+      - FR-A-015
+      x-business-rules:
+      - BR-A-005
+      - BR-A-008
+      - BR-A-013
+      - BR-A-015
+      - BR-A-018
+      - BR-A-019
+      - BR-A-020
+      x-db-tables:
+      - collection_task
+      - source_file
+      - notice
+      - notice_detail
+      - notice_scope_state
+      - opening_rule
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 归档原件（教务原始 Excel 或公众号原图）
+                annotatedFile:
+                  type: string
+                  format: binary
+                  description: 自动教务上传必传：带“查询信息”工作表的 Excel 副本
+                sourceType:
+                  $ref: '#/components/schemas/SourceTypeEnum'
+                date:
+                  type: string
+                  format: date
+                  description: 目标日期 YYYY-MM-DD
+                capturedAt:
+                  type: string
+                  format: date-time
+                  description: 教务实际取数时间或公众号原发布时间（ISO 8601 带时区）
+                scope:
+                  type: string
+                  description: JSON 字符串，须符合 ScopeObject（term/campus/week/weekday/buildingId/venueCategory/periods）
+                taskId:
+                  type: string
+                  maxLength: 36
+                  description: 自动采集必传的任务号
+                roundId:
+                  type: string
+                  maxLength: 32
+                  description: 轮次号（如 20261206-0800）
+                expectedRowCount:
+                  type: integer
+                  minimum: 0
+                  description: 教务页面结果总条数（BR-A-019 全量核对依据）
+              required:
+              - file
+              - sourceType
+              - date
+              - capturedAt
+              - scope
+      x-allowed-principals:
+      - COLLECTOR
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+    get:
+      operationId: IF_A_10a_listNotices
+      tags:
+      - SRS基线
+      summary: IF-A-10a 按轮次查看待审/历史公告清单与差异摘要
+      description: 仅资源管理员可读；支持按 status、roundId、date、buildingId 分页筛选，返回 reviewVersion、comparedNoticeVersion 与差异摘要。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        description: 审核状态筛选（常用 PENDING_REVIEW）
+        schema:
+          $ref: '#/components/schemas/NoticeStatusEnum'
+      - name: roundId
+        in: query
+        required: false
+        description: 轮次编号
+        schema:
+          type: string
+          maxLength: 32
+      - name: date
+        in: query
+        required: false
+        description: 目标日期 YYYY-MM-DD
+        schema:
+          type: string
+          format: date
+      - name: buildingId
+        in: query
+        required: false
+        description: 楼栋标识
+        schema:
+          type: string
+          maxLength: 16
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/NoticeListItem'
+                      page:
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440015
+                data:
+                  items:
+                  - noticeId: NTC-ID-20261206-0800-B2-34
+                    noticeVersion: null
+                    taskId: TASK-20261206-0800-B2-34
+                    roundId: 20261206-0800
+                    sourceType: ACADEMIC_EXCEL
+                    date: '2026-12-06'
+                    buildingId: B2
+                    venueCategory: 公用多媒体
+                    periodPair: 3-4
+                    status: PENDING_REVIEW
+                    reviewVersion: 1
+                    comparedNoticeVersion: NTC-20261206-000001
+                    isZeroEmptyList: true
+                    unresolvedErrorCount: 0
+                    capacityDiffCount: 0
+                    diffSummary:
+                      added: 0
+                      removed: 8
+                      seatCountChanged: 0
+                      becameZero: true
+                    capturedAt: '2026-12-06T08:00:12+08:00'
+                    reviewDueAt: '2026-12-06T09:00:00+08:00'
+                  page: 1
+                  pageSize: 20
+                  total: 1
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-10a
+      x-requirements:
+      - FR-A-004
+      - FR-A-006
+      - FR-A-007
+      x-business-rules:
+      - BR-A-013
+      - BR-A-021
+      x-db-tables:
+      - notice
+      - notice_scope_state
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/notices/{noticeId}/verify:
+    post:
+      operationId: IF_A_07b_verifyNotice
+      tags:
+      - SRS基线
+      summary: IF-A-07b 公告人工核验确认或整份驳回
+      description: 仅资源管理员可核验（collector 调用返 40301）；CONFIRM 必传 comparedNoticeVersion（无现行版显式传 null），遇错误行返 40001，版本/较新
+        capturedAt 冲突返 40901；REJECT 允许含错行。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: noticeId
+        in: path
+        required: true
+        description: 待审公告清单编号
+        schema:
+          type: string
+          maxLength: 36
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      noticeId:
+                        type: string
+                        maxLength: 36
+                      status:
+                        type: string
+                        enum:
+                        - PUBLISHED
+                        - REJECTED
+                      noticeVersion:
+                        type:
+                        - string
+                        - 'null'
+                        maxLength: 36
+                      reviewVersion:
+                        type: integer
+                        minimum: 1
+                      effectiveAt:
+                        type:
+                        - string
+                        - 'null'
+                        format: date-time
+                      reviewedAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - noticeId
+                    - status
+                    - noticeVersion
+                    - reviewVersion
+                    - effectiveAt
+                    - reviewedAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440009
+                data:
+                  noticeId: NTC-ID-20261206-0800-B2-34
+                  status: PUBLISHED
+                  noticeVersion: NTC-20261206-000002
+                  reviewVersion: 1
+                  effectiveAt: '2026-12-06T08:05:10+08:00'
+                  reviewedAt: '2026-12-06T08:05:10+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-07b
+      x-requirements:
+      - FR-A-007
+      - FR-A-008
+      x-business-rules:
+      - BR-A-001
+      - BR-A-006
+      - BR-A-007
+      - BR-A-013
+      - BR-A-016
+      - BR-A-021
+      x-db-tables:
+      - notice
+      - notice_detail
+      - notice_scope_state
+      - room_slot_eligibility
+      - resource_audit_log
+      - outbox_event
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action:
+                  type: string
+                  enum:
+                  - CONFIRM
+                  - REJECT
+                reviewVersion:
+                  type: integer
+                  minimum: 1
+                  description: 已审阅草稿版本号（乐观锁必传）
+                comparedNoticeVersion:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 36
+                  description: CONFIRM 必传所见现行版本号（无现行版显式传 null，漏传返 40001）；REJECT 可不传
+                baseVersion:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 36
+                  description: 同 capturedAt 更正时必传当前基准 noticeVersion
+                remark:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 512
+              required:
+              - action
+              - reviewVersion
+              additionalProperties: false
+            example:
+              action: CONFIRM
+              reviewVersion: 1
+              comparedNoticeVersion: NTC-20261206-000001
+              baseVersion: null
+              remark: 核对原件无误
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/buildings/{buildingId}:
+    patch:
+      operationId: IF_A_08_patchBuildingStatus
+      tags:
+      - SRS基线
+      summary: IF-A-08 教学楼停用或重新启用
+      description: 仅资源管理员可操作；停用后全楼教室立即判 UNAVAILABLE/DISABLED，重新启用时逐间按有效公告重判，并同事务写 Outbox 通知 B/C/D。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: buildingId
+        in: path
+        required: true
+        description: 楼栋唯一标识（如 B2）
+        schema:
+          type: string
+          maxLength: 16
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      buildingId:
+                        type: string
+                        maxLength: 16
+                      enabled:
+                        type: boolean
+                      version:
+                        type: integer
+                        minimum: 1
+                      effectiveAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - buildingId
+                    - enabled
+                    - version
+                    - effectiveAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440011
+                data:
+                  buildingId: B2
+                  enabled: false
+                  version: 2
+                  effectiveAt: '2026-12-06T09:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-08
+      x-requirements:
+      - FR-A-001
+      - FR-A-010
+      x-business-rules:
+      - BR-A-004
+      - BR-A-009
+      - BR-A-010
+      x-db-tables:
+      - building
+      - classroom
+      - resource_audit_log
+      - outbox_event
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: true=启用，false=停用
+                version:
+                  type: integer
+                  minimum: 1
+                  description: 必填乐观锁版本号，必须等于当前 version；不匹配返回 40901
+                reason:
+                  type: string
+                  maxLength: 255
+              required:
+              - enabled
+              - version
+              additionalProperties: false
+            example:
+              enabled: false
+              version: 1
+              reason: 期末考试整楼封楼
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/rooms/{roomId}:
+    patch:
+      operationId: IF_A_09_patchRoomStatus
+      tags:
+      - SRS基线
+      summary: IF-A-09 教室启停与临时关闭/恢复管理
+      description: 仅修改所传字段（enabled / temporarilyClosed 至少一项）；关闭即时生效，解除关闭须按楼宇/教室/公告完整重判并 ≤3s 同步 B/C/D。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        description: 教室唯一标识
+        schema:
+          type: string
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      roomId:
+                        type: string
+                        maxLength: 64
+                      enabled:
+                        type: boolean
+                      temporarilyClosed:
+                        type: boolean
+                      version:
+                        type: integer
+                        minimum: 1
+                      effectiveAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - roomId
+                    - enabled
+                    - temporarilyClosed
+                    - version
+                    - effectiveAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440013
+                data:
+                  roomId: B2-A302
+                  enabled: true
+                  temporarilyClosed: true
+                  version: 2
+                  effectiveAt: '2026-12-06T09:10:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-09
+      x-requirements:
+      - FR-A-002
+      - FR-A-010
+      - FR-A-011
+      x-business-rules:
+      - BR-A-004
+      - BR-A-009
+      - BR-A-010
+      x-db-tables:
+      - classroom
+      - building
+      - notice_scope_state
+      - room_slot_eligibility
+      - resource_audit_log
+      - outbox_event
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                temporarilyClosed:
+                  type: boolean
+                closeReason:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 255
+                version:
+                  type: integer
+                  minimum: 1
+                  description: 必填乐观锁版本号，必须等于当前 version；不匹配返回 40901
+              required:
+              - version
+              minProperties: 1
+              additionalProperties: false
+            example:
+              temporarilyClosed: true
+              closeReason: 多媒体投影仪检修
+              version: 1
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/notices/{noticeId}:
+    get:
+      operationId: IF_A_10b_getNoticeDetail
+      tags:
+      - SRS基线
+      summary: IF-A-10b 查看公告核验详情、错误行与容量差异
+      description: 仅资源管理员可读；返回任务条件、双件元数据、原值与草稿明细行、错误高亮及教务座位数与布局容量差异提示。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: noticeId
+        in: path
+        required: true
+        description: 公告清单编号
+        schema:
+          type: string
+          maxLength: 36
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      notice:
+                        $ref: '#/components/schemas/NoticeListItem'
+                      scope:
+                        $ref: '#/components/schemas/ScopeObject'
+                      expectedRowCount:
+                        type:
+                        - integer
+                        - 'null'
+                        minimum: 0
+                      files:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SourceFileMeta'
+                      rows:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/NoticeRowItem'
+                    required:
+                    - notice
+                    - scope
+                    - expectedRowCount
+                    - files
+                    - rows
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440017
+                data:
+                  notice:
+                    noticeId: NTC-ID-20261205-2100-B2-34
+                    noticeVersion: NTC-20261206-000001
+                    taskId: TASK-20261205-2100-B2-34
+                    roundId: 20261205-2100-NEXT
+                    sourceType: ACADEMIC_EXCEL
+                    date: '2026-12-06'
+                    buildingId: B2
+                    venueCategory: 公用多媒体
+                    periodPair: 3-4
+                    status: PUBLISHED
+                    reviewVersion: 1
+                    comparedNoticeVersion: null
+                    isZeroEmptyList: false
+                    unresolvedErrorCount: 0
+                    capacityDiffCount: 1
+                    diffSummary:
+                      added: 8
+                      removed: 0
+                      seatCountChanged: 0
+                      becameZero: false
+                    capturedAt: '2026-12-05T21:00:15+08:00'
+                    reviewDueAt: '2026-12-05T22:00:00+08:00'
+                  scope:
+                    term: 2026-2027-1
+                    campus: 南湖校区
+                    week: 14
+                    weekday: 7
+                    buildingId: B2
+                    venueCategory: 公用多媒体
+                    periods:
+                    - 3
+                    - 4
+                  expectedRowCount: 8
+                  files:
+                  - fileId: FILE-ORIG-20261205-2100-B2-34
+                    fileRole: ACADEMIC_ORIGINAL
+                    originalFilename: 文件1796478639549.xlsx
+                    contentType: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                    fileSizeBytes: 9216
+                    sha256Checksum: '1111111111111111111111111111111111111111111111111111111111111111'
+                    uploadMode: AUTO_COLLECT
+                    createdAt: '2026-12-05T21:00:22+08:00'
+                  rows:
+                  - rowId: ROW-01
+                    rowNo: 1
+                    rawVenueName: 博2-A302
+                    rawSeatCountText: '110'
+                    draftVenueName: 博2-A302
+                    matchedRoomId: B2-A302
+                    academicSeatCount: 110
+                    layoutCapacitySnapshot: 108
+                    hasCapacityDiff: true
+                    rowStatus: VALID
+                    errorField: null
+                    errorReason: null
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-10b
+      x-requirements:
+      - FR-A-004
+      - FR-A-006
+      - FR-A-007
+      x-business-rules:
+      - BR-A-008
+      - BR-A-016
+      - BR-A-021
+      x-db-tables:
+      - notice
+      - notice_detail
+      - collection_task
+      - source_file
+      - notice_scope_state
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/notices/{noticeId}/original:
+    get:
+      operationId: IF_A_10c_downloadNoticeOriginal
+      tags:
+      - SRS基线
+      summary: IF-A-10c 下载归档原件、副本或公众号原图
+      description: 仅资源管理员可读；禁止公开 OBS 链接，采用授权二进制流返回（建立流前错误仍返回统一 JSON）；默认下载原件，可按 fileRole 选择副本。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: noticeId
+        in: path
+        required: true
+        description: 公告清单编号
+        schema:
+          type: string
+          maxLength: 36
+      - name: fileRole
+        in: query
+        required: false
+        description: 归档文件角色（缺省取主原件 ACADEMIC_ORIGINAL / WECHAT_ORIGINAL_IMAGE）
+        schema:
+          $ref: '#/components/schemas/FileRoleEnum'
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功返回授权归档文件二进制流（建立流前错误仍返回统一 JSON）
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: 附件文件名
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-10c
+      x-requirements:
+      - FR-A-004
+      - FR-A-007
+      - FR-A-013
+      x-business-rules:
+      - BR-A-018
+      x-db-tables:
+      - notice
+      - source_file
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/notices/{noticeId}/rows/{rowId}:
+    patch:
+      operationId: IF_A_10d_patchNoticeRow
+      tags:
+      - SRS基线
+      summary: IF-A-10d 手工修正待审公告明细行并重验
+      description: 仅允许修改 PENDING_REVIEW 明细；原件值只读保留；校验 reviewVersion 成功后递增 reviewVersion，版本已变或已终审返 40901。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: noticeId
+        in: path
+        required: true
+        description: 公告清单编号
+        schema:
+          type: string
+          maxLength: 36
+      - name: rowId
+        in: path
+        required: true
+        description: 明细行编号
+        schema:
+          type: string
+          maxLength: 36
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      noticeId:
+                        type: string
+                        maxLength: 36
+                      rowId:
+                        type: string
+                        maxLength: 36
+                      reviewVersion:
+                        type: integer
+                        minimum: 2
+                      row:
+                        $ref: '#/components/schemas/NoticeRowItem'
+                      unresolvedErrorCount:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - noticeId
+                    - rowId
+                    - reviewVersion
+                    - row
+                    - unresolvedErrorCount
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440020
+                data:
+                  noticeId: NTC-ID-20261206-0800-B2-34
+                  rowId: ROW-08
+                  reviewVersion: 2
+                  row:
+                    rowId: ROW-08
+                    rowNo: 8
+                    rawVenueName: 博2-A302
+                    rawSeatCountText: ''
+                    draftVenueName: 博2-A302
+                    matchedRoomId: B2-A302
+                    academicSeatCount: 110
+                    layoutCapacitySnapshot: 108
+                    hasCapacityDiff: true
+                    rowStatus: FIXED
+                    errorField: null
+                    errorReason: null
+                  unresolvedErrorCount: 0
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-10d
+      x-requirements:
+      - FR-A-006
+      - FR-A-007
+      x-business-rules:
+      - BR-A-008
+      - BR-A-016
+      - BR-A-021
+      x-db-tables:
+      - notice
+      - notice_detail
+      - classroom
+      - seat_layout
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reviewVersion:
+                  type: integer
+                  minimum: 1
+                correctionReason:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                draftVenueName:
+                  type: string
+                  maxLength: 128
+                matchedRoomId:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 64
+                academicSeatCount:
+                  type: integer
+                  minimum: 0
+              required:
+              - reviewVersion
+              - correctionReason
+              additionalProperties: false
+            example:
+              reviewVersion: 1
+              correctionReason: 补齐缺失的教务座位数
+              academicSeatCount: 110
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/opening-rules:
+    get:
+      operationId: IF_A_11a_getOpeningRules
+      tags:
+      - SRS基线
+      summary: IF-A-11a 读取当前或指定历史版本开放规则
+      description: 资源管理员及 C/D/E 服务身份只读；缺省取当前生效版，传 version 可回查任意历史版本。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: version
+        in: query
+        required: false
+        description: 指定规则版本号（如 RULE-2026-V1.0），缺省返回当前生效版
+        schema:
+          type: string
+          maxLength: 24
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    $ref: '#/components/schemas/OpeningRuleData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440022
+                data:
+                  ruleVersion: RULE-2026-V1.0
+                  versionSeq: 1
+                  baseVersion: null
+                  isCurrent: true
+                  reviewTimeoutMinutes: 60
+                  prefetchHourLocal: 21
+                  slotMapping:
+                    timezone: Asia/Shanghai
+                    doubleSlots:
+                      3-4:
+                        slots:
+                        - S3
+                        - S4
+                        start: '10:10'
+                        end: '12:00'
+                  validityPolicy:
+                    requireManualVerification: true
+                    reuseExtendsValidity: false
+                  disablePolicy:
+                    reEvaluateOnRestore: true
+                  changeReason: 初始化平台默认开放规则基线
+                  effectiveAt: '2026-12-15T08:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-11a
+      x-requirements:
+      - FR-A-016
+      x-business-rules:
+      - BR-A-012
+      x-db-tables:
+      - opening_rule
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      - SERVICE_C
+      - SERVICE_D
+      - SERVICE_E
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+    put:
+      operationId: IF_A_11b_putOpeningRules
+      tags:
+      - SRS基线
+      summary: IF-A-11b 更新开放规则并发布新版本
+      description: 仅资源管理员可写（只读服务写入返 40301）；校验 baseVersion 过时返 40901；原子留痕并在影响资格时发 IF-A-05。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    $ref: '#/components/schemas/OpeningRuleData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440024
+                data:
+                  ruleVersion: RULE-2026-V1.1
+                  versionSeq: 2
+                  baseVersion: RULE-2026-V1.0
+                  isCurrent: true
+                  reviewTimeoutMinutes: 45
+                  prefetchHourLocal: 21
+                  slotMapping:
+                    timezone: Asia/Shanghai
+                  validityPolicy:
+                    requireManualVerification: true
+                  disablePolicy:
+                    reEvaluateOnRestore: true
+                  changeReason: 考试周缩短核验提醒时限至45分钟
+                  effectiveAt: '2026-12-16T09:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-11b
+      x-requirements:
+      - FR-A-016
+      x-business-rules:
+      - BR-A-010
+      - BR-A-012
+      x-db-tables:
+      - opening_rule
+      - resource_audit_log
+      - outbox_event
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                baseVersion:
+                  type: string
+                  maxLength: 24
+                reviewTimeoutMinutes:
+                  type: integer
+                  minimum: 5
+                  maximum: 1440
+                prefetchHourLocal:
+                  type: integer
+                  minimum: 0
+                  maximum: 23
+                slotMapping:
+                  type: object
+                validityPolicy:
+                  type: object
+                disablePolicy:
+                  type: object
+                changeReason:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+              required:
+              - baseVersion
+              - reviewTimeoutMinutes
+              - prefetchHourLocal
+              - slotMapping
+              - validityPolicy
+              - disablePolicy
+              - changeReason
+              additionalProperties: false
+            example:
+              baseVersion: RULE-2026-V1.0
+              reviewTimeoutMinutes: 45
+              prefetchHourLocal: 21
+              slotMapping:
+                timezone: Asia/Shanghai
+              validityPolicy:
+                requireManualVerification: true
+              disablePolicy:
+                reEvaluateOnRestore: true
+              changeReason: 考试周缩短核验提醒时限至45分钟
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/resource/buildings:
+    get:
+      operationId: IF_A_12_listBuildings
+      tags:
+      - SRS基线
+      summary: IF-A-12 获取启用楼栋名称与类型清单（V4.5 潮汐支持）
+      description: 无必填参数，默认仅返回启用楼栋的 buildingId/buildingName/buildingType（严禁返回坐标与楼栋总层数，归模块 C 管理）。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: includeDisabled
+        in: query
+        required: false
+        description: 仅 RESOURCE_ADMIN 可传 true；其他身份返回40301，禁止静默忽略。
+        schema:
+          type: boolean
+          default: false
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/BuildingBriefItem'
+                    required:
+                    - items
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440026
+                data:
+                  items:
+                  - buildingId: B2
+                    buildingName: 博学楼2号楼
+                    buildingType: TEACHING
+                  - buildingId: DORM-MEI
+                    buildingName: 梅苑学生公寓
+                    buildingType: DORM
+                  - buildingId: CAN-01
+                    buildingName: 南湖第一食堂
+                    buildingType: CANTEEN
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: IF-A-12
+      x-requirements:
+      - FR-A-001
+      x-business-rules:
+      - SYS-BR-15
+      x-db-tables:
+      - building
+      x-allowed-principals:
+      - SERVICE_C
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+    post:
+      operationId: A_API_13_createBuilding
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-13 新增楼栋基础信息
+      description: 仅资源管理员可新增；校验 buildingId 唯一，禁止写入坐标与总层数（DB-Q02）；同事务写审计与幂等。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      buildingId:
+                        type: string
+                      buildingName:
+                        type: string
+                      buildingType:
+                        $ref: '#/components/schemas/BuildingType'
+                      enabled:
+                        type: boolean
+                      version:
+                        type: integer
+                        minimum: 1
+                      createdAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - buildingId
+                    - buildingName
+                    - buildingType
+                    - enabled
+                    - version
+                    - createdAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440028
+                data:
+                  buildingId: B6
+                  buildingName: 博学楼6号楼
+                  buildingType: TEACHING
+                  enabled: true
+                  version: 1
+                  createdAt: '2026-12-16T09:20:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-13
+      x-requirements:
+      - FR-A-001
+      x-business-rules:
+      - BR-A-010
+      x-db-tables:
+      - building
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                buildingId:
+                  type: string
+                  minLength: 1
+                  maxLength: 16
+                buildingName:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                buildingType:
+                  $ref: '#/components/schemas/BuildingType'
+                academicBuildingCode:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 32
+                campus:
+                  type: string
+                  maxLength: 32
+                  default: 南湖校区
+              required:
+              - buildingId
+              - buildingName
+              - buildingType
+              additionalProperties: false
+            example:
+              buildingId: B6
+              buildingName: 博学楼6号楼
+              buildingType: TEACHING
+              academicBuildingCode: 博6
+              campus: 南湖校区
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/rooms/{roomId}/layouts:
+    get:
+      operationId: A_API_15_listRoomLayouts
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-15 查询教室座位布局版本历史
+      description: 仅管理员与内部服务可读；返回布局版本号、独立容量与状态列表，支撑跨版本追溯。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        description: 教室唯一标识
+        schema:
+          type: string
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      roomId:
+                        type: string
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            layoutVersion:
+                              type: integer
+                              minimum: 1
+                            capacity:
+                              type: integer
+                              minimum: 1
+                            status:
+                              type: string
+                              enum:
+                              - DRAFT
+                              - PUBLISHED
+                              - ARCHIVED
+                            changeSummary:
+                              type:
+                              - string
+                              - 'null'
+                            publishedAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                          required:
+                          - layoutVersion
+                          - capacity
+                          - status
+                          - changeSummary
+                          - publishedAt
+                          additionalProperties: false
+                    required:
+                    - roomId
+                    - items
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440032
+                data:
+                  roomId: B2-A302
+                  items:
+                  - layoutVersion: 1
+                    capacity: 108
+                    status: PUBLISHED
+                    changeSummary: 首版108座布局
+                    publishedAt: '2026-12-05T09:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-15
+      x-requirements:
+      - FR-A-003
+      - FR-A-013
+      x-business-rules:
+      - BR-A-011
+      - BR-A-016
+      x-db-tables:
+      - seat_layout
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      - SERVICE_B
+      - SERVICE_D
+      - SERVICE_E
+      x-review-status: 已批准并冻结（V0.2）
+    post:
+      operationId: A_API_16_publishRoomLayout
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-16 发布新版无编号座位布局
+      description: 校验 posId 版本内唯一及行列坐标唯一；旧版置 ARCHIVED 不覆盖，递增 layoutVersion 并同事务写 layout.changed Outbox 通知 B/D/E。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        description: 教室唯一标识
+        schema:
+          type: string
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    $ref: '#/components/schemas/RoomLayoutData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440034
+                data:
+                  roomId: B2-A302
+                  layoutVersion: 2
+                  capacity: 110
+                  gridRows: 9
+                  gridCols: 12
+                  seats:
+                  - posId: P-B2A302-V2-0101
+                    row: 1
+                    col: 1
+                    x: 0.08
+                    y: 0.12
+                    prevPosId: P-B2A302-V1-0101
+                  publishedAt: '2026-12-16T09:30:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-16
+      x-requirements:
+      - FR-A-003
+      x-business-rules:
+      - BR-A-011
+      - BR-A-016
+      - SYS-BR-03
+      x-db-tables:
+      - classroom
+      - seat_layout
+      - seat_position
+      - resource_audit_log
+      - outbox_event
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                baseLayoutVersion:
+                  type:
+                  - integer
+                  - 'null'
+                  minimum: 1
+                  description: 首版传 null，升版传当前已发布版本号防并发覆写
+                gridRows:
+                  type: integer
+                  minimum: 1
+                gridCols:
+                  type: integer
+                  minimum: 1
+                changeSummary:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                seats:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/components/schemas/SeatPositionItem'
+              required:
+              - baseLayoutVersion
+              - gridRows
+              - gridCols
+              - changeSummary
+              - seats
+              additionalProperties: false
+            example:
+              baseLayoutVersion: 1
+              gridRows: 9
+              gridCols: 12
+              changeSummary: 补增前排2座至110座
+              seats:
+              - posId: P-B2A302-V2-0101
+                row: 1
+                col: 1
+                x: 0.08
+                y: 0.12
+                prevPosId: P-B2A302-V1-0101
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/collection-tasks:
+    post:
+      operationId: A_API_17_createCollectionTask
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-17 登记教务采集任务或手动触发采集
+      description: 筛选前登记 taskId、roundId、目标日期与固定范围条件（BR-A-015/017）；支持管理员手动触发重采。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      taskId:
+                        type: string
+                      stage:
+                        $ref: '#/components/schemas/TaskStageEnum'
+                      createdAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - taskId
+                    - stage
+                    - createdAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440036
+                data:
+                  taskId: TASK-20261206-0900-B2-34
+                  stage: REGISTERED
+                  createdAt: '2026-12-06T09:00:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-17
+      x-requirements:
+      - FR-A-014
+      - FR-A-015
+      x-business-rules:
+      - BR-A-015
+      - BR-A-017
+      x-db-tables:
+      - collection_task
+      - academic_calendar
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                taskId:
+                  type: string
+                  maxLength: 36
+                roundId:
+                  type: string
+                  maxLength: 32
+                triggerMode:
+                  type: string
+                  enum:
+                  - SCHEDULED
+                  - MANUAL_TRIGGER
+                  - MANUAL_UPLOAD
+                sourceType:
+                  $ref: '#/components/schemas/SourceTypeEnum'
+                targetDate:
+                  type: string
+                  format: date
+                scope:
+                  $ref: '#/components/schemas/ScopeObject'
+                scheduledAt:
+                  type: string
+                  format: date-time
+              required:
+              - taskId
+              - roundId
+              - triggerMode
+              - sourceType
+              - targetDate
+              - scope
+              additionalProperties: false
+            example:
+              taskId: TASK-20261206-0900-B2-34
+              roundId: 20261206-0900
+              triggerMode: SCHEDULED
+              sourceType: ACADEMIC_EXCEL
+              targetDate: '2026-12-06'
+              scope:
+                term: 2026-2027-1
+                campus: 南湖校区
+                week: 14
+                weekday: 7
+                buildingId: B2
+                venueCategory: 公用多媒体
+                periods:
+                - 3
+                - 4
+      x-allowed-principals:
+      - COLLECTOR
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+    get:
+      operationId: A_API_19_listCollectionTasks
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-19 查询采集任务与双阶段续传台账
+      description: 支持按 roundId、targetDate、stage 分页查询；采集服务重启时查询未完成 UPLOAD_FAILED/UPLOADING 任务就地续传。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roundId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+      - name: date
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: stage
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/TaskStageEnum'
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            taskId:
+                              type: string
+                            roundId:
+                              type: string
+                            targetDate:
+                              type: string
+                              format: date
+                            buildingId:
+                              type: string
+                            periodPair:
+                              type: string
+                            stage:
+                              $ref: '#/components/schemas/TaskStageEnum'
+                            uploadIdempotencyKey:
+                              type:
+                              - string
+                              - 'null'
+                            fallbackStrategy:
+                              type: string
+                          required:
+                          - taskId
+                          - roundId
+                          - targetDate
+                          - buildingId
+                          - periodPair
+                          - stage
+                          - uploadIdempotencyKey
+                          - fallbackStrategy
+                          additionalProperties: false
+                      page:
+                        type: integer
+                      pageSize:
+                        type: integer
+                      total:
+                        type: integer
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440040
+                data:
+                  items:
+                  - taskId: TASK-20261205-2100-B2-34
+                    roundId: 20261205-2100-NEXT
+                    targetDate: '2026-12-06'
+                    buildingId: B2
+                    periodPair: 3-4
+                    stage: PARSED
+                    uploadIdempotencyKey: IDEM-UP-20261205-2100-B2-34
+                    fallbackStrategy: NONE
+                  page: 1
+                  pageSize: 20
+                  total: 1
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-19
+      x-requirements:
+      - FR-A-014
+      - FR-A-015
+      x-business-rules:
+      - BR-A-017
+      - BR-A-020
+      x-db-tables:
+      - collection_task
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      - COLLECTOR
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/collection-tasks/{taskId}/stage:
+    patch:
+      operationId: A_API_18_reportTaskStage
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-18 上报采集阶段推进、取数失败兜底与续传状态
+      description: 严格分离取数与上传阶段；FETCH_FAILED 按 taskId 幂等触发历史复用或 SOURCE_UNAVAILABLE 并 ≤10s 发 health.notice；UPLOAD_FAILED
+        绝不切历史或报来源失败（BR-A-020）。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: taskId
+        in: path
+        required: true
+        description: 采集任务号
+        schema:
+          type: string
+          maxLength: 36
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      taskId:
+                        type: string
+                      stage:
+                        $ref: '#/components/schemas/TaskStageEnum'
+                      fallbackStrategy:
+                        type: string
+                        enum:
+                        - NONE
+                        - REUSED_HISTORY
+                        - SOURCE_UNAVAILABLE
+                      fallbackHandled:
+                        type: boolean
+                    required:
+                    - taskId
+                    - stage
+                    - fallbackStrategy
+                    - fallbackHandled
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440038
+                data:
+                  taskId: TASK-20261206-0900-B2-34
+                  stage: FETCH_FAILED
+                  fallbackStrategy: REUSED_HISTORY
+                  fallbackHandled: true
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-18
+      x-requirements:
+      - FR-A-014
+      - FR-A-015
+      x-business-rules:
+      - BR-A-014
+      - BR-A-017
+      - BR-A-019
+      - BR-A-020
+      x-db-tables:
+      - collection_task
+      - notice_scope_state
+      - resource_audit_log
+      - outbox_event
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stage:
+                  $ref: '#/components/schemas/TaskStageEnum'
+                fetchAttemptCount:
+                  type: integer
+                  minimum: 0
+                uploadAttemptCount:
+                  type: integer
+                  minimum: 0
+                expectedRowCount:
+                  type:
+                  - integer
+                  - 'null'
+                  minimum: 0
+                uploadIdempotencyKey:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 64
+                errorCode:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 32
+                errorMessage:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 512
+              required:
+              - stage
+              additionalProperties: false
+            example:
+              stage: FETCH_FAILED
+              fetchAttemptCount: 2
+              errorCode: ACADEMIC_TIMEOUT
+              errorMessage: 复查一次仍超时无文件
+      x-allowed-principals:
+      - COLLECTOR
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/calendars:
+    get:
+      operationId: A_API_20_listCalendars
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-20 查询校历与教学周映射
+      description: 按日期范围或学期查询公历日期到学年学期、教学周、教学星期的权威映射。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: termCode
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            calendarDate:
+                              type: string
+                              format: date
+                            termCode:
+                              type: string
+                            academicWeek:
+                              type: integer
+                            weekday:
+                              type: integer
+                            dayType:
+                              type: string
+                              enum:
+                              - TEACHING_DAY
+                              - WEEKEND
+                              - HOLIDAY
+                              - EXAM_DAY
+                              - MAKEUP_DAY
+                            collectionEnabled:
+                              type: boolean
+                          required:
+                          - calendarDate
+                          - termCode
+                          - academicWeek
+                          - weekday
+                          - dayType
+                          - collectionEnabled
+                          additionalProperties: false
+                    required:
+                    - items
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440042
+                data:
+                  items:
+                  - calendarDate: '2026-12-06'
+                    termCode: 2026-2027-1
+                    academicWeek: 14
+                    weekday: 7
+                    dayType: WEEKEND
+                    collectionEnabled: true
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-20
+      x-requirements:
+      - FR-A-009
+      - FR-A-014
+      x-business-rules:
+      - BR-A-002
+      - BR-A-015
+      x-db-tables:
+      - academic_calendar
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      - COLLECTOR
+      - SERVICE_B
+      - SERVICE_C
+      - SERVICE_D
+      - SERVICE_E
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/calendars/{calendarDate}:
+    put:
+      operationId: A_API_21_upsertCalendarDate
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-21 维护单日校历映射
+      description: 仅资源管理员可写；支持调休、考试周与采集启停配置并记录审计。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: calendarDate
+        in: path
+        required: true
+        description: 公历日期 YYYY-MM-DD
+        schema:
+          type: string
+          format: date
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      calendarDate:
+                        type: string
+                        format: date
+                      termCode:
+                        type: string
+                      academicWeek:
+                        type: integer
+                      weekday:
+                        type: integer
+                      collectionEnabled:
+                        type: boolean
+                    required:
+                    - calendarDate
+                    - termCode
+                    - academicWeek
+                    - weekday
+                    - collectionEnabled
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440044
+                data:
+                  calendarDate: '2026-12-07'
+                  termCode: 2026-2027-1
+                  academicWeek: 15
+                  weekday: 1
+                  collectionEnabled: true
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-21
+      x-requirements:
+      - FR-A-009
+      - FR-A-014
+      x-business-rules:
+      - BR-A-010
+      x-db-tables:
+      - academic_calendar
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                termCode:
+                  type: string
+                  maxLength: 32
+                academicWeek:
+                  type: integer
+                  minimum: 1
+                weekday:
+                  type: integer
+                  minimum: 1
+                  maximum: 7
+                dayType:
+                  type: string
+                  enum:
+                  - TEACHING_DAY
+                  - WEEKEND
+                  - HOLIDAY
+                  - EXAM_DAY
+                  - MAKEUP_DAY
+                collectionEnabled:
+                  type: boolean
+                remark:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 128
+              required:
+              - termCode
+              - academicWeek
+              - weekday
+              - dayType
+              - collectionEnabled
+              additionalProperties: false
+            example:
+              termCode: 2026-2027-1
+              academicWeek: 15
+              weekday: 1
+              dayType: TEACHING_DAY
+              collectionEnabled: true
+              remark: 第15周周一
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/audit-logs:
+    get:
+      operationId: A_API_22_listAuditLogs
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-22 历史版本与只追加审计追溯查询
+      description: 仅资源管理员只读；支持按 noticeId、taskId、targetId、traceId 与时间区间回溯前后快照，严禁输出令牌或敏感隐私。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: noticeId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 36
+      - name: taskId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 36
+      - name: targetId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+      - name: traceId
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            auditId:
+                              type: string
+                            eventCategory:
+                              type: string
+                            actionType:
+                              type: string
+                            targetType:
+                              type: string
+                            targetId:
+                              type: string
+                            resultCode:
+                              type: integer
+                            operatorId:
+                              type: string
+                            operatorRole:
+                              type: string
+                            traceId:
+                              type: string
+                              format: uuid
+                            beforeSnapshot:
+                              type:
+                              - object
+                              - 'null'
+                            afterSnapshot:
+                              type:
+                              - object
+                              - 'null'
+                            createdAt:
+                              type: string
+                              format: date-time
+                          required:
+                          - auditId
+                          - eventCategory
+                          - actionType
+                          - targetType
+                          - targetId
+                          - resultCode
+                          - operatorId
+                          - operatorRole
+                          - traceId
+                          - createdAt
+                          additionalProperties: false
+                      page:
+                        type: integer
+                      pageSize:
+                        type: integer
+                      total:
+                        type: integer
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440046
+                data:
+                  items:
+                  - auditId: AUD-20261205-0001
+                    eventCategory: NOTICE_REVIEW
+                    actionType: NOTICE_CONFIRM
+                    targetType: NOTICE
+                    targetId: NTC-ID-20261205-2100-B2-34
+                    resultCode: 0
+                    operatorId: admin_xyp
+                    operatorRole: RESOURCE_ADMIN
+                    traceId: 550e8400-e29b-41d4-a716-446655440001
+                    beforeSnapshot:
+                      status: PENDING_REVIEW
+                    afterSnapshot:
+                      status: PUBLISHED
+                      noticeVersion: NTC-20261206-000001
+                    createdAt: '2026-12-05T21:12:00+08:00'
+                  page: 1
+                  pageSize: 20
+                  total: 1
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-22
+      x-requirements:
+      - FR-A-013
+      x-business-rules:
+      - NFR-A-007
+      - NFR-SYS-004
+      x-db-tables:
+      - resource_audit_log
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/notice-handovers:
+    post:
+      operationId: A_API_23_receiveNoticeHandover
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-23 登记模块 E 核实公告错误移交线索
+      description: 按 E 的 ticketNo 唯一登记（重复移交沿用原工单 TC-E-008）；严禁自动改动公告，须由资源管理员走核验流程处理。 仅 SERVICE_E；E 在本地工单事务提交移交意图后调用，handedOverBy
+        来自 E 已鉴权审计记录，不信任前端。按 ticketNo 幂等。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      handoverId:
+                        type: string
+                      ticketNo:
+                        type: string
+                      status:
+                        $ref: '#/components/schemas/HandoverStatusEnum'
+                      createdAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - handoverId
+                    - ticketNo
+                    - status
+                    - createdAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440048
+                data:
+                  handoverId: HO-20261206-0001
+                  ticketNo: TK-20261206-0001
+                  status: RECEIVED
+                  createdAt: '2026-12-06T10:16:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-23
+      x-requirements:
+      - FR-E-004
+      - FR-A-008
+      x-business-rules:
+      - BR-E-005
+      x-db-tables:
+      - notice_error_handover
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ticketNo:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                roomId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                date:
+                  type: string
+                  format: date
+                periodPair:
+                  type: string
+                  maxLength: 16
+                origNoticeVersion:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 36
+                evidenceSummary:
+                  type: string
+                  minLength: 1
+                  maxLength: 1024
+                handedOverBy:
+                  type: string
+                  maxLength: 64
+                handedOverAt:
+                  type: string
+                  format: date-time
+                expectedTicketVersion:
+                  type: integer
+                  minimum: 1
+              required:
+              - ticketNo
+              - roomId
+              - date
+              - periodPair
+              - evidenceSummary
+              - handedOverBy
+              - handedOverAt
+              - expectedTicketVersion
+              additionalProperties: false
+            example:
+              ticketNo: TK-20261206-0001
+              roomId: B2-A302
+              date: '2026-12-06'
+              periodPair: 3-4
+              origNoticeVersion: NTC-20261206-000001
+              evidenceSummary: 现场核实该室临时被院系借用开会
+              handedOverBy: gov_admin_lwj
+              handedOverAt: '2026-12-06T10:15:00+08:00'
+              expectedTicketVersion: 1
+      x-review-status: 已批准并冻结（R08 联调映射按 V0.2 执行）
+      x-allowed-principals:
+      - SERVICE_E
+  /api/v1/resource/notice-handovers/{ticketNo}/resolve:
+    post:
+      operationId: A_API_24_resolveNoticeHandover
+      tags:
+      - 管理扩展接口（V0.2 冻结）
+      summary: A-API-24 公告错误线索签收处置与回执登记
+      description: 仅资源管理员可签收处置；若已通过核验更正公告，记录 correctedNoticeVersion，回执同步供模块 E 附入原工单。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ticketNo
+        in: path
+        required: true
+        description: 模块 E 全局唯一工单号
+        schema:
+          type: string
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                    example: 550e8400-e29b-41d4-a716-446655440001
+                  data:
+                    type: object
+                    properties:
+                      handoverId:
+                        type: string
+                      ticketNo:
+                        type: string
+                      status:
+                        $ref: '#/components/schemas/HandoverStatusEnum'
+                      receiverId:
+                        type: string
+                      correctedNoticeVersion:
+                        type:
+                        - string
+                        - 'null'
+                      resolvedAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - handoverId
+                    - ticketNo
+                    - status
+                    - receiverId
+                    - correctedNoticeVersion
+                    - resolvedAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              example:
+                code: 0
+                message: ok
+                traceId: 550e8400-e29b-41d4-a716-446655440050
+                data:
+                  handoverId: HO-20261206-0001
+                  ticketNo: TK-20261206-0001
+                  status: CORRECTED
+                  receiverId: admin_xyp
+                  correctedNoticeVersion: NTC-20261206-000003
+                  resolvedAt: '2026-12-06T10:25:00+08:00'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-24
+      x-requirements:
+      - FR-E-004
+      - FR-A-008
+      x-business-rules:
+      - BR-E-005
+      x-db-tables:
+      - notice_error_handover
+      - resource_audit_log
+      - idempotency_record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version:
+                  type: integer
+                  minimum: 1
+                status:
+                  type: string
+                  enum:
+                  - CORRECTED
+                  - CLOSED_NO_CHANGE
+                correctedNoticeVersion:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 36
+                conclusion:
+                  type: string
+                  minLength: 1
+                  maxLength: 1024
+              required:
+              - version
+              - status
+              - correctedNoticeVersion
+              - conclusion
+              additionalProperties: false
+            example:
+              version: 1
+              status: CORRECTED
+              correctedNoticeVersion: NTC-20261206-000003
+              conclusion: 已通过人工补传更正并发布新版公告，同步临时关闭该室
+      x-allowed-principals:
+      - RESOURCE_ADMIN
+      x-review-status: 已批准并冻结（V0.2）
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 网关与服务双重校验 Bearer 令牌（resource_admin / collector / service）
+  parameters:
+    XTraceId:
+      name: X-Trace-Id
+      in: header
+      required: false
+      description: 全链路追踪 ID（UUID）；缺省时由网关生成并回传
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 写操作幂等键；同调用方同接口同键同体返回原结果，同键异体返回 40901
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: 页码，从 1 起（默认 1，V0.2 冻结）
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSizeParam:
+      name: pageSize
+      in: query
+      required: false
+      description: 每页条数，最大 100（默认 20，V0.2 冻结）
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+  responses:
+    Error400:
+      description: 40001 - 参数缺失或格式错误（如缺少 comparedNoticeVersion、存在未解决错误行或文件总数不符）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 40001
+            message: 参数缺失或格式错误（如缺少 comparedNoticeVersion、存在未解决错误行或文件总数不符）
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error401:
+      description: 40101 - 未登录或令牌失效
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 40101
+            message: 未登录或令牌失效
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error403:
+      description: 40301 - 角色或对象越权（如学生/采集任务尝试执行管理员写操作）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 40301
+            message: 角色或对象越权（如学生/采集任务尝试执行管理员写操作）
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error404:
+      description: 40401 - 目标资源不存在（楼栋、教室、清单、布局版本或任务号未找到）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 40401
+            message: 目标资源不存在（楼栋、教室、清单、布局版本或任务号未找到）
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error409:
+      description: 40901 - 版本或幂等冲突（草稿/对照版本已变、重叠教室已有较新 capturedAt 或同幂等键内容不同）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 40901
+            message: 版本或幂等冲突（草稿/对照版本已变、重叠教室已有较新 capturedAt 或同幂等键内容不同）
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error429:
+      description: 42901 - 请求过于频繁（超过单用户默认 20 次/秒限流阈值）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 42901
+            message: 请求过于频繁（超过单用户默认 20 次/秒限流阈值）
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error500:
+      description: 50001 - 服务内部错误（已记录 traceId，不暴露堆栈）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 50001
+            message: 服务内部错误（已记录 traceId，不暴露堆栈）
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+    Error503:
+      description: 50301 - 依赖服务不可用，已按规范保守降级
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 50301
+            message: 依赖服务不可用，已按规范保守降级
+            traceId: 550e8400-e29b-41d4-a716-446655440099
+            data: null
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+          enum:
+          - 40001
+          - 40101
+          - 40301
+          - 40302
+          - 40401
+          - 40901
+          - 42901
+          - 50001
+          - 50301
+        message:
+          type: string
+        traceId:
+          type: string
+          format: uuid
+        data:
+          type: 'null'
+      required:
+      - code
+      - message
+      - traceId
+      - data
+      additionalProperties: false
+    BuildingType:
+      type: string
+      enum:
+      - DORM
+      - CANTEEN
+      - TEACHING
+      description: 楼栋类型：宿舍 / 食堂 / 教学楼（SRS §3.4.2）
+    EligibilityEnum:
+      type: string
+      enum:
+      - AVAILABLE
+      - UNAVAILABLE
+      description: 教室严格二态开放资格，禁止输出第三态
+    IneligibleReasonEnum:
+      type:
+      - string
+      - 'null'
+      enum:
+      - NO_NOTICE
+      - EXPIRED
+      - DISABLED
+      - CLOSED
+      - NOT_LISTED
+      - SOURCE_UNAVAILABLE
+      - null
+      description: 不可用原因码；AVAILABLE 时固定为 null
+    SourceTypeEnum:
+      type: string
+      enum:
+      - ACADEMIC_EXCEL
+      - WECHAT_IMAGE
+      description: 公告来源：教务全量 Excel / 治保部公众号原图（仅管理员）
+    NoticeStatusEnum:
+      type: string
+      enum:
+      - PENDING_REVIEW
+      - PUBLISHED
+      - REJECTED
+      - ARCHIVED
+    FileRoleEnum:
+      type: string
+      enum:
+      - ACADEMIC_ORIGINAL
+      - ACADEMIC_ANNOTATED_COPY
+      - WECHAT_ORIGINAL_IMAGE
+    TaskStageEnum:
+      type: string
+      enum:
+      - REGISTERED
+      - FETCHING
+      - FETCH_RETRYING
+      - FETCH_FAILED
+      - UPLOADING
+      - UPLOAD_FAILED
+      - UPLOADED
+      - PARSED
+    HandoverStatusEnum:
+      type: string
+      enum:
+      - RECEIVED
+      - INVESTIGATING
+      - CORRECTED
+      - CLOSED_NO_CHANGE
+    ScopeObject:
+      type: object
+      properties:
+        term:
+          type: string
+          maxLength: 32
+          example: 2026-2027-1
+        campus:
+          type: string
+          maxLength: 32
+          example: 南湖校区
+        week:
+          type: integer
+          minimum: 1
+          example: 14
+        weekday:
+          type: integer
+          minimum: 1
+          maximum: 7
+          example: 7
+        buildingId:
+          type: string
+          maxLength: 16
+          example: B2
+        venueCategory:
+          type: string
+          maxLength: 32
+          example: 公用多媒体
+        periods:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 12
+          minItems: 1
+          example:
+          - 3
+          - 4
+      required:
+      - term
+      - campus
+      - week
+      - weekday
+      - buildingId
+      - venueCategory
+      - periods
+      additionalProperties: false
+    UnavailableScopeItem:
+      type: object
+      properties:
+        campus:
+          type: string
+          maxLength: 32
+        buildingId:
+          type: string
+          maxLength: 16
+        venueCategory:
+          type: string
+          maxLength: 32
+        date:
+          type: string
+          format: date
+        periodPair:
+          type: string
+          maxLength: 16
+          example: 3-4
+        reason:
+          type: string
+          const: SOURCE_UNAVAILABLE
+      required:
+      - campus
+      - buildingId
+      - venueCategory
+      - date
+      - periodPair
+      - reason
+      additionalProperties: false
+    RoomEligibilityItem:
+      type: object
+      properties:
+        roomId:
+          type: string
+          maxLength: 64
+          example: B2-A302
+        buildingId:
+          type: string
+          maxLength: 16
+          example: B2
+        buildingName:
+          type: string
+          maxLength: 64
+          example: 博学楼2号楼
+        floor:
+          type: integer
+          example: 3
+        roomNo:
+          type: string
+          maxLength: 32
+          example: A302
+        venueCategory:
+          type: string
+          maxLength: 32
+          example: 公用多媒体
+        eligibility:
+          $ref: '#/components/schemas/EligibilityEnum'
+        reason:
+          $ref: '#/components/schemas/IneligibleReasonEnum'
+        temporarilyClosed:
+          type: boolean
+        noticeVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 36
+        ruleVersion:
+          type: string
+          maxLength: 24
+        validFrom:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        validTo:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - roomId
+      - buildingId
+      - buildingName
+      - floor
+      - roomNo
+      - venueCategory
+      - eligibility
+      - reason
+      - temporarilyClosed
+      - noticeVersion
+      - ruleVersion
+      - validFrom
+      - validTo
+      additionalProperties: false
+    RoomEligibilityDetail:
+      type: object
+      properties:
+        roomId:
+          type: string
+          maxLength: 64
+        date:
+          type: string
+          format: date
+        slot:
+          type: string
+          maxLength: 16
+        periodPair:
+          type: string
+          maxLength: 16
+        eligibility:
+          $ref: '#/components/schemas/EligibilityEnum'
+        reason:
+          $ref: '#/components/schemas/IneligibleReasonEnum'
+        noticeVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 36
+        ruleVersion:
+          type: string
+          maxLength: 24
+        validFrom:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        validTo:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - roomId
+      - date
+      - slot
+      - periodPair
+      - eligibility
+      - reason
+      - noticeVersion
+      - ruleVersion
+      - validFrom
+      - validTo
+      additionalProperties: false
+    SeatPositionItem:
+      type: object
+      description: 内部座位位置定义；posId 仅供 B/D/E 服务与资源管理员使用，学生端严禁暴露
+      properties:
+        posId:
+          type: string
+          maxLength: 64
+          example: P-B2A302-V1-0101
+        row:
+          type: integer
+          minimum: 1
+          example: 1
+        col:
+          type: integer
+          minimum: 1
+          example: 1
+        x:
+          type: number
+          example: 0.08
+        y:
+          type: number
+          example: 0.12
+        prevPosId:
+          type:
+          - string
+          - 'null'
+          maxLength: 64
+      required:
+      - posId
+      - row
+      - col
+      - x
+      - y
+      additionalProperties: false
+    RoomLayoutData:
+      type: object
+      properties:
+        roomId:
+          type: string
+          maxLength: 64
+        layoutVersion:
+          type: integer
+          minimum: 1
+        capacity:
+          type: integer
+          minimum: 1
+          description: 已发布布局容量（独立于教务总座位数 BR-A-016）
+        gridRows:
+          type: integer
+          minimum: 1
+        gridCols:
+          type: integer
+          minimum: 1
+        seats:
+          type: array
+          items:
+            $ref: '#/components/schemas/SeatPositionItem'
+        publishedAt:
+          type: string
+          format: date-time
+      required:
+      - roomId
+      - layoutVersion
+      - capacity
+      - gridRows
+      - gridCols
+      - seats
+      - publishedAt
+      additionalProperties: false
+    NoticeDiffSummary:
+      type: object
+      properties:
+        added:
+          type: integer
+          minimum: 0
+        removed:
+          type: integer
+          minimum: 0
+        seatCountChanged:
+          type: integer
+          minimum: 0
+        becameZero:
+          type: boolean
+      required:
+      - added
+      - removed
+      - seatCountChanged
+      - becameZero
+      additionalProperties: false
+    NoticeListItem:
+      type: object
+      properties:
+        noticeId:
+          type: string
+          maxLength: 36
+        noticeVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 36
+        taskId:
+          type: string
+          maxLength: 36
+        roundId:
+          type: string
+          maxLength: 32
+        sourceType:
+          $ref: '#/components/schemas/SourceTypeEnum'
+        date:
+          type: string
+          format: date
+        buildingId:
+          type: string
+          maxLength: 16
+        venueCategory:
+          type: string
+          maxLength: 32
+        periodPair:
+          type: string
+          maxLength: 16
+        status:
+          $ref: '#/components/schemas/NoticeStatusEnum'
+        reviewVersion:
+          type: integer
+          minimum: 1
+        comparedNoticeVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 36
+        isZeroEmptyList:
+          type: boolean
+        unresolvedErrorCount:
+          type: integer
+          minimum: 0
+        capacityDiffCount:
+          type: integer
+          minimum: 0
+        diffSummary:
+          $ref: '#/components/schemas/NoticeDiffSummary'
+        capturedAt:
+          type: string
+          format: date-time
+        reviewDueAt:
+          type: string
+          format: date-time
+      required:
+      - noticeId
+      - noticeVersion
+      - taskId
+      - roundId
+      - sourceType
+      - date
+      - buildingId
+      - venueCategory
+      - periodPair
+      - status
+      - reviewVersion
+      - comparedNoticeVersion
+      - isZeroEmptyList
+      - unresolvedErrorCount
+      - capacityDiffCount
+      - diffSummary
+      - capturedAt
+      - reviewDueAt
+      additionalProperties: false
+    NoticeRowItem:
+      type: object
+      properties:
+        rowId:
+          type: string
+          maxLength: 36
+        rowNo:
+          type: integer
+          minimum: 1
+        rawVenueName:
+          type:
+          - string
+          - 'null'
+        rawSeatCountText:
+          type:
+          - string
+          - 'null'
+        draftVenueName:
+          type:
+          - string
+          - 'null'
+        matchedRoomId:
+          type:
+          - string
+          - 'null'
+          maxLength: 64
+        academicSeatCount:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        layoutCapacitySnapshot:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+        hasCapacityDiff:
+          type: boolean
+        rowStatus:
+          type: string
+          enum:
+          - VALID
+          - ERROR
+          - FIXED
+          - REMOVED
+        errorField:
+          type:
+          - string
+          - 'null'
+          enum:
+          - VENUE_NAME
+          - SEAT_COUNT
+          - DUPLICATE_ROOM
+          - SCOPE_MISMATCH
+          - null
+        errorReason:
+          type:
+          - string
+          - 'null'
+      required:
+      - rowId
+      - rowNo
+      - rawVenueName
+      - rawSeatCountText
+      - draftVenueName
+      - matchedRoomId
+      - academicSeatCount
+      - layoutCapacitySnapshot
+      - hasCapacityDiff
+      - rowStatus
+      - errorField
+      - errorReason
+      additionalProperties: false
+    SourceFileMeta:
+      type: object
+      properties:
+        fileId:
+          type: string
+          maxLength: 36
+        fileRole:
+          $ref: '#/components/schemas/FileRoleEnum'
+        originalFilename:
+          type: string
+        contentType:
+          type: string
+        fileSizeBytes:
+          type: integer
+          minimum: 0
+        sha256Checksum:
+          type: string
+          minLength: 64
+          maxLength: 64
+        uploadMode:
+          type: string
+          enum:
+          - AUTO_COLLECT
+          - MANUAL_REUPLOAD
+          - MANUAL_WECHAT
+        createdAt:
+          type: string
+          format: date-time
+      required:
+      - fileId
+      - fileRole
+      - originalFilename
+      - contentType
+      - fileSizeBytes
+      - sha256Checksum
+      - uploadMode
+      - createdAt
+      additionalProperties: false
+    OpeningRuleData:
+      type: object
+      properties:
+        ruleVersion:
+          type: string
+          maxLength: 24
+          example: RULE-2026-V1.0
+        versionSeq:
+          type: integer
+          minimum: 1
+        baseVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 24
+        isCurrent:
+          type: boolean
+        reviewTimeoutMinutes:
+          type: integer
+          minimum: 5
+          maximum: 1440
+          example: 60
+        prefetchHourLocal:
+          type: integer
+          minimum: 0
+          maximum: 23
+          example: 21
+        slotMapping:
+          type: object
+        validityPolicy:
+          type: object
+        disablePolicy:
+          type: object
+        changeReason:
+          type: string
+        effectiveAt:
+          type: string
+          format: date-time
+      required:
+      - ruleVersion
+      - versionSeq
+      - baseVersion
+      - isCurrent
+      - reviewTimeoutMinutes
+      - prefetchHourLocal
+      - slotMapping
+      - validityPolicy
+      - disablePolicy
+      - changeReason
+      - effectiveAt
+      additionalProperties: false
+    BuildingBriefItem:
+      type: object
+      description: IF-A-12 楼栋名称清单项（严禁包含坐标与楼栋总层数，坐标与层数由模块 C 管理）
+      properties:
+        buildingId:
+          type: string
+          maxLength: 16
+          example: B2
+        buildingName:
+          type: string
+          maxLength: 64
+          example: 博学楼2号楼
+        buildingType:
+          $ref: '#/components/schemas/BuildingType'
+      required:
+      - buildingId
+      - buildingName
+      - buildingType
+      additionalProperties: false

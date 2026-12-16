@@ -1,0 +1,14 @@
+{
+  "eventId": "550e8400-e29b-41d4-a716-000000000001",
+  "eventType": "layout.changed",
+  "schemaVersion": 1,
+  "sourceModule": "A",
+  "aggregateKey": "R001",
+  "aggregateVersion": 2,
+  "occurredAt": "2026-12-16T10:00:02+08:00",
+  "traceId": "a42f92b0-9d71-4bd4-82e4-8d3417340321",
+  "payload": {
+    "roomId": "R001",
+    "layoutVersion": 2
+  }
+}
