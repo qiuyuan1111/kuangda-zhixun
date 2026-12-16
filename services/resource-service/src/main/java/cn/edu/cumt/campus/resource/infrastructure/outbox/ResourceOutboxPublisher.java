@@ -160,7 +160,7 @@ public class ResourceOutboxPublisher implements EventPublisher {
         payload.put("layoutVersion", layoutVersion);
 
         saveEnvelope(eventId, "layout.changed", TOPIC_LAYOUT_CHANGED,
-                "ROOM:" + roomId, layoutVersion, now, safeTraceId, payload);
+                roomId, layoutVersion, now, safeTraceId, payload);
     }
 
     protected void saveEnvelope(String eventId, String eventType, String topic,
