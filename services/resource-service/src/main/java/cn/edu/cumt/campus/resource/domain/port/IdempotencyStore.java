@@ -9,4 +9,6 @@ public interface IdempotencyStore {
 
     void saveRecord(String callerId, String apiEndpoint, String idempotencyKey,
                     String requestHash, Object responseData);
+
+    String canonicalHash(Object payload);
 }

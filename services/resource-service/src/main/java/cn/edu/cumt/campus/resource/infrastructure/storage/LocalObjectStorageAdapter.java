@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.resource.infrastructure.storage;
 
+import cn.edu.cumt.campus.resource.domain.exception.BizException;
+import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
 import org.springframework.stereotype.Service;
@@ -30,7 +32,7 @@ public class LocalObjectStorageAdapter implements ObjectStoragePort {
             Path root = Paths.get(properties.getStorage().getLocalRoot()).toAbsolutePath().normalize();
             Path target = root.resolve(objectKey).normalize();
             if (!target.startsWith(root)) {
-                throw new IllegalArgumentException("非法对象路径: " + objectKey);
+                throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
             }
             Files.createDirectories(target.getParent());
             Files.write(target, content);
@@ -40,6 +42,8 @@ public class LocalObjectStorageAdapter implements ObjectStoragePort {
                     content.length,
                     sha256Hex(content)
             );
+        } catch (BizException ex) {
+            throw ex;
         } catch (IOException e) {
             throw new IllegalStateException("写入归档存储失败: " + objectKey, e);
         }
@@ -50,10 +54,15 @@ public class LocalObjectStorageAdapter implements ObjectStoragePort {
         try {
             Path root = Paths.get(properties.getStorage().getLocalRoot()).toAbsolutePath().normalize();
             Path target = root.resolve(objectKey).normalize();
-            if (!target.startsWith(root) || !Files.exists(target)) {
-                throw new IllegalArgumentException("归档文件不存在: " + objectKey);
+            if (!target.startsWith(root)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
+            }
+            if (!Files.exists(target)) {
+                throw new BizException(ErrorCode.NOT_FOUND, "归档文件不存在");
             }
             return Files.readAllBytes(target);
+        } catch (BizException ex) {
+            throw ex;
         } catch (IOException e) {
             throw new IllegalStateException("读取归档文件失败: " + objectKey, e);
         }

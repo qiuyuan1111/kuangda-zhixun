@@ -5,6 +5,7 @@ import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
+import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,17 +31,20 @@ public class CollectionTaskUseCase {
     private final CollectionTaskRepository taskRepository;
     private final NoticeScopeStateRepository scopeStateRepository;
     private final EventPublisher eventPublisher;
+    private final IdempotencyStore idempotencyStore;
     private final ResourceAuditLogRepository auditLogRepository;
     private final ObjectMapper objectMapper;
 
     public CollectionTaskUseCase(CollectionTaskRepository taskRepository,
                                  NoticeScopeStateRepository scopeStateRepository,
                                  EventPublisher eventPublisher,
+                                 IdempotencyStore idempotencyStore,
                                  ResourceAuditLogRepository auditLogRepository,
                                  ObjectMapper objectMapper) {
         this.taskRepository = taskRepository;
         this.scopeStateRepository = scopeStateRepository;
         this.eventPublisher = eventPublisher;
+        this.idempotencyStore = idempotencyStore;
         this.auditLogRepository = auditLogRepository;
         this.objectMapper = objectMapper;
     }
@@ -80,14 +84,38 @@ public class CollectionTaskUseCase {
 
     @Transactional
     public CreateTaskResponse registerTask(CreateTaskRequest req, String operatorId, String operatorRole, String traceId) {
-        if (req.taskId() == null || req.taskId().isBlank() || req.scope() == null || req.targetDate() == null) {
+        String internalKey = "INTERNAL-REG-" + (req != null && req.taskId() != null ? req.taskId() : UUID.randomUUID());
+        return registerTask(req, internalKey, operatorId, operatorRole, traceId);
+    }
+
+    @Transactional
+    public CreateTaskResponse registerTask(CreateTaskRequest req, String idempotencyKey,
+                                           String operatorId, String operatorRole, String traceId) {
+        if (req == null || req.taskId() == null || req.taskId().isBlank() || req.scope() == null || req.targetDate() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必需的采集任务参数");
         }
+        String endpoint = "POST:/api/v1/resource/collection-tasks";
+        String requestHash = idempotencyStore.canonicalHash(req);
+        Optional<CreateTaskResponse> cached = idempotencyStore.findExisting(
+                operatorId, endpoint, idempotencyKey, requestHash, CreateTaskResponse.class);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
         Optional<CollectionTaskEntity> existing = taskRepository.findByTaskId(req.taskId());
         if (existing.isPresent()) {
             CollectionTaskEntity t = existing.get();
-            return new CreateTaskResponse(t.getTaskId(), t.getStage(),
+            boolean sameScope = Objects.equals(t.getRoundId(), req.roundId())
+                    && Objects.equals(t.getTargetDate(), req.targetDate())
+                    && Objects.equals(t.getBuildingId(), req.scope().buildingId())
+                    && Objects.equals(t.getPeriodPair(), req.scope().toPeriodPair());
+            if (!sameScope) {
+                throw new BizException(ErrorCode.CONFLICT, "taskId 已被不同范围任务占用: " + req.taskId());
+            }
+            CreateTaskResponse reused = new CreateTaskResponse(t.getTaskId(), t.getStage(),
                     t.getCreatedAt().atZone(CAMPUS_ZONE).toOffsetDateTime().toString());
+            idempotencyStore.saveRecord(operatorId, endpoint, idempotencyKey, requestHash, reused);
+            return reused;
         }
 
         CollectionScope s = req.scope();
@@ -112,19 +140,37 @@ public class CollectionTaskUseCase {
         writeAudit("COLLECTION", "TASK_REGISTER", "TASK", entity.getTaskId(), null, entity.getTaskId(),
                 operatorId, operatorRole, traceId, Map.of("stage", "REGISTERED", "roundId", entity.getRoundId()));
 
-        return new CreateTaskResponse(entity.getTaskId(), entity.getStage(),
+        CreateTaskResponse resp = new CreateTaskResponse(entity.getTaskId(), entity.getStage(),
                 entity.getCreatedAt().atZone(CAMPUS_ZONE).toOffsetDateTime().toString());
+        idempotencyStore.saveRecord(operatorId, endpoint, idempotencyKey, requestHash, resp);
+        return resp;
+    }
+
+    @Transactional
+    public ReportStageResponse reportStage(String taskId, ReportStageRequest req,
+                                           String operatorId, String operatorRole, String traceId) {
+        String internalKey = "INTERNAL-STG-" + taskId + "-" + (req != null ? req.stage() : "UNKNOWN")
+                + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return reportStage(taskId, req, internalKey, operatorId, operatorRole, traceId);
     }
 
     /**
      * A-API-18：上报采集阶段推进、取数失败幂等兜底与续传状态。
-     * - FETCH_FAILED：仅在取数复查仍失败时按 taskId 幂等触发历史复用或 SOURCE_UNAVAILABLE，并写 outbox health.notice；
-     *   晚到的旧失败不得撤销已由更新轮次生效的新结果（BR-A-017 / TC-A-018）。
-     * - UPLOAD_FAILED：绝不触发教务复查、历史切换或来源失败（BR-A-020 / TC-A-024）。
      */
     @Transactional
-    public ReportStageResponse reportStage(String taskId, ReportStageRequest req,
+    public ReportStageResponse reportStage(String taskId, ReportStageRequest req, String idempotencyKey,
                                            String operatorId, String operatorRole, String traceId) {
+        if (req == null || req.stage() == null || req.stage().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "stage 不能为空");
+        }
+        String endpoint = "PATCH:/api/v1/resource/collection-tasks/" + taskId + "/stage";
+        String requestHash = idempotencyStore.canonicalHash(req);
+        Optional<ReportStageResponse> cached = idempotencyStore.findExisting(
+                operatorId, endpoint, idempotencyKey, requestHash, ReportStageResponse.class);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
         CollectionTaskEntity task = taskRepository.findByTaskId(taskId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "采集任务不存在: " + taskId));
 
@@ -151,8 +197,8 @@ public class CollectionTaskUseCase {
         } else if ("UPLOADING".equals(req.stage()) && task.getFetchFinishedAt() == null) {
             task.setFetchFinishedAt(Instant.now());
         } else if ("UPLOAD_FAILED".equals(req.stage())) {
-            // BR-A-020：仅记录上传异常并告警，绝不修改 notice_scope_state 或切历史
-            enqueueHealthNotice(task, "UPLOAD_FAILED", "WARNING", traceId);
+            // BR-A-020：仅记录上传异常并告警，绝不修改 notice_scope_state 或切历史；healthType 严格使用契约枚举 FETCH_FAILED
+            enqueueHealthNotice(task, "FETCH_FAILED", "UPLOAD_FAILED", traceId);
         } else if ("UPLOADED".equals(req.stage()) || "PARSED".equals(req.stage())) {
             task.setUploadFinishedAt(Instant.now());
         }
@@ -162,12 +208,14 @@ public class CollectionTaskUseCase {
                 operatorId, operatorRole, traceId,
                 Map.of("stage", task.getStage(), "fallbackStrategy", task.getFallbackStrategy()));
 
-        return new ReportStageResponse(
+        ReportStageResponse resp = new ReportStageResponse(
                 task.getTaskId(),
                 task.getStage(),
                 task.getFallbackStrategy(),
                 task.isFallbackHandled()
         );
+        idempotencyStore.saveRecord(operatorId, endpoint, idempotencyKey, requestHash, resp);
+        return resp;
     }
 
     private void handleFetchFailureFallbackIdempotently(CollectionTaskEntity task, String traceId) {
@@ -199,7 +247,7 @@ public class CollectionTaskUseCase {
         if (hasNewerValidPublished) {
             task.setFallbackHandled(true);
             task.setFallbackStrategy("REUSED_HISTORY");
-            enqueueHealthNotice(task, "FETCH_FAILED_IGNORED_STALE", "WARNING", traceId);
+            enqueueHealthNotice(task, "FETCH_FAILED", "STALE_FETCH_IGNORED", traceId);
             return;
         }
 
@@ -221,14 +269,12 @@ public class CollectionTaskUseCase {
         scopeStateRepository.save(scopeState);
 
         task.setFallbackHandled(true);
-        enqueueHealthNotice(task, "FETCH_FAILED", hasValidHistory ? "WARNING" : "CRITICAL", traceId);
+        enqueueHealthNotice(task, "FETCH_FAILED", task.getFallbackStrategy(), traceId);
     }
 
-    private void enqueueHealthNotice(CollectionTaskEntity task, String alertType, String severity, String traceId) {
-        String scopeReason = "SOURCE_UNAVAILABLE".equals(task.getFallbackStrategy())
-                ? "SOURCE_UNAVAILABLE" : task.getFallbackStrategy();
+    private void enqueueHealthNotice(CollectionTaskEntity task, String healthType, String scopeReason, String traceId) {
         eventPublisher.publishHealthNotice(
-                alertType, task.getCampus(), task.getBuildingId(), task.getVenueCategory(),
+                healthType, task.getCampus(), task.getBuildingId(), task.getVenueCategory(),
                 task.getTargetDate(), task.getPeriodPair(), scopeReason,
                 task.getTaskId(), null, Instant.now(), null, traceId);
     }
@@ -269,7 +315,8 @@ public class CollectionTaskUseCase {
             AuthContext.Principal p = AuthContext.get();
             logEntity.setClientIp(p != null ? p.clientIp() : "127.0.0.1");
             auditLogRepository.save(logEntity);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            throw new IllegalStateException("写入审计日志失败", e);
         }
     }
 }

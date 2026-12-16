@@ -7,7 +7,7 @@ public interface EventPublisher {
 
     void publishRoomEligibilityChanged(String scopeType, String buildingId, String roomId,
                                        String campus, String venueCategory, LocalDate date,
-                                       String periodPair, String noticeId, String noticeVersion,
+                                       String periodPair, String ruleVersion,
                                        long aggregateVersion, String reason, Instant effectiveAt,
                                        String traceId);
 

@@ -29,19 +29,21 @@ public class CollectionTaskController {
 
     @PostMapping
     public ApiResponse<CollectionTaskUseCase.CreateTaskResponse> registerTask(
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestBody CollectionTaskUseCase.CreateTaskRequest request) {
         AuthContext.Principal p = requireCollectorOrAdmin();
         return ApiResponse.ok(p.traceId(),
-                taskUseCase.registerTask(request, p.operatorId(), p.role(), p.traceId()));
+                taskUseCase.registerTask(request, idempotencyKey, p.operatorId(), p.role(), p.traceId()));
     }
 
     @PatchMapping("/{taskId}/stage")
     public ApiResponse<CollectionTaskUseCase.ReportStageResponse> reportStage(
             @PathVariable("taskId") String taskId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestBody CollectionTaskUseCase.ReportStageRequest request) {
         AuthContext.Principal p = requireCollectorOrAdmin();
         return ApiResponse.ok(p.traceId(),
-                taskUseCase.reportStage(taskId, request, p.operatorId(), p.role(), p.traceId()));
+                taskUseCase.reportStage(taskId, request, idempotencyKey, p.operatorId(), p.role(), p.traceId()));
     }
 
     @GetMapping

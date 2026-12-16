@@ -37,10 +37,8 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String traceId = request.getHeader("X-Trace-Id");
-        if (traceId == null || traceId.isBlank()) {
-            traceId = UUID.randomUUID().toString();
-        }
+        String rawTraceId = request.getHeader("X-Trace-Id");
+        String traceId = normalizeUuidTraceId(rawTraceId);
         response.setHeader("X-Trace-Id", traceId);
 
         String authHeader = request.getHeader("Authorization");
@@ -65,6 +63,17 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
         } finally {
             AuthContext.clear();
+        }
+    }
+
+    private static String normalizeUuidTraceId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return UUID.randomUUID().toString();
+        }
+        try {
+            return UUID.fromString(raw.trim()).toString();
+        } catch (IllegalArgumentException ex) {
+            return UUID.randomUUID().toString();
         }
     }
 

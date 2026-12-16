@@ -139,6 +139,15 @@ public class NoticeUploadUseCase {
         String periodPair = cmd.scope().toPeriodPair();
         CollectionTaskEntity task = resolveOrCreateTask(cmd, isCollector, periodPair);
 
+        if ("WECHAT_IMAGE".equals(cmd.sourceType())) {
+            String ct = cmd.originalContentType() != null ? cmd.originalContentType().toLowerCase(Locale.ROOT) : "";
+            String fn = cmd.originalFilename() != null ? cmd.originalFilename().toLowerCase(Locale.ROOT) : "";
+            boolean validMime = ct.startsWith("image/png") || ct.startsWith("image/jpeg") || ct.startsWith("image/webp");
+            boolean validExt = fn.endsWith(".png") || fn.endsWith(".jpg") || fn.endsWith(".jpeg") || fn.endsWith(".webp");
+            if (!validMime && !validExt) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "公众号原图仅支持 PNG/JPG/WEBP 图片格式");
+            }
+        }
         // 3. 教务 Excel 专项校验与解析
         AcademicExcelProcessor.ParsedWorkbook parsed = null;
         Map<String, String> queryInfoMeta = null;
@@ -411,7 +420,9 @@ public class NoticeUploadUseCase {
     private void archiveFile(String taskId, String noticeId, String fileRole, String filename,
                              String contentType, byte[] bytes, Map<String, String> queryInfoMeta,
                              String uploadedBy, String uploadMode) {
-        String key = String.format("notices/%s/%s/%s", noticeId, fileRole.toLowerCase(), filename);
+        String safeExt = extractSafeExtension(filename);
+        String key = String.format("notices/%s/%s/%s%s", noticeId, fileRole.toLowerCase(Locale.ROOT),
+                UUID.randomUUID(), safeExt);
         cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
 
         SourceFileEntity sf = new SourceFileEntity();
@@ -483,7 +494,20 @@ public class NoticeUploadUseCase {
             AuthContext.Principal p = AuthContext.get();
             logEntity.setClientIp(p != null ? p.clientIp() : "127.0.0.1");
             auditLogRepository.save(logEntity);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            throw new IllegalStateException("写入上传审计日志失败", e);
         }
+    }
+
+    private static String extractSafeExtension(String filename) {
+        if (filename == null) {
+            return ".bin";
+        }
+        int dot = filename.lastIndexOf('.');
+        if (dot < 0 || dot == filename.length() - 1) {
+            return ".bin";
+        }
+        String ext = filename.substring(dot).toLowerCase(Locale.ROOT);
+        return ext.matches("^\\.[a-z0-9]{1,8}$") ? ext : ".bin";
     }
 }

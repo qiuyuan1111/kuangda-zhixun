@@ -16,6 +16,31 @@ spring:
 
 campus:
   resource:
+    auth:
+      tokens:
+        collector-token:
+          operator-id: collector-svc-01
+          role: COLLECTOR_SVC
+        admin-token:
+          operator-id: admin-resource-01
+          role: RESOURCE_ADMIN
+        service-b-token:
+          operator-id: vision-svc-b
+          role: SERVICE_B
+        service-c-token:
+          operator-id: map-svc-c
+          role: SERVICE_C
+        service-d-token:
+          operator-id: seat-svc-d
+          role: SERVICE_D
+        service-e-token:
+          operator-id: gov-svc-e
+          role: SERVICE_E
+        student-token:
+          operator-id: stu-001
+          role: STUDENT
+    outbox:
+      kafka-enabled: false
     storage:
       local-root: ./target/test-data/obs
     collector:
