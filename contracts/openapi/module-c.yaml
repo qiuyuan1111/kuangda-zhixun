@@ -1,0 +1,1871 @@
+openapi: 3.1.0
+info:
+  title: 校园智能寻座平台 C 模块
+  version: 0.2.0
+  description: 五模块联合修订冻结基线 V0.2（2026-12-16 经 Apifox 实际导入确认冻结；非运行验收结果）。x-review-status 标识已批准/冻结或明确延期处置，配套 review_issues.csv 与设计说明优先解释变更。
+servers:
+- url: https://api.example.invalid
+  description: 设计占位
+paths:
+  /api/v1/search/rooms:
+    get:
+      operationId: IF_C_01
+      summary: IF-C-01 rooms
+      description: 按日期、时段、教学楼、最低可推荐空座数查询候选教室并分页。仅返回 A 判定 eligibility=AVAILABLE 的教室；可推荐空座只计 B 有效且未被 E 暂停推荐的座位，未知不折算为
+        0（BR-C-003）；仅对 A 的 unavailableScopes 所列范围显示“当前不可用”，其余范围正常展示；不返回内部位置标识 posId。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+        description: 查询日期（YYYY-MM-DD），须为 A 开放周内日期，否则 40001。
+      - name: slot
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^S([1-9]|1[0-2])$
+        description: 教学时段编号 S1～S12（45 min 粒度）。单节查询按其所属双节段读取整段清单（BR-A-015），不得复用其他时段公告。
+      - name: building
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 16
+        description: 楼栋编号 buildingId（A IF-A-12）；参数名 building 沿用 SRS 接口表。禁止以名称猜测编号。
+      - name: minFree
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 200
+          default: 0
+        description: 最低可推荐空座数；0 表示不筛选，1 等价于“有空座”（FR-C-002 的有无空座筛选）。recommendableFree 为 null（未知）时按不满足处理。
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - FREE_DESC
+          - LOCATION_ASC
+          default: FREE_DESC
+        description: 排序规则。FREE_DESC：可推荐空座数降序，并列按教学楼编码升序、房间号升序，未知置末；LOCATION_ASC：教学楼编码、楼层、房间号升序。SRS 未枚举 sort 取值，本稿定义见评审项
+          R-06。
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+        description: 页码。
+      - name: pageSize
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+        description: 每页条数，1～100，默认 20；超出返回 40001。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: &id001
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功。code=0，data 为候选教室分页结果；查询成功但无候选时 items=[]、total=0。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/RoomListData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 命中 1 间可用教室
+                  value:
+                    code: 0
+                    message: success
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      items:
+                      - roomId: J1-305
+                        building: J1
+                        floor: 3
+                        roomNo: '305'
+                        eligibility: AVAILABLE
+                        noticeSlot: S3-S4
+                        recommendableFree: 12
+                        latestCaptureTime: '2026-12-17T09:58:30+08:00'
+                        stale: FRESH
+                        sortRule: 可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末
+                      page: 1
+                      pageSize: 20
+                      total: 1
+                      sortRule: 可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末
+                      unavailableScopes: []
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: 40001 参数缺失或格式错误（date/slot 非法、minFree 越界、sort 非枚举、page<1、pageSize>100 等）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                badRequest:
+                  summary: 参数错误
+                  value:
+                    code: 40001
+                    message: 参数缺失或格式错误
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: 40101 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: 40301 角色越权（非普通学生）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: 40401 楼宇不存在或已停用（building 不在 A 楼栋清单）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: 40901 保留（本接口不主动返回）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: 42901 请求过于频繁（默认单用户 20 次/秒）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: 50001 内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: 50301 依赖服务不可用且无法降级（A/B/E 投影均不可读、无缓存可用）；单侧失败应返回 200 并在 unavailableScopes 或 stale 中标注
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-C-001
+      - FR-C-002
+      - FR-C-003
+      - FR-C-004
+      - FR-C-005
+      - FR-C-007
+      x-interface-id: IF-C-01
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/search/agent/chat:
+    post:
+      operationId: IF_C_02
+      summary: IF-C-02 agent chat
+      description: 流式自然语言寻座（text/event-stream）。Agent 只做两件事：把语句解析为槽位（日期、时段、教学楼、空座数；潮汐场景另有起点楼、期望到达时刻、是否限本楼、可接受步行上限），以及把确定性结果渲染为解释文本；不生成、不修改任何数值，只允许白名单只读工具。
+        缺槽位一次一问、最多 2 轮；解析硬超时 3 秒，同句 10 分钟内复用缓存；LLM 超时或不可用、解析失败、澄清超限、无有效数据均以 fallback 事件回退普通筛选并保留已输入条件（对应业务码 50301
+        语义）；写意图或提示注入以 rejected 事件拒绝并审计（40301）。 POST 带幂等键；同键同内容不得重复调用外部模型或扣费；SSE 断线重取快照按 V0.2/R14 冻结，流式结果缓存由公共组件在实施阶段确定，失败时重新请求并明确新键，不重放未经确认的数据。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: 学生自然语言语句（文字输入）。语音路径须先经 IF-C-03 转写并由学生确认，确认后的文本作为 message 提交。
+                anonymousSessionId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: 匿名会话标识，不关联学号；缺省由服务端新建并在首个 session 事件回传。用于多轮澄清上下文、10 分钟同句解析缓存与推荐计数去重。
+              required:
+              - message
+              additionalProperties: false
+      responses:
+        '200':
+          description: 成功建立事件流。流建立前鉴权/参数失败返回统一 JSON 错误信封；流建立后异常以 fallback 或 rejected 事件表达，不再变更 HTTP 状态码。事件顺序：session
+            →（delta | clarify | delta）* →（candidates | tide 或 fallback / rejected）→ done。断线后由客户端重新建立流并重新获取快照，服务端不回放断线期间的事件，避免展示过期状态（REST
+            规范 §6）。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: 'SSE 帧格式：event: <事件名>\n data: <单行 JSON>\n\n。data 结构见 x-sse-events；每个事件 data 均为 UTF-8
+                  JSON，不含换行。'
+              examples:
+                success:
+                  summary: 一次完整的正常事件流
+                  value: 'event: session
+
+                    data: {"anonymousSessionId":"a1b2c3","traceId":"tr-7f3a9c"}
+
+
+                    event: delta
+
+                    data: {"text":"为你找到教一 305，现在有 12 个可推荐空座。"}
+
+
+                    event: candidates
+
+                    data: {"items":[{"roomId":"J1-305","building":"J1","floor":3,"roomNo":"305","eligibility":"AVAILABLE","noticeSlot":"S3-S4","recommendableFree":12,"latestCaptureTime":"2026-12-17T09:58:30+08:00","stale":"FRESH","sortRule":"可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末"}],"sortRule":"可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末","unavailableScopes":[],"generatedAt":"2026-12-17T09:59:00+08:00"}
+
+
+                    event: done
+
+                    data: {"anonymousSessionId":"a1b2c3","traceId":"tr-7f3a9c"}'
+                fallback:
+                  summary: 模型超时后回退普通筛选
+                  value: 'event: session
+
+                    data: {"anonymousSessionId":"a1b2c3","traceId":"tr-7f3a9c"}
+
+
+                    event: fallback
+
+                    data: {"reason":"LLM_TIMEOUT","message":"暂时没能理解你的话，已切换到普通筛选","keep":{"date":"2026-12-17","slot":"S3"}}
+
+
+                    event: done
+
+                    data: {"anonymousSessionId":"a1b2c3","traceId":"tr-7f3a9c"}'
+              x-sse-events:
+                session:
+                  description: 首个事件。返回匿名会话标识与追踪号。
+                  data:
+                    $ref: '#/components/schemas/SseSessionEvent'
+                delta:
+                  description: 解释文本增量。只含自然语言解释与模板占位后的文案，数值一律以 candidates/tide 事件为准，前端按序拼接。
+                  data:
+                    $ref: '#/components/schemas/SseDeltaEvent'
+                clarify:
+                  description: 缺槽位或歧义追问。一次只问一项，round 最大为 2。
+                  data:
+                    $ref: '#/components/schemas/SseClarifyEvent'
+                candidates:
+                  description: 当前时刻口径的候选教室（确定性只读工具结果，与 IF-C-01 items 同构）。无有效数据时不发本事件。
+                  data:
+                    $ref: '#/components/schemas/SseCandidatesEvent'
+                tide:
+                  description: 潮汐口径的到达时空座预计与两级就近检索结果（与 IF-C-04 data 同构，selectedCount 为累计值）。无有效数据时不发本事件。
+                  data:
+                    $ref: '#/components/schemas/NearbyData'
+                fallback:
+                  description: 降级回退。reason=LLM_TIMEOUT/LLM_UNAVAILABLE 对应业务码 50301 语义；keep 为已输入或已识别条件，前端据此预填普通筛选表单。
+                  data:
+                    $ref: '#/components/schemas/SseFallbackEvent'
+                rejected:
+                  description: 只读或越权拦截。写意图、提示注入、调用非白名单工具均返回此事件并写审计，零执行、零泄露。
+                  data:
+                    $ref: '#/components/schemas/SseRejectedEvent'
+                done:
+                  description: 流正常结束。客户端收到后关闭连接。
+                  data:
+                    $ref: '#/components/schemas/SseDoneEvent'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: 40001 参数错误（message 缺失、空串或超过 500 字符）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                badRequest:
+                  summary: 参数错误
+                  value:
+                    code: 40001
+                    message: 参数缺失或格式错误
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: 40101 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: 40301 角色越权（非普通学生）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: 40901 保留（本接口不主动返回）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: 42901 请求过于频繁（解析档 50 QPS 或单用户 20 次/秒）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: 50001 内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: 50301 流建立前依赖服务不可用且无法进入降级流（正常情况下应在流内以 fallback 事件回退）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-C-008
+      - FR-C-009
+      - FR-C-016
+      x-interface-id: IF-C-02
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/search/asr:
+    post:
+      operationId: IF_C_03
+      summary: IF-C-03 asr
+      description: 接收 10 秒以内普通话语音（16 kHz、单声道、zh-CN），返回转写文本、置信度（0～1）与音频时长（毫秒）。本接口只做转写与回显，供学生确认或修改，不自动提交寻座查询、不调用模型抽取槽位；确认后的文本经
+        IF-C-02 执行与文字输入相同的寻座查询。ASR 超时或不可用返回 50301，前端回退文字输入或普通筛选。 POST 带幂等键；同键同内容不得重复调用外部模型或扣费；SSE 断线重取快照按 V0.2/R14 冻结，流式结果缓存由公共组件在实施阶段确定，失败时重新请求并明确新键，不重放未经确认的数据。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: 普通话音频，解码后时长 ≤10 s、16 kHz、单声道，推荐 WAV/PCM（容器以 ASR 适配器支持为准）。空文件、不可解码或超过 10 s 返回 40001。
+              required:
+              - audio
+              additionalProperties: false
+      responses:
+        '200':
+          description: 转写成功。code=0，data 为转写文本、置信度与音频时长；不自动发起寻座。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/AsrData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 转写成功
+                  value:
+                    code: 0
+                    message: success
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      text: 明天上午在教一找个空教室
+                      confidence: 0.93
+                      durationMs: 3200
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: 40001 audio 缺失、空文件、不可解码、时长超过 10 s 或未识别出文本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                badRequest:
+                  summary: 参数错误
+                  value:
+                    code: 40001
+                    message: 参数缺失或格式错误
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: 40101 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: 40301 角色越权（非普通学生）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: 40901 保留（本接口不主动返回）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: 42901 请求过于频繁
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: 50001 内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: 50301 语音转写超时或不可用；客户端回退文字输入或普通筛选，不阻塞寻座主流程
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-C-010
+      x-interface-id: IF-C-03
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/search/nearby:
+    get:
+      operationId: IF_C_04
+      summary: IF-C-04 就近检索与到达时空座预计（SRS GET）
+      description: >-
+        按已定稿 SRS 保持 GET 单一接口（不拆分 POST、不修改 SRS）。两级就近检索与到达时空座预计，是本模块唯一产生业务侧写入的接口（仅写 C 自有推荐台账与配额，不改 B 四态、A 开放资格、E 推荐限制）。只包含 A 判定 AVAILABLE 且到达时刻经 IF-A-02 复查仍为 AVAILABLE 的教室；unavailableScopes 所列范围不做顺延、不计入统计。出发前 30 min 窗口内每次推荐原子扣减配额 1（配额上限 floor(预计空座×30%)，最少 1）、20 分钟后自动释放；远期查询只预览不扣减。同一 anonymousSessionId 对同一教室、同一布局版本、同一时段 30 分钟内只计一次（BR-C-008）；同参数重复 GET 返回原推荐结果且不重复扣减，不同参数视为新查询并按 BR-C-008 约束。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fromBuilding
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: 起点楼栋编号（取自 A 楼栋清单 IF-A-12），不存在返回 40401。仅在单次请求内使用并归并到楼栋，不落库、不记录个人轨迹（SYS-BR-18）。
+      - name: arriveAt
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+        description: 期望到达时刻（ISO 8601 带时区）。缺省为当前时刻加路径耗时；早于当前时刻返回 40001；预测期档位按该时刻判定。
+      - name: travelMode
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - WALK
+          - RIDE
+        description: 出行方式；缺省两种都算，按两者较短耗时参与可达代价比较；指定单一方式时只按该方式排序。
+      - name: sameBuildingOnly
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: 是否仅限起点楼；true 时跳过楼级比较，targetBuildings 仅含起点楼。
+      - name: anonymousSessionId
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 不可回溯的匿名会话标识，不关联学号，仅用于推荐计数去重、配额幂等与频控（BR-C-008、SYS-BR-18）。SRS 未注明可缺省，本稿按必填定义，见评审项 R-16。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功。code=0；缺坐标、缺样本、缺实时态、配额耗尽四种情形仍返回可用候选并在 degradeReason 标注降级原因；最近楼无候选且顺延 2 栋后仍无候选时 items=[]、targetBuildings
+            为已尝试楼栋。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                    description: 正常为“success”；超载回退缓存时为“当前高峰，已为你展示最近一次结果”，此时 data 为最近一次同键结果且 generatedAt/expiresAt
+                      原样保留（NFR-C-018）。
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/NearbyData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 到达时刻为同日 30 分钟后的正常结果
+                  value:
+                    code: 0
+                    message: success
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      recommendId: r-5c1e8a
+                      targetBuildings:
+                      - buildingId: J1
+                        buildingName: 教一
+                        walkMinutes: 6
+                        rideMinutes: 3
+                        pathSource: MATRIX
+                      items:
+                      - roomId: J1-305
+                        building: J1
+                        floor: 3
+                        roomNo: '305'
+                        eligibility: AVAILABLE
+                        freeSeatNow: 12
+                        freeSeatLow: 8
+                        freeSeatHigh: 15
+                        seatProbability: HIGH
+                        horizon: SAME_DAY
+                        basis: FORECAST
+                        selectedCount: 0
+                        sortRule: 楼内按到座概率降序，并列按楼层代价升序
+                      degradeReason: []
+                      tideRuleVersion: tide-1.0
+                      floorCostVersion: floor-1.0
+                      generatedAt: '2026-12-17T13:40:00+08:00'
+                      expiresAt: '2026-12-17T13:55:00+08:00'
+                      unavailableScopes: []
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: 40001 参数错误（fromBuilding 空串、arriveAt 格式错或早于当前、travelMode 非 WALK/RIDE、sameBuildingOnly 非布尔、anonymousSessionId
+            缺失或超长）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                badRequest:
+                  summary: 参数错误
+                  value:
+                    code: 40001
+                    message: 参数缺失或格式错误
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: 40101 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: 40301 角色越权（非普通学生）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: 40401 起点楼不存在或已停用（fromBuilding 不在 A 楼栋清单）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: '40901'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40901
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '429':
+          description: 42901 请求过于频繁（检索档 200 QPS 或单用户 20 次/秒）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: 50001 内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: 50301 上游投影全部不可读且无可用缓存，无法给出任何候选；缺坐标/缺样本/缺实时态/配额耗尽不得返回 503
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-C-011
+      - FR-C-012
+      - FR-C-013
+      - FR-C-014
+      - FR-C-015
+      x-interface-id: IF-C-04
+      x-review-status: 已批准并冻结（SRS 定稿口径：保留 GET 单一接口）
+      x-allowed-principals:
+      - STUDENT
+  /api/v1/search/tide:
+    get:
+      operationId: IF_C_05
+      summary: IF-C-05 tide
+      description: 楼宇潮汐画像：按楼宇×时段聚合可判定座位数、占用率（%）与涌/平/退档位（SURGE≥60、NORMAL 35～<60、EBB<35）。仅聚合统计，不返回任何个体字段；潮汐画像每次按生效规则与只读投影在内存计算，不落库。
+        unknownRate>30%、decidableSeats=0 或同日同时段历史有效日<10 时不输出 level；届时 occupancyRate 在 decidableSeats=0 时为 null，其余情况仍返回占用率。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: building
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 16
+        description: 楼栋编号 buildingId（A IF-A-12）；参数名 building 沿用 SRS 接口表。禁止以名称猜测编号。
+      - name: at
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+        description: 判定时点（ISO 8601 带时区）；缺省取最近一次 15 min 粒度的判定。晚于当前时刻返回 40001。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功。code=0；level 在 unknownRate>30%、decidableSeats=0 或历史有效日<10 时省略不输出。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/TideData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 涌潮且样本充足
+                  value:
+                    code: 0
+                    message: success
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      buildingId: J1
+                      slot: S3
+                      judgeTime: '2026-12-17T09:45:00+08:00'
+                      decidableSeats: 180
+                      occupancyRate: 62.5
+                      unknownRate: 4.2
+                      level: SURGE
+                      sampleDays: 21
+                      tideRuleVersion: tide-1.0
+                insufficient:
+                  summary: 未知占比过高，省略 level
+                  value:
+                    code: 0
+                    message: success
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      buildingId: J1
+                      slot: S3
+                      judgeTime: '2026-12-17T09:45:00+08:00'
+                      decidableSeats: 60
+                      occupancyRate: 41.7
+                      unknownRate: 38.5
+                      sampleDays: 12
+                      tideRuleVersion: tide-1.0
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '400':
+          description: 40001 参数错误（building 缺失或空串、at 格式错或晚于当前时刻）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                badRequest:
+                  summary: 参数错误
+                  value:
+                    code: 40001
+                    message: 参数缺失或格式错误
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '401':
+          description: 40101 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '403':
+          description: 40301 角色越权（非普通学生）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '404':
+          description: 40401 楼栋不存在或已停用（building 不在 A 楼栋清单）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '409':
+          description: 40901 保留（本接口不主动返回）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '429':
+          description: 42901 请求过于频繁（检索档 200 QPS 或单用户 20 次/秒）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '500':
+          description: 50001 内部错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+        '503':
+          description: 50301 上游投影不可读且无法计算；不得用默认值、经验值补空（SYS-BR-16）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+      x-requirements:
+      - FR-C-012
+      x-interface-id: IF-C-05
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/search/recommendations/{recommendId}/validate:
+    get:
+      summary: D 内部验证推荐结果及版本
+      operationId: C_API_06
+      x-interface-id: C-API-06
+      x-review-status: 已批准并冻结：取消 X-Subject-Proof，改为推荐记录校验（C V20261217_003）
+      x-allowed-principals:
+      - SERVICE_D
+      x-requirements:
+      - FR-C-014
+      - FR-D-001
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: recommendId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: ''
+      - name: roomId
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: ''
+      - name: tideRuleVersion
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: ''
+      - name: floorCostVersion
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: ''
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: object
+                    properties:
+                      valid:
+                        type: boolean
+                      expiresAt:
+                        type:
+                        - string
+                        - 'null'
+                        format: date-time
+                    required:
+                    - valid
+                    - expiresAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '400':
+          description: '40001'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40001
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '401':
+          description: '40101'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40101
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '403':
+          description: 40301 越权；40302 已确认教室不可用
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum:
+                    - 40301
+                    - 40302
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '404':
+          description: '40401'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40401
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '409':
+          description: '40901'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40901
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '429':
+          description: '42901'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 42901
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '500':
+          description: '50001'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 50001
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '503':
+          description: '50301'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 50301
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+      description: 必须校验推荐是否由正式 IF-C-04 GET 推荐产生、推荐记录存在且未过期、roomId/布局版本/tideRuleVersion/floorCostVersion 一致及当前资格。高亮仅为展示，不构成授权；失败或服务不可用时 D 不高亮，不影响合规基础座位图。不得直接读 C 库。
+      x-db-tables:
+      - recommendation_record
+      - search_session
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Error:
+      type: object
+      properties:
+        code:
+          type: integer
+          enum:
+          - 40001
+          - 40101
+          - 40301
+          - 40302
+          - 40401
+          - 40901
+          - 42901
+          - 50001
+          - 50301
+        message:
+          type: string
+        traceId:
+          type: string
+          format: uuid
+        data:
+          type: 'null'
+      required:
+      - code
+      - message
+      - traceId
+      - data
+      additionalProperties: false
+    UnavailableScope:
+      type: object
+      properties:
+        campus:
+          type: string
+          maxLength: 32
+        buildingId:
+          type: string
+          maxLength: 16
+        venueCategory:
+          type: string
+          maxLength: 32
+        date:
+          type: string
+          format: date
+        periodPair:
+          type: string
+          maxLength: 16
+          example: 3-4
+        reason:
+          type: string
+          const: SOURCE_UNAVAILABLE
+      required:
+      - campus
+      - buildingId
+      - venueCategory
+      - date
+      - periodPair
+      - reason
+      additionalProperties: false
+      description: 与 A IF-A-01 UnavailableScopeItem 完全一致；原样透传。periodPair 为公告双节段；根据校园校历映射 slot，不猜测。
+    RoomItem:
+      type: object
+      description: 当前时刻口径的候选教室条目（IF-C-01 items[] 与 IF-C-02 candidates.items[] 共用）。
+      properties:
+        roomId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 教室标识（A 主数据）。
+        building:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 教学楼标识（与 A 台账一致）。命名差异见评审项 R-01。
+        floor:
+          type: integer
+          minimum: 1
+          description: 楼层。
+        roomNo:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: 房间号。
+        eligibility:
+          type: string
+          enum:
+          - AVAILABLE
+          - UNAVAILABLE
+          description: 资格二态（取自 A）；items 仅含 AVAILABLE。
+        noticeSlot:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: 公告适用时段，供列表展示（FR-C-005）；SRS IF-C-01 字段清单未列，本稿补充，见评审项 R-02。
+        recommendableFree:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: 可推荐空座数；null 表示未知或暂未确认，禁止以 0 代替（BR-C-003）。
+        latestCaptureTime:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: 最近有效采集时间（与 D 同源，BR-D-003）；无有效记录为 null。
+        stale:
+          type: string
+          enum:
+          - FRESH
+          - EXPIRED
+          - UNKNOWN
+          description: 时效标记。FRESH=正常（快照年龄≤T 且无失效信号）；EXPIRED=过期（有观测但超龄或已失效）；UNKNOWN=未知（无有效监测）。按 V0.2 冻结输出枚举 FRESH/EXPIRED/UNKNOWN。
+        sortRule:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 该条适用的排序依据文案，服务端按生效规则生成，前端直接展示。
+      required:
+      - roomId
+      - building
+      - floor
+      - roomNo
+      - eligibility
+      - noticeSlot
+      - recommendableFree
+      - latestCaptureTime
+      - stale
+      - sortRule
+      additionalProperties: false
+    RoomListData:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoomItem'
+          description: 仅含 A 判定 AVAILABLE 的教室；查询成功无候选时为空数组。
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+          description: 满足条件的可用教室总数。
+        sortRule:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 本次查询的统一排序规则说明，与请求 sort 一致。
+        unavailableScopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnavailableScope'
+          description: 原样透传 A 在 IF-A-01 返回的 unavailableScopes；无来源失败时为空数组。仅对该范围显示“当前不可用”，不作为教室条目进入 items。
+      required:
+      - items
+      - page
+      - pageSize
+      - total
+      - sortRule
+      - unavailableScopes
+      additionalProperties: false
+    AsrData:
+      type: object
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 转写文本，仅回显供学生确认，不自动提交寻座查询。
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: 转写置信度（0～1，两位小数）；低于前端阈值时提示重录并允许直接修改文本。
+        durationMs:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          description: 解码后的音频时长（毫秒）。
+      required:
+      - text
+      - confidence
+      - durationMs
+      additionalProperties: false
+    TargetBuilding:
+      type: object
+      description: 楼级结论（按可达代价升序）。
+      properties:
+        buildingId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 目标教学楼编号。
+        buildingName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 目标教学楼名称。
+        walkMinutes:
+          type: integer
+          minimum: 0
+          description: 步行耗时（分钟），来自路径矩阵或估算。
+        rideMinutes:
+          type: integer
+          minimum: 0
+          description: 骑行耗时（分钟），来自路径矩阵或估算。
+        pathSource:
+          type: string
+          enum:
+          - MATRIX
+          - FALLBACK
+          description: 路径耗时来源。MATRIX=本地路径耗时矩阵且未超 24 h；FALLBACK=矩阵缺失或超 24 h，按直线距离×1.25 估算，前端标“估算”。
+      required:
+      - buildingId
+      - buildingName
+      - walkMinutes
+      - rideMinutes
+      - pathSource
+      additionalProperties: false
+    NearbyItem:
+      type: object
+      description: 楼内到达时点候选教室条目。
+      properties:
+        roomId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        building:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 教学楼标识。命名差异见评审项 R-01。
+        floor:
+          type: integer
+          minimum: 1
+        roomNo:
+          type: string
+          minLength: 1
+          maxLength: 16
+        eligibility:
+          type: string
+          enum:
+          - AVAILABLE
+          - UNAVAILABLE
+          description: 资格二态；items 仅含 A 判定 AVAILABLE 且到达时刻仍 AVAILABLE 的教室。
+        freeSeatNow:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: 当前实测可推荐空座数；无有效实时态时为 null（degradeReason 含 NO_LIVE_STATE）。
+        freeSeatLow:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: 到达时预计空座区间下界（历史同时段 P25）；样本不足或 OUT_OF_RANGE 无预计时为 null。
+        freeSeatHigh:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: 到达时预计空座区间上界（历史同时段 P75）。
+        seatProbability:
+          type: string
+          enum:
+          - HIGH
+          - MEDIUM
+          - LOW
+          - INSUFFICIENT
+          description: 到座概率档；有效日<10、未知占比>30% 或可判定座位为 0 时为 INSUFFICIENT（样本不足），禁止用默认值补空。
+        horizon:
+          type: string
+          enum:
+          - REALTIME
+          - SAME_DAY
+          - OUT_OF_RANGE
+          description: 预测期档位。REALTIME=距到达≤30 min；SAME_DAY=同日 30 min～4 h；OUT_OF_RANGE=>4 h 或跨日，仅给建议出发时间窗与历史区间，不下发预计值。
+        basis:
+          type: string
+          enum:
+          - MEASURED
+          - FORECAST
+          - HISTORICAL
+          description: 依据类型。MEASURED=实测（必须来自 B 且未超有效期）；FORECAST=预计；HISTORICAL=历史参考。预测值不得标为实测（SYS-BR-14）；与 horizon
+            的映射口径见评审项 R-07。
+        selectedCount:
+          type: integer
+          minimum: 0
+          description: 该教室该时段已累计的已选人数（“已有 N 人选择此方案”）；远期预览不新增扣减但返回当前累计。
+        sortRule:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 楼内排序依据文案。
+      required:
+      - roomId
+      - building
+      - floor
+      - roomNo
+      - eligibility
+      - freeSeatNow
+      - freeSeatLow
+      - freeSeatHigh
+      - seatProbability
+      - horizon
+      - basis
+      - selectedCount
+      - sortRule
+      additionalProperties: false
+    NearbyData:
+      type: object
+      properties:
+        recommendId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 本次推荐标识；透传 D 的 IF-D-01 recommendId 用于高亮推荐教室，有效期至 expiresAt。存储机制见评审项 R-12。
+        targetBuildings:
+          type: array
+          items:
+            $ref: '#/components/schemas/TargetBuilding'
+          description: 楼级结论，按可达代价升序；默认 1 栋，无候选时顺延，最多 2 栋；sameBuildingOnly=true 时仅含起点楼；恰好 2 栋时页面标注“最近的教学楼已满”。
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NearbyItem'
+          description: 楼内候选教室，按楼内排序规则排列；无可用候选时为空数组。
+        degradeReason:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+            - NO_COORD
+            - NO_SAMPLE
+            - NO_LIVE_STATE
+            - QUOTA_LIMIT
+          description: 降级原因集合，空数组表示未降级。NO_COORD=起点或候选楼缺坐标（仅本楼且标估算）；NO_SAMPLE=历史有效日<10 不出概率档；NO_LIVE_STATE=B 无有效实时态（freeSeatNow=null）；QUOTA_LIMIT=配额触顶转次优或顺延。V0.2 冻结为多值数组，空数组表示未降级。
+        tideRuleVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 本次计算所用潮汐规则版本（对应 tide_rule.version）。
+        floorCostVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 本次计算所用楼层代价配置版本（对应 floor_cost_config.version）。
+        generatedAt:
+          type: string
+          format: date-time
+          description: 结果生成时间（ISO 8601 带时区）。
+        expiresAt:
+          type: string
+          format: date-time
+          description: 结果有效期截止。近实时查询 60 s、同日远期时间窗 15 min，或至下一次矩阵/规则版本变更，先到为准（FR-C-014）；与 C 数据库 V0.1 表7-1 的 ≤10 s
+            差异见评审项 R-09。
+        unavailableScopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnavailableScope'
+          description: 原样透传 A 在 IF-A-01 返回的 unavailableScopes；所列范围不做顺延、不计入统计，页面显示“当前不可用”；无来源失败时为空数组。
+      required:
+      - recommendId
+      - targetBuildings
+      - items
+      - degradeReason
+      - tideRuleVersion
+      - floorCostVersion
+      - generatedAt
+      - expiresAt
+      - unavailableScopes
+      additionalProperties: false
+    TideData:
+      type: object
+      properties:
+        buildingId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 楼栋编号。
+        slot:
+          type: string
+          pattern: ^S([1-9]|1[0-2])$
+          description: 判定所属教学时段。
+        judgeTime:
+          type: string
+          format: date-time
+          description: 判定时刻（15 min 粒度，最近一次判定）。
+        decidableSeats:
+          type: integer
+          minimum: 0
+          description: 可判定座位数（有效观测且可判定的座位数，作为占用率分母；未知座位不计入）。
+        occupancyRate:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 100
+          description: 占用率（%，一位小数）；decidableSeats=0 时为 null。仅聚合统计，不含个体字段。
+        unknownRate:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: 未知座位占比（%，一位小数）；未知座位÷（可判定座位＋未知座位）×100，无有效观测时为 100.0。
+        level:
+          type: string
+          enum:
+          - SURGE
+          - NORMAL
+          - EBB
+          description: 潮汐档位。SURGE=涌（占用率≥60%）、NORMAL=平（35%～<60%）、EBB=退（<35%）；unknownRate>30%、decidableSeats=0 或历史有效日<10
+            时不输出本字段（省略）。
+        sampleDays:
+          type: integer
+          minimum: 0
+          description: 同日同时段历史有效日数（<10 时前端显示“样本不足（n<10）”）；SRS IF-C-05 未列，本稿补充，见评审项 R-13。
+        tideRuleVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 判定所用潮汐规则版本。
+      required:
+      - buildingId
+      - slot
+      - judgeTime
+      - decidableSeats
+      - occupancyRate
+      - unknownRate
+      - tideRuleVersion
+      additionalProperties: false
+    SseSessionEvent:
+      type: object
+      properties:
+        anonymousSessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: 匿名会话标识；请求未带时为服务端新建值。
+        traceId:
+          type: string
+          description: 追踪号。
+          format: uuid
+      required:
+      - anonymousSessionId
+      - traceId
+      additionalProperties: false
+    SseDeltaEvent:
+      type: object
+      properties:
+        text:
+          type: string
+          description: 解释文本增量，按事件顺序拼接；仅自然语言解释，不含未出现在候选事件中的数值。
+      required:
+      - text
+      additionalProperties: false
+    SseClarifyEvent:
+      type: object
+      properties:
+        round:
+          type: integer
+          minimum: 1
+          maximum: 2
+          description: 追问轮次；同一会话最多 2 轮，超过即 fallback（CLARIFY_EXCEEDED）。
+        missingSlots:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+            - DATE
+            - SLOT
+            - BUILDING
+            - MIN_FREE
+            - START_PLACE
+            - ARRIVE_AT
+            - SAME_BUILDING_ONLY
+            - WALK_LIMIT
+          description: 缺失或歧义的槽位列表。
+        question:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 追问文案，一次只问一项。
+      required:
+      - round
+      - missingSlots
+      - question
+      additionalProperties: false
+    SseCandidatesEvent:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoomItem'
+          description: 候选教室，仅来自确定性只读工具结果；无有效数据时不发本事件。
+        sortRule:
+          type: string
+          minLength: 1
+          maxLength: 200
+        unavailableScopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnavailableScope'
+        generatedAt:
+          type: string
+          format: date-time
+      required:
+      - items
+      - sortRule
+      - unavailableScopes
+      - generatedAt
+      additionalProperties: false
+    SseFallbackEvent:
+      type: object
+      properties:
+        reason:
+          type: string
+          enum:
+          - LLM_TIMEOUT
+          - LLM_UNAVAILABLE
+          - PARSE_FAILED
+          - CLARIFY_EXCEEDED
+          - NO_VALID_DATA
+          description: 回退原因；LLM_TIMEOUT 与 LLM_UNAVAILABLE 对应业务码 50301 语义。
+        message:
+          type: string
+          description: 面向学生的回退提示。
+        keep:
+          type: object
+          description: 已输入或已识别且校验通过的条件，供前端预填普通筛选表单（默认当前位置＋现在出发）。
+          properties:
+            date:
+              type: string
+              format: date
+            slot:
+              type: string
+              pattern: ^S([1-9]|1[0-2])$
+            building:
+              type: string
+              maxLength: 64
+            minFree:
+              type: integer
+              minimum: 0
+              maximum: 200
+            startPlace:
+              type: string
+              maxLength: 64
+            arriveAt:
+              type: string
+              format: date-time
+            sameBuildingOnly:
+              type: boolean
+            walkLimit:
+              type: integer
+              minimum: 1
+              maximum: 30
+          additionalProperties: false
+      required:
+      - reason
+      - message
+      - keep
+      additionalProperties: false
+    SseRejectedEvent:
+      type: object
+      properties:
+        code:
+          type: integer
+          const: 40301
+          description: 固定为 40301（角色越权或写语义/提示注入被拒）。
+        message:
+          type: string
+          description: 拒绝说明（只读寻座，不支持修改数据）。
+      required:
+      - code
+      - message
+      additionalProperties: false
+    SseDoneEvent:
+      type: object
+      properties:
+        anonymousSessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        traceId:
+          type: string
+          format: uuid
+      required:
+      - anonymousSessionId
+      - traceId
+      additionalProperties: false

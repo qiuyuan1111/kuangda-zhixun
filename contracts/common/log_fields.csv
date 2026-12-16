@@ -1,0 +1,15 @@
+﻿字段,格式,条件
+timestamp,UTC ISO8601,必需
+level,DEBUG/INFO/WARN/ERROR,必需
+service,服务名,必需
+environment,环境,必需
+traceId,业务 UUID,必需
+otelTraceId,32位十六进制,存在追踪时
+spanId,16位十六进制,存在追踪时
+event,稳定事件名,必需
+route,路径模板，不含查询串,HTTP
+status,HTTP 状态,HTTP
+code,业务码,HTTP
+durationMs,非负毫秒,完成时
+eventId,事件 UUID,Kafka
+outcome,SUCCESS/FAILURE/DENIED,完成时

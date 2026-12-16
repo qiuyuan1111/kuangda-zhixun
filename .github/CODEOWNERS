@@ -1,0 +1,15 @@
+# 仓库公共区域由组长审阅；组员 GitHub 用户名确定后，把模块负责人加到对应目录。
+/contracts/        @qiuyuan1111
+/database/         @qiuyuan1111
+/deploy/           @qiuyuan1111
+/.github/          @qiuyuan1111
+/AGENTS.md         @qiuyuan1111
+/README.md         @qiuyuan1111
+
+# 模块目录审阅人待组长按实际 GitHub 用户名补充，例如：
+# /services/resource-service/    @member-a
+# /services/monitor-service/     @member-b
+# /services/search-service/      @member-c
+# /services/seatmap-service/     @member-d
+# /services/governance-service/  @member-e
+# /frontend/                     @frontend-owner

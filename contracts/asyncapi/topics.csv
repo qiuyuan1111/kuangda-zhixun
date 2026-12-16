@@ -1,0 +1,7 @@
+﻿SRS,event,producer,consumers,topic,partition key,consumer groups,DLT pattern,rule
+IF-A-04,layout.changed,A,"B,D,E",campus.layout.changed.v1,roomId,"campus-b-layout_changed-v1,campus-d-layout_changed-v1,campus-e-layout_changed-v1",campus.layout.changed.v1.dlt.<module>,新布局发布；回查 IF-A-03，不猜测座位映射
+IF-A-05,room.eligibility.changed,A,"B,C,D",campus.room.eligibility.changed.v1,scopeKey,"campus-b-room_eligibility_changed-v1,campus-c-room_eligibility_changed-v1,campus-d-room_eligibility_changed-v1",campus.room.eligibility.changed.v1.dlt.<module>,按范围回查 IF-A-01/02；范围字段条件校验
+IF-B-01,seat.state.published,B,"C,D",campus.seat.state.published.v1,roomId,"campus-c-seat_state_published-v1,campus-d-seat_state_published-v1",campus.seat.state.published.v1.dlt.<module>,每30秒一轮；按布局、采集时间和有效性更新，不直接判定开放资格
+IF-B-04,monitor.invalid,B,"C,D,E",campus.monitor.invalid.v1,roomId,"campus-c-monitor_invalid-v1,campus-d-monitor_invalid-v1,campus-e-monitor_invalid-v1",campus.monitor.invalid.v1.dlt.<module>,5秒内发出；恢复信号不等于有效座位状态
+IF-E-04,restriction.changed,E,"C,D",campus.restriction.changed.v1,seatKey,"campus-c-restriction_changed-v1,campus-d-restriction_changed-v1",campus.restriction.changed.v1.dlt.<module>,3秒内同步；仅全部故障解除后取消限制；载荷含 room snapshotVersion 水位
+IF-A-06,health.notice,A,E,campus.health.notice.v1,aggregateKey,campus-e-health_notice-v1,campus.health.notice.v1.dlt.<module>,告警/恢复，E 10秒内生成健康事件；有效空表非失败；topic与具体范围已冻结：scope 对齐 A UnavailableScopeItem，scopeKey=aggregateKey；RULE 跨范围水位按 (ruleVersion, version)

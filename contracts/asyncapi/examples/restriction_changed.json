@@ -1,0 +1,20 @@
+{
+  "eventId": "550e8400-e29b-41d4-a716-000000000005",
+  "eventType": "restriction.changed",
+  "schemaVersion": 1,
+  "sourceModule": "E",
+  "aggregateKey": "R001:2:P1",
+  "aggregateVersion": 2,
+  "occurredAt": "2026-12-16T10:00:02+08:00",
+  "traceId": "a42f92b0-9d71-4bd4-82e4-8d3417340321",
+  "payload": {
+    "roomId": "R001",
+    "posId": "P1",
+    "layoutVersion": 2,
+    "restricted": true,
+    "reason": "DAMAGED",
+    "verifiedAt": "2026-12-16T10:00:00+08:00",
+    "ticketNo": "T001",
+    "snapshotVersion": 1
+  }
+}

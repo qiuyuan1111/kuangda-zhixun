@@ -1,0 +1,1203 @@
+openapi: 3.1.0
+info:
+  title: 校园智能寻座平台 D 模块
+  version: 0.2.0
+  description: 五模块联合修订冻结基线 V0.2（2026-12-16 经 Apifox 实际导入确认冻结；非运行验收结果）。x-review-status 标识已批准/冻结或明确延期处置，配套 review_issues.csv 与设计说明优先解释变更。
+servers:
+- url: https://api.example.invalid
+  description: 设计占位
+paths:
+  /api/v1/seatmap/rooms/{roomId}:
+    get:
+      operationId: IF_D_01
+      summary: IF-D-01 学生座位详情
+      description: 按 roomId、date、slot 复核 A 的开放资格。仅 AVAILABLE 可查。关闭、无有效公告或资格无法确认时返回 40302，data 为 null。推荐参数不改变准入或实测。禁止向学生返回内部位置编号。限制未知时保留观测并停止推荐。时间戳均带时区。
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: date
+        in: query
+        description: 教学日期，按北京时间解释。
+        required: true
+        schema:
+          type: string
+          format: date
+        example: '2026-12-16'
+      - name: slot
+        in: query
+        description: 教学时段编号，按 A 定义。
+        required: true
+        schema:
+          type: string
+          minLength: 1
+        example: S1
+      - name: recommendId
+        in: query
+        description: C 的推荐标识。仅参与推荐高亮，缺项按普通详情展示。
+        required: false
+        schema:
+          type: string
+          minLength: 1
+        example: rec-16
+      - name: tideRuleVersion
+        in: query
+        description: C 的潮汐规则版本。仅参与推荐高亮，缺项按普通详情展示。
+        required: false
+        schema:
+          type: string
+          minLength: 1
+        example: tide-v1
+      - name: floorCostVersion
+        in: query
+        description: C 的楼层代价配置版本。仅参与推荐高亮，缺项按普通详情展示。
+        required: false
+        schema:
+          type: string
+          minLength: 1
+        example: floor-v2
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: &id001
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 返回授权时段的完整座位图。
+          headers:
+            X-Trace-Id:
+              schema: *id001
+            X-Page-Id:
+              description: 拟议的页面标识，供同页 SSE 订阅使用，不能替代身份令牌。
+              schema:
+                type: string
+                minLength: 1
+              example: pg_ab8RkYomUe1vT3
+              x-review-status: 已批准并冻结（R14：X-Page-Id 绑定与 SSE 断线重取快照）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailResponse'
+              examples:
+                current:
+                  summary: 普通详情，两座示例
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                    data:
+                      room:
+                        building: 第二教学楼
+                        floor: 2
+                        roomNo: B203
+                      layoutVersion: 2
+                      noticeSlot: S1-S2
+                      source: SIMULATED
+                      latestCaptureTime: '2026-12-16T08:30:00+08:00'
+                      invalid: null
+                      highlightFlag: false
+                      seats:
+                      - seatKey: k_gU4zfbmS
+                        x: 1
+                        y: 1
+                        displayState: FREE
+                        restricted: false
+                      - seatKey: k_Dt3cY6ap
+                        x: 2
+                        y: 1
+                        displayState: OCCUPIED
+                        restricted: false
+                future:
+                  summary: 未来时段已开放，暂无观测
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                    data:
+                      room:
+                        building: 第二教学楼
+                        floor: 2
+                        roomNo: B203
+                      layoutVersion: 2
+                      noticeSlot: S1-S2
+                      source: null
+                      latestCaptureTime: null
+                      invalid: null
+                      highlightFlag: false
+                      seats:
+                      - seatKey: k_J2fwMK8b
+                        x: 1
+                        y: 1
+                        displayState: UNCONFIRMED
+                        restricted: true
+                      - seatKey: k_3wz7PrWQ
+                        x: 2
+                        y: 1
+                        displayState: UNCONFIRMED
+                        restricted: false
+        '400':
+          $ref: '#/components/responses/Error40001'
+        '401':
+          $ref: '#/components/responses/Error40101'
+        '403':
+          $ref: '#/components/responses/StudentForbidden'
+        '404':
+          $ref: '#/components/responses/Error40401'
+        '409':
+          $ref: '#/components/responses/Error40901'
+        '429':
+          $ref: '#/components/responses/Error42901'
+        '500':
+          $ref: '#/components/responses/Error50001'
+        '503':
+          $ref: '#/components/responses/Error50301'
+      x-requirements:
+      - FR-D-001
+      - FR-D-002
+      - FR-D-003
+      - FR-D-004
+      - FR-D-005
+      - FR-D-006
+      - FR-D-007
+      - FR-D-008
+      x-interface-id: IF-D-01
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/seatmap/rooms/{roomId}/stream:
+    get:
+      operationId: IF_D_02
+      summary: IF-D-02 座位状态推送（SSE）
+      description: 使用 Fetch 携带 Bearer。校验本页映射并重新核验 A 的资格。建连前失败返回统一 JSON。建连后只推送同页变化和控制消息，断线停止展示旧空闲状态，先取 IF-D-01 再重连。页面标识 X-Page-Id、事件名称和载荷已按 V0.2/R14 冻结。
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: X-Page-Id
+        in: header
+        description: 已按 R14 冻结：回传本次 IF-D-01 响应头中的页面标识，绑定本人、教室、时段和版本。
+        required: true
+        schema:
+          type: string
+          minLength: 1
+        example: pg_ab8RkYomUe1vT3
+        x-review-status: 已批准并冻结（R14：X-Page-Id 绑定与 SSE 断线重取快照）
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: SSE 连接成功。每条消息由 event 行、JSON 格式的 data 行和空行组成。示例分别展示各类消息。
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              examples:
+                state:
+                  summary: 按同版 seatKey 更新变化项。仅采集时间更新时 seats 可为空。恢复须等待新有效帧。
+                  value: 'event: state
+
+                    data: {"layoutVersion":2,"source":"SIMULATED","latestCaptureTime":"2026-12-16T08:30:30+08:00","seats":[{"seatKey":"k_gU4zfbmS","displayState":"OCCUPIED"}]}
+
+
+                    '
+                invalid:
+                  summary: 受影响的位置在 1 秒内转为 UNCONFIRMED，提示原因。
+                  value: 'event: invalid
+
+                    data: {"layoutVersion":2,"invalid":{"type":"STREAM_LOST","since":"2026-12-16T08:31:00+08:00"},"seatKeys":["k_gU4zfbmS","k_Dt3cY6ap"]}
+
+
+                    '
+                restriction:
+                  summary: 只变更推荐限制，保留 B 观测。字段缺失表示限制待核。
+                  value: 'event: restriction
+
+                    data: {"layoutVersion":2,"seatKey":"k_gU4zfbmS","restricted":true}
+
+
+                    '
+                closed:
+                  summary: 撤销页面映射，收起座位图并关闭连接。
+                  value: 'event: closed
+
+                    data: {"code":40302,"message":"教室当前不可用"}
+
+
+                    '
+                layout:
+                  summary: 新布局版本。停止旧流并重新获取详情。
+                  value: 'event: layout
+
+                    data: {"layoutVersion":3}
+
+
+                    '
+        '400':
+          $ref: '#/components/responses/Error40001'
+        '401':
+          $ref: '#/components/responses/Error40101'
+        '403':
+          $ref: '#/components/responses/StudentForbidden'
+        '404':
+          $ref: '#/components/responses/Error40401'
+        '409':
+          $ref: '#/components/responses/Error40901'
+        '429':
+          $ref: '#/components/responses/Error42901'
+        '500':
+          $ref: '#/components/responses/Error50001'
+        '503':
+          $ref: '#/components/responses/Error50301'
+      x-requirements:
+      - FR-D-004
+      - FR-D-008
+      - FR-D-010
+      x-sse-events:
+        state:
+          description: 按同版 seatKey 更新变化项。仅采集时间更新时 seats 可为空。恢复须等待新有效帧。
+          schema:
+            type: object
+            properties:
+              layoutVersion:
+                type: integer
+                minimum: 1
+              source:
+                type: string
+                enum:
+                - SIMULATED
+                - REPLAY
+                - LIVE
+              latestCaptureTime:
+                type: string
+                format: date-time
+              seats:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    seatKey:
+                      type: string
+                      minLength: 1
+                      description: 随机临时键，仅在当前页面和布局版本内有效。
+                    displayState:
+                      $ref: '#/components/schemas/DisplayState'
+                  required:
+                  - seatKey
+                  - displayState
+                  additionalProperties: false
+                minItems: 0
+            required:
+            - layoutVersion
+            - source
+            - latestCaptureTime
+            - seats
+            additionalProperties: false
+        invalid:
+          description: 受影响的位置在 1 秒内转为 UNCONFIRMED，提示原因。
+          schema:
+            type: object
+            properties:
+              layoutVersion:
+                type: integer
+                minimum: 1
+              invalid:
+                $ref: '#/components/schemas/InvalidInfo'
+              seatKeys:
+                type: array
+                items:
+                  type: string
+                  minLength: 1
+                  description: 随机临时键，仅在当前页面和布局版本内有效。
+                minItems: 1
+            required:
+            - layoutVersion
+            - invalid
+            - seatKeys
+            additionalProperties: false
+        restriction:
+          description: 只变更推荐限制，保留 B 观测。字段缺失表示限制待核。
+          schema:
+            type: object
+            properties:
+              layoutVersion:
+                type: integer
+                minimum: 1
+              seatKey:
+                type: string
+                minLength: 1
+                description: 随机临时键，仅在当前页面和布局版本内有效。
+              restricted:
+                type: boolean
+                description: true 暂停推荐，false 已确认未受限。按 V0.2/R11 冻结：限制未知时省略此字段，页面提示限制信息不可用，不推荐、不显示可用。
+            required:
+            - layoutVersion
+            - seatKey
+            additionalProperties: false
+        closed:
+          description: 撤销页面映射，收起座位图并关闭连接。
+          schema:
+            type: object
+            properties:
+              code:
+                type: integer
+                const: 40302
+              message:
+                type: string
+                minLength: 1
+            required:
+            - code
+            - message
+            additionalProperties: false
+        layout:
+          description: 新布局版本。停止旧流并重新获取详情。
+          schema:
+            type: object
+            properties:
+              layoutVersion:
+                type: integer
+                minimum: 1
+            required:
+            - layoutVersion
+            additionalProperties: false
+      x-interface-id: IF-D-02
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/seatmap/rooms/{roomId}/replay:
+    get:
+      operationId: IF_D_03
+      summary: IF-D-03 管理员历史回放
+      description: 仅授权的监测、治理管理员可读。按 IF-B-03 精确查帧，用当时的布局版本复现。无帧返回 40401，不取邻近帧或当前状态。拒绝越权并记录审计。
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: at
+        in: query
+        description: 精确回放时刻，必须带时区。构造 URL 时加号编码为 %2B。
+        required: true
+        schema:
+          type: string
+          format: date-time
+        example: '2026-12-15T08:30:00+08:00'
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 精确时刻的历史布局和座位状态。
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+              examples:
+                history:
+                  summary: 按历史布局回放
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                    data:
+                      roomId: B2-B203
+                      at: '2026-12-15T08:30:00+08:00'
+                      layoutVersion: 1
+                      source: REPLAY
+                      replayBanner: 历史回放（非当前状态）
+                      seats:
+                      - seatKey: r_Y5tJ8C
+                        x: 1.25
+                        y: 1
+                        displayState: RESERVED_BY_ITEM
+                      - seatKey: r_y2HN7R
+                        x: 2
+                        y: 1
+                        displayState: UNCONFIRMED
+        '400':
+          $ref: '#/components/responses/Error40001'
+        '401':
+          $ref: '#/components/responses/Error40101'
+        '403':
+          $ref: '#/components/responses/Error40301'
+        '404':
+          $ref: '#/components/responses/NoFrame'
+        '409':
+          $ref: '#/components/responses/Error40901'
+        '429':
+          $ref: '#/components/responses/Error42901'
+        '500':
+          $ref: '#/components/responses/Error50001'
+        '503':
+          $ref: '#/components/responses/Error50301'
+      x-requirements:
+      - FR-D-009
+      x-interface-id: IF-D-03
+      x-allowed-principals:
+      - MONITOR_ADMIN
+      - GOVERNANCE_ADMIN
+      x-review-status: 已批准并冻结（规范对齐，V0.2）
+  /api/v1/seatmap/rooms/{roomId}/feedback-contexts:
+    post:
+      summary: 签发 IF-D-04 反馈跳转上下文
+      operationId: D_API_05
+      x-interface-id: D-API-05
+      x-review-status: 已批准并冻结：AEAD 自包含令牌 + D feedback_context_issue 审计表（V20261217_003）
+      x-allowed-principals:
+      - STUDENT
+      x-requirements:
+      - FR-D-005
+      - FR-E-001
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: ''
+      - name: X-Page-Id
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: ''
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema: *id001
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 同调用身份、操作、键与请求摘要重试返回原结果；摘要变化40901。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: object
+                    properties:
+                      ctx:
+                        type: string
+                        minLength: 1
+                        maxLength: 4096
+                      expiresAt:
+                        type: string
+                        format: date-time
+                    required:
+                    - ctx
+                    - expiresAt
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '400':
+          description: '40001'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40001
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '401':
+          description: '40101'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40101
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '403':
+          description: 40301 越权；40302 已确认教室不可用
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum:
+                    - 40301
+                    - 40302
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '404':
+          description: '40401'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40401
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '409':
+          description: '40901'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 40901
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '429':
+          description: '42901'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 42901
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '500':
+          description: '50001'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 50001
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '503':
+          description: '50301'
+          headers:
+            X-Trace-Id:
+              schema: *id001
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 50301
+                  message:
+                    type: string
+                  traceId: *id001
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                seatKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                layoutVersion:
+                  type: integer
+                  minimum: 1
+              required:
+              - seatKey
+              - layoutVersion
+              additionalProperties: false
+      description: D 复核本人页面、roomId、时段、当前 A 资格、布局版本与临时 seatKey，服务端映射 posId，签发绑定用户、E 受众、10 分钟的保密且可验真上下文：采用 AEAD 加密自包含令牌（D 签发、E 验签解密；载荷含 jti、userId、roomId、posId、layoutVersion、observedAt、source、aud=E、exp、iat），
+        返回 ctx 不泄露 posId。无有效观测时允许反馈但 observedAt=null（不得捏造），type=STATE_MISMATCH 时要求 observedAt 非空。E 首次创建时复核当前资格与上下文，先查已成功的合法幂等重试。D 在 feedback_context_issue 记录 jti、用户、教室、布局、posId、observedAt、expiresAt 等最小审计信息。
+      x-db-tables:
+      - layout_head
+      - layout_position
+      - seat_display_state
+      - display_audit_log
+      - feedback_context_issue
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    RoomId:
+      name: roomId
+      in: path
+      description: 教室标识，区分大小写。
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+      example: B2-B203
+    TraceId:
+      name: X-Trace-Id
+      in: header
+      description: 链路标识，缺省由网关生成并回传。
+      required: false
+      schema:
+        type: string
+        format: uuid
+      example: 92256538-b4d3-4b36-a5af-770db548e126
+  headers:
+    TraceId:
+      description: 本次请求的链路标识。
+      schema:
+        type: string
+        format: uuid
+      example: 92256538-b4d3-4b36-a5af-770db548e126
+  responses:
+    Error40001:
+      description: 40001 参数缺失或格式错误
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40001:
+              summary: 参数缺失或格式错误
+              value:
+                code: 40001
+                message: 参数缺失或格式错误
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error40101:
+      description: 40101 未登录或令牌失效
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40101:
+              summary: 未登录或令牌失效
+              value:
+                code: 40101
+                message: 未登录或令牌失效
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error40301:
+      description: 40301 角色或对象越权
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40301:
+              summary: 角色或对象越权
+              value:
+                code: 40301
+                message: 角色或对象越权
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error40401:
+      description: 40401 资源不存在
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40401:
+              summary: 资源不存在
+              value:
+                code: 40401
+                message: 资源不存在
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error40901:
+      description: 40901 页面或布局版本冲突，请刷新
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40901:
+              summary: 页面或布局版本冲突，请刷新
+              value:
+                code: 40901
+                message: 页面或布局版本冲突，请刷新
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error42901:
+      description: 42901 请求过于频繁
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code42901:
+              summary: 请求过于频繁
+              value:
+                code: 42901
+                message: 请求过于频繁
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error50001:
+      description: 50001 服务内部错误
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code50001:
+              summary: 服务内部错误
+              value:
+                code: 50001
+                message: 服务内部错误
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    Error50301:
+      description: 50301 依赖服务暂不可用
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code50301:
+              summary: 依赖服务暂不可用
+              value:
+                code: 50301
+                message: 依赖服务暂不可用
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    StudentForbidden:
+      description: 40301 角色或对象越权 / 40302 教室当前不可用
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40301:
+              summary: 角色或对象越权
+              value:
+                code: 40301
+                message: 角色或对象越权
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+            code40302:
+              summary: 教室当前不可用
+              value:
+                code: 40302
+                message: 教室当前不可用
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+    NoFrame:
+      description: 40401 该时间点无记录
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            code40401:
+              summary: 该时间点无记录
+              value:
+                code: 40401
+                message: 该时间点无记录
+                traceId: 92256538-b4d3-4b36-a5af-770db548e126
+                data: null
+  schemas:
+    DetailResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+          const: 0
+        message:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+        data:
+          $ref: '#/components/schemas/Detail'
+      required:
+      - code
+      - message
+      - traceId
+      - data
+      additionalProperties: false
+    Detail:
+      type: object
+      properties:
+        room:
+          type: object
+          properties:
+            building:
+              type:
+              - string
+              - 'null'
+              description: 教学楼。A 台账缺项时为 null，页面显示“未提供”。
+            floor:
+              type:
+              - integer
+              - 'null'
+              description: 楼层（与 A/C 契约一致为非负整数）。A 台账缺项时为 null，页面显示“未提供”。
+            roomNo:
+              type:
+              - string
+              - 'null'
+              description: 房间号。A 台账缺项时为 null，页面显示“未提供”。
+          required:
+          - building
+          - floor
+          - roomNo
+          additionalProperties: false
+        layoutVersion:
+          type: integer
+          minimum: 1
+        noticeSlot:
+          type: string
+          minLength: 1
+          description: A 公告适用时段，按北京时间解释。展示格式按前端设计约定。
+        source:
+          type:
+          - string
+          - 'null'
+          enum:
+          - SIMULATED
+          - REPLAY
+          - LIVE
+          - null
+          description: 模拟视频、授权历史回放作为监测来源、实时监测；无观测为 null。学生不可访问管理员历史回放接口。
+        latestCaptureTime:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: 与 C 同源的 B 最近有效采集时刻。该时段无有效记录时为 null，禁止用缓存写入时间替代。
+        invalid:
+          description: 失效原因与起始时刻。无失效信号且未超龄时为 null。
+          oneOf:
+          - $ref: '#/components/schemas/InvalidInfo'
+          - type: 'null'
+        highlightFlag:
+          type: boolean
+          description: 拟保留高亮标记。C-API-06 校验正式推荐、匿名会话、教室、版本和有效期且 A 资格成立才 true；缺失或失败为 false。
+        seats:
+          type: array
+          items:
+            $ref: '#/components/schemas/Seat'
+          minItems: 1
+          description: 本版布局的全部位置，按位置逐一绑定，无分页。无法确认的座位使用 UNCONFIRMED。
+      required:
+      - room
+      - layoutVersion
+      - noticeSlot
+      - source
+      - latestCaptureTime
+      - invalid
+      - highlightFlag
+      - seats
+      additionalProperties: false
+    Seat:
+      type: object
+      properties:
+        seatKey:
+          type: string
+          minLength: 1
+          description: 随机临时键，仅在当前页面和布局版本内有效。
+        x:
+          type: number
+          description: 与 A 的布局坐标一致，最多 6 位小数。
+        y:
+          type: number
+          description: 与 A 的布局坐标一致，最多 6 位小数。
+        displayState:
+          $ref: '#/components/schemas/DisplayState'
+        restricted:
+          type: boolean
+          description: true 暂停推荐，false 已确认未受限。按 V0.2/R11 冻结：限制未知时省略此字段，页面提示限制信息不可用，不推荐、不显示可用。
+      required:
+      - seatKey
+      - x
+      - y
+      - displayState
+      additionalProperties: false
+    DisplayState:
+      type: string
+      enum:
+      - FREE
+      - OCCUPIED
+      - UNCONFIRMED
+      - RESERVED_BY_ITEM
+      description: 依次表示空闲、有人就座、暂未确认、物品占座。直接采用 B 的入座结论，页面同时提供文字或图标。
+    InvalidInfo:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - PAUSED
+          - STREAM_LOST
+          - INFERENCE_FAILED
+          - STALE
+        since:
+          type: string
+          format: date-time
+      required:
+      - type
+      - since
+      additionalProperties: false
+    ReplayResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+          const: 0
+        message:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+        data:
+          $ref: '#/components/schemas/Replay'
+      required:
+      - code
+      - message
+      - traceId
+      - data
+      additionalProperties: false
+    Replay:
+      type: object
+      properties:
+        roomId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        at:
+          type: string
+          format: date-time
+        layoutVersion:
+          type: integer
+          minimum: 1
+        source:
+          type: string
+          const: REPLAY
+        replayBanner:
+          type: string
+          const: 历史回放（非当前状态）
+        seats:
+          type: array
+          items:
+            type: object
+            properties:
+              seatKey:
+                type: string
+                minLength: 1
+                description: 仅在本次历史回放中使用，不能用于学生反馈。
+              x:
+                type: number
+                description: 与 A 的布局坐标一致，最多 6 位小数。
+              y:
+                type: number
+                description: 与 A 的布局坐标一致，最多 6 位小数。
+              displayState:
+                $ref: '#/components/schemas/DisplayState'
+            required:
+            - seatKey
+            - x
+            - y
+            - displayState
+            additionalProperties: false
+          minItems: 1
+      required:
+      - roomId
+      - at
+      - layoutVersion
+      - source
+      - replayBanner
+      - seats
+      additionalProperties: false
+    Error:
+      type: object
+      properties:
+        code:
+          type: integer
+          enum:
+          - 40001
+          - 40101
+          - 40301
+          - 40302
+          - 40401
+          - 40901
+          - 42901
+          - 50001
+          - 50301
+        message:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+        data:
+          type: 'null'
+      required:
+      - code
+      - message
+      - traceId
+      - data
+      additionalProperties: false

@@ -1,0 +1,167 @@
+openapi: 3.1.0
+info:
+  title: Campus Auth
+  version: 0.1.0
+paths:
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      security: []
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication failed
+        '403':
+          description: Forbidden
+        '429':
+          description: Rate limited
+        '503':
+          description: Unavailable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                  writeOnly: true
+              required:
+              - username
+              - password
+              additionalProperties: false
+  /api/v1/auth/refresh:
+    post:
+      operationId: refresh
+      security:
+      - refreshCookie: []
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication failed
+        '403':
+          description: Forbidden
+        '429':
+          description: Rate limited
+        '503':
+          description: Unavailable
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      security:
+      - refreshCookie: []
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication failed
+        '403':
+          description: Forbidden
+        '429':
+          description: Rate limited
+        '503':
+          description: Unavailable
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          type: string
+  /api/v1/auth/me:
+    get:
+      operationId: me
+      security:
+      - bearer: []
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication failed
+        '403':
+          description: Forbidden
+        '429':
+          description: Rate limited
+        '503':
+          description: Unavailable
+  /api/v1/auth/service-token:
+    post:
+      operationId: service_token
+      security: []
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication failed
+        '403':
+          description: Forbidden
+        '429':
+          description: Rate limited
+        '503':
+          description: Unavailable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                clientId:
+                  type: string
+                clientSecret:
+                  type: string
+                  writeOnly: true
+                audience:
+                  type: string
+              required:
+              - clientId
+              - clientSecret
+              - audience
+              additionalProperties: false
+  /api/v1/auth/jwks:
+    get:
+      operationId: jwks
+      security: []
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication failed
+        '403':
+          description: Forbidden
+        '429':
+          description: Rate limited
+        '503':
+          description: Unavailable
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token

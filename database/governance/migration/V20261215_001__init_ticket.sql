@@ -1,0 +1,121 @@
+-- campus_governance only; Flyway target schema pre-created by administrator.
+
+-- UTC connection; MySQL 8.0.17+ (enforced CHECK). Review before shared deployment.
+
+CREATE TABLE feedback_ticket (
+  ticket_no VARCHAR(64) NOT NULL COMMENT '系统生成的唯一工单号',
+  student_id VARCHAR(64) NOT NULL COMMENT '认证上下文中的学生标识',
+  room_id VARCHAR(64) NOT NULL COMMENT 'A 的教室标识',
+  layout_version INT UNSIGNED NOT NULL COMMENT '原始布局版本，整数',
+  pos_id VARCHAR(64) NOT NULL COMMENT '原始内部座位标识',
+  problem_type VARCHAR(32) NOT NULL COMMENT '三类反馈的内部字段，映射 API type',
+  description TEXT NOT NULL COMMENT '问题描述',
+  ticket_status VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT '工单状态',
+  observed_at DATETIME(3) NOT NULL COMMENT '选位上下文的观测时间',
+  source VARCHAR(16) NOT NULL COMMENT 'SIMULATED / REPLAY / LIVE',
+  handler_id VARCHAR(64) NULL COMMENT '受理人',
+  affects_use BOOLEAN NULL COMMENT '未核实为 NULL；核实后布尔值',
+  conclusion TEXT NULL COMMENT '核实结论',
+  close_reason TEXT NULL COMMENT '关闭原因',
+  verified_at DATETIME(3) NULL COMMENT '核实时间',
+  closed_at DATETIME(3) NULL COMMENT '关闭时间',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '乐观锁版本',
+  trace_id CHAR(36) NOT NULL COMMENT '建单链路 UUID',
+  PRIMARY KEY (ticket_no),
+  KEY idx_ft_student (student_id, created_at, ticket_no),
+  KEY idx_ft_status (ticket_status, created_at, ticket_no),
+  KEY idx_ft_seat_type (room_id, layout_version, pos_id, problem_type, created_at),
+  KEY idx_ft_handler (handler_id, ticket_status),
+  CHECK (layout_version > 0),
+  CHECK (problem_type IN ('DAMAGED','FACILITY','STATE_MISMATCH')),
+  CHECK (ticket_status IN ('PENDING','PROCESSING','MANUAL_REVIEW','REPAIRED','CLOSED')),
+  CHECK (source IN ('SIMULATED','REPLAY','LIVE')),
+  CHECK (affects_use IS NULL OR affects_use IN (0,1)),
+  CHECK (ticket_status <> 'CLOSED' OR (closed_at IS NOT NULL AND close_reason IS NOT NULL AND conclusion IS NOT NULL AND handler_id IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE ticket_audit_log (
+  audit_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '审计编号',
+  ticket_no VARCHAR(64) NOT NULL COMMENT '工单号',
+  operator_id VARCHAR(64) NOT NULL COMMENT '操作者或系统主体',
+  action VARCHAR(32) NOT NULL COMMENT '操作编码',
+  before_status VARCHAR(32) NULL COMMENT '原状态',
+  after_status VARCHAR(32) NOT NULL COMMENT '变更后状态',
+  before_snapshot JSON NULL COMMENT '变更前快照',
+  after_snapshot JSON NOT NULL COMMENT '变更后快照',
+  conclusion TEXT NOT NULL COMMENT '操作结论',
+  occurred_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '操作时间',
+  trace_id CHAR(36) NOT NULL COMMENT '链路标识',
+  PRIMARY KEY (audit_id),
+  UNIQUE KEY uk_audit_ticket (ticket_no, audit_id),
+  KEY idx_audit_time (ticket_no, occurred_at),
+  FOREIGN KEY (ticket_no) REFERENCES feedback_ticket(ticket_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE ticket_evidence (
+  evidence_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '证据编号',
+  ticket_no VARCHAR(64) NOT NULL COMMENT '工单号',
+  audit_id BIGINT UNSIGNED NULL COMMENT '可关联同工单审计',
+  evidence_type VARCHAR(32) NOT NULL COMMENT '证据分类',
+  description TEXT NOT NULL COMMENT '核实依据',
+  object_key VARCHAR(512) NULL COMMENT 'OBS 私有对象键',
+  file_hash CHAR(64) NULL COMMENT '附件 SHA-256',
+  source_reference JSON NULL COMMENT '上游记录定位与版本',
+  uploader_id VARCHAR(64) NOT NULL COMMENT '记录人',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录时间',
+  PRIMARY KEY (evidence_id),
+  KEY idx_evidence_ticket_time (ticket_no, created_at),
+  KEY idx_evidence_audit (ticket_no, audit_id),
+  FOREIGN KEY (ticket_no) REFERENCES feedback_ticket(ticket_no),
+  FOREIGN KEY (ticket_no, audit_id) REFERENCES ticket_audit_log(ticket_no, audit_id),
+  CHECK ((object_key IS NULL AND file_hash IS NULL) OR (object_key IS NOT NULL AND file_hash IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE ticket_transfer (
+  transfer_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '移交编号',
+  ticket_no VARCHAR(64) NOT NULL COMMENT '原工单号',
+  room_id VARCHAR(64) NOT NULL COMMENT '教室',
+  target_date DATE NOT NULL COMMENT '公告适用日期（校园当地）',
+  slot VARCHAR(16) NOT NULL COMMENT '时段',
+  notice_version VARCHAR(64) NOT NULL COMMENT '原公告版本；与 A 待核对',
+  transfer_reason TEXT NOT NULL COMMENT '核实依据',
+  sender_id VARCHAR(64) NOT NULL COMMENT '移交人',
+  receiver_id VARCHAR(64) NULL COMMENT '签收人',
+  transfer_status VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT '移交状态',
+  transferred_at DATETIME(3) NOT NULL COMMENT '移交时间',
+  received_at DATETIME(3) NULL COMMENT '签收时间',
+  result TEXT NULL COMMENT '处置回执',
+  new_notice_version VARCHAR(64) NULL COMMENT '更正后版本',
+  completed_at DATETIME(3) NULL COMMENT '完成时间',
+  version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '乐观锁',
+  PRIMARY KEY (transfer_id),
+  UNIQUE KEY uk_transfer_ticket (ticket_no),
+  KEY idx_transfer_status (transfer_status, transferred_at),
+  FOREIGN KEY (ticket_no) REFERENCES feedback_ticket(ticket_no),
+  CHECK (transfer_status IN ('PENDING','RECEIVED','COMPLETED')),
+  CHECK (transfer_status = 'PENDING' OR (receiver_id IS NOT NULL AND received_at IS NOT NULL)),
+  CHECK (transfer_status <> 'COMPLETED' OR (result IS NOT NULL AND completed_at IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE ticket_layout_mapping (
+  mapping_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '映射编号',
+  ticket_no VARCHAR(64) NOT NULL COMMENT '历史工单号',
+  room_id VARCHAR(64) NOT NULL COMMENT '教室',
+  old_layout_version INT UNSIGNED NOT NULL COMMENT '原始布局版本',
+  old_pos_id VARCHAR(64) NOT NULL COMMENT '原始位置',
+  new_layout_version INT UNSIGNED NOT NULL COMMENT '目标版本',
+  new_pos_id VARCHAR(64) NULL COMMENT '目标位置，未确认可空',
+  mapping_status VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT '映射状态',
+  mapping_basis TEXT NOT NULL COMMENT '可靠依据或待复核原因',
+  reviewer_id VARCHAR(64) NULL COMMENT '复核人',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录时间',
+  reviewed_at DATETIME(3) NULL COMMENT '确认时间',
+  PRIMARY KEY (mapping_id),
+  UNIQUE KEY uk_mapping_target (ticket_no, new_layout_version),
+  FOREIGN KEY (ticket_no) REFERENCES feedback_ticket(ticket_no),
+  CHECK (new_layout_version > old_layout_version),
+  CHECK (mapping_status IN ('PENDING','CONFIRMED','REJECTED')),
+  CHECK (mapping_status <> 'CONFIRMED' OR new_pos_id IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
