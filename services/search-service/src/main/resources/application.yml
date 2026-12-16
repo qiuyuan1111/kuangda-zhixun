@@ -40,4 +40,7 @@ campus:
       metadata-ttl-seconds: ${CACHE_METADATA_TTL_SECONDS:300}
       monitor-ttl-seconds: ${CACHE_MONITOR_TTL_SECONDS:2}
       restriction-ttl-seconds: ${CACHE_RESTRICTION_TTL_SECONDS:2}
+      # 热点查询缓存（高频教学楼+时段）：近实时（当日）60 秒、同日远期（未来日期）15 分钟
+      hot-near-ttl-seconds: ${CACHE_HOT_NEAR_TTL_SECONDS:60}
+      hot-far-ttl-seconds: ${CACHE_HOT_FAR_TTL_SECONDS:900}
       max-entries: ${CACHE_MAX_ENTRIES:4096}
