@@ -67,3 +67,14 @@ def test_missing_media_round_breaks_confirmation_even_with_adjacent_numbers():
     seq = SeatSequence(("a",), photo=False)
     seq.accept(frame(0))
     assert seq.accept(replace(frame(2), number=1))["a"].state == "UNKNOWN"
+
+
+def test_variable_frame_timestamps_use_adjacent_sampling_periods():
+    seq = SeatSequence(("a",), photo=False)
+    states = []
+    for n, ms in enumerate([0, 30041, 60004, 60042, 120000, 150050]):
+        sample = replace(
+            frame(n), media_ms=ms, capture_time=frame(0).capture_time + timedelta(milliseconds=ms)
+        )
+        states.append(seq.accept(sample)["a"].state)
+    assert states == ["UNKNOWN", "OCCUPIED", "OCCUPIED", "UNKNOWN", "UNKNOWN", "OCCUPIED"]

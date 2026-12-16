@@ -88,7 +88,8 @@ class SeatSequence:
             return None
         adjacent = last is not None and sample.number == last.number + 1
         if adjacent and last.media_ms is not None and sample.media_ms is not None:
-            adjacent = sample.media_ms - last.media_ms == 30_000
+            # 取每个 30 秒周期内第一帧，实际呈现时间可能比目标点晚几十毫秒。
+            adjacent = sample.media_ms // 30_000 == last.media_ms // 30_000 + 1
         prior = last.observations if adjacent else {}
         result = {
             pos: classify(sample.observations.get(pos), prior.get(pos), self.photo)
