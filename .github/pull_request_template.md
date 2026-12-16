@@ -1,6 +1,7 @@
 ## 本次变更
 
-- 关联 Issue：
+- CodeArts Task：`TASK-xxx`
+- 关联 Issue：#N
 - 模块：A / B / C / D / E / frontend / auth / gateway / common / docs
 - 变更类型：功能 / 修复 / 测试 / 文档 / 公共配置
 
