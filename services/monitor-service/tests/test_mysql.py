@@ -161,7 +161,13 @@ async def test_worker(client, db, examples, headers, resources, actor, kind):
         else:
             assert len(rows) == 8 and rows[0]["state"] == "UNKNOWN" and rows[4]["state"] == "OCCUPIED"
             assert rows[0]["camera_id"] == "CAM-01"
-        cur.execute("SELECT COUNT(*) AS n FROM seat_current_state")
+        # 同库其他日常监测任务可能已有状态，测试会话不应成为任何座位的当前来源。
+        cur.execute(
+            """SELECT COUNT(*) AS n FROM seat_current_state c
+               JOIN monitoring_session s ON s.session_id=c.session_id
+               WHERE s.task_id=%s""",
+            (task_id,),
+        )
         assert cur.fetchone()["n"] == 0
 
 
