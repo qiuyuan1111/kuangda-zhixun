@@ -6,7 +6,7 @@
 
 import numpy as np
 
-VERSION = "Classroom+Seat-v3.1"
+VERSION = "Classroom+Seat-v3.2"
 _CODES = frozenset("fpcu")
 _SHAPE = (3, 10, 10, 3)
 
@@ -87,9 +87,10 @@ def classify(observed, vectors, tags, raw):
         # 最相似的单张参照与周围样本矛盾时，保留未知。
         result[free & (top3 <= 1) & ((close == "f").sum(0) <= 2)] = "u"
 
-    result[(detector == "p") & (candidate != "u")] = "p"
-    result[(detector == "c") & (result == "f")] = "c"
-    result[missing] = detector[missing]
+    # 人和物品是检测器在当前帧给出的明确证据，优先于参照投票和光影判断。
+    # 此处只输出观测，有人是否连续两次确认由 SeatSequence 处理。
+    keep = missing | (detector == "p") | (detector == "c")
+    result[keep] = detector[keep]
     return "".join(result)
 
 
@@ -129,12 +130,13 @@ class SeatAppearance:
 
     def detect(self, observed, raw, confidence=None):
         """接入 B-05 的 Detection。改判后清除原检测器分数。"""
+        if not isinstance(raw, str) or len(raw) != len(self.positions):
+            raise ValueError("座位数量发生变化")
+
         from .provenance import Detection
 
         refined = classify(observed, self.vectors, self.tags, raw)
         scores = confidence or {}
-        if len(raw) != len(self.positions):
-            raise ValueError("座位数量发生变化")
         result = {}
         for idx, pos in enumerate(self.positions):
             old, new = raw[idx], refined[idx]

@@ -98,3 +98,26 @@ def test_confidence_and_temporal_confirmation():
             "UNKNOWN",
         ]
         assert not result["d"].valid
+
+
+@pytest.mark.parametrize("detected", ["p", "c"])
+@pytest.mark.parametrize("candidate", ["f", "p", "c", "u"])
+@pytest.mark.parametrize("desk_level", [100, 44])
+def test_positive_detection_wins_over_every_neighbour(detected, candidate, desk_level):
+    current = obs()
+    current[:, 2] = desk_level
+    assert predict(current, candidate * 5, detected) == detected
+
+
+def test_mixed_positive_and_negative_seats_stay_independent():
+    reference = np.stack([obs(4) for _ in range(5)])
+    labels = np.array([list("ufcp")] * 5)
+    current = obs(4)
+    current[1, 2] = 44
+    assert classify(current, reference, labels, "pcpc") == "pcpc"
+
+
+def test_position_count_checked_before_classification():
+    model = SeatAppearance(fixture(), **INFO)
+    with pytest.raises(ValueError, match="座位数量发生变化"):
+        model.detect(obs(4), "ff")
