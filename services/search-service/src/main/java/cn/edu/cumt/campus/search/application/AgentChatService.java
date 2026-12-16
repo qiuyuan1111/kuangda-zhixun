@@ -1,0 +1,580 @@
+package cn.edu.cumt.campus.search.application;
+
+import cn.edu.cumt.campus.search.domain.exception.BizException;
+import cn.edu.cumt.campus.search.domain.exception.ErrorCode;
+import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableException;
+import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
+import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.CalendarDay;
+import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
+import cn.edu.cumt.campus.search.domain.model.RoomListResult;
+import cn.edu.cumt.campus.search.domain.model.SortOption;
+import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentAuditRecord;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentCandidatesPayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentClarifyPayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentDeltaPayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentDonePayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentEventName;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentFallbackPayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentKeep;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentRejectedPayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentSessionPayload;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentSlots;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentStreamEvent;
+import cn.edu.cumt.campus.search.domain.model.agent.FallbackReason;
+import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
+import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
+import cn.edu.cumt.campus.search.domain.policy.AgentSafetyPolicy;
+import cn.edu.cumt.campus.search.domain.port.AgentAuditPort;
+import cn.edu.cumt.campus.search.domain.port.IntentParserPort;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
+import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import jakarta.annotation.PreDestroy;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * IF-C-02 流式自然语言寻座（FR-C-008 / FR-C-009 / FR-C-016）：
+ * 服务端内部完成 写意图/提示注入预筛 → 槽位解析（3 秒硬超时、同句 10 分钟缓存）→ 槽位校验 →
+ * 缺失/歧义澄清（一次一问、最多 2 轮）→ 白名单只读工具（IF-C-01 候选查询）→ 确定性解释与 candidates 事件；
+ * 模型/解析器只解析槽位与渲染解释，不生成、不修改任何数值。
+ */
+@Service
+public class AgentChatService {
+
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
+    private static final String ALLOWED_ACTION_SEARCH = "SEARCH";
+    private static final String ACTION_AGENT_REJECTED = "AGENT_REJECTED";
+    private static final String ACTION_AGENT_SEARCH = "AGENT_SEARCH";
+    private static final String ACTION_AGENT_FALLBACK = "AGENT_FALLBACK";
+    private static final int GLOBAL_QPS_WINDOW_MS = 1000;
+    private static final int MAX_IDEMPOTENCY_LOCKS = 10_000;
+    private static final int MAX_SESSION_LOCKS = 10_000;
+
+    private final IntentParserPort intentParser;
+    private final ResourceQueryPort resourceQueryPort;
+    private final CandidateQueryService candidateQueryService;
+    private final SearchProperties properties;
+    private final AgentAuditPort auditPort;
+    private final ProjectionCache<String, ParsedIntent> parseCache;
+    private final ProjectionCache<String, SessionState> sessionCache;
+    private final ProjectionCache<String, IdempotentResult> idempotencyCache;
+    private final ExecutorService parserExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ConcurrentHashMap<String, Object> idempotencyLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> sessionLocks = new ConcurrentHashMap<>();
+    private final Deque<Long> globalQpsWindow = new ArrayDeque<>();
+
+    public AgentChatService(IntentParserPort intentParser,
+                            ResourceQueryPort resourceQueryPort,
+                            CandidateQueryService candidateQueryService,
+                            SearchProperties properties,
+                            AgentAuditPort auditPort,
+                            ProjectionCacheFactory cacheFactory) {
+        this.intentParser = intentParser;
+        this.resourceQueryPort = resourceQueryPort;
+        this.candidateQueryService = candidateQueryService;
+        this.properties = properties;
+        this.auditPort = auditPort;
+        int maxEntries = Math.max(16, properties.getCache().getMaxEntries());
+        SearchProperties.Agent agent = properties.getAgent();
+        this.parseCache = cacheFactory.create(secondsToMillis(agent.getParseCacheTtlSeconds()), maxEntries);
+        this.sessionCache = cacheFactory.create(secondsToMillis(agent.getSessionTtlSeconds()), maxEntries);
+        this.idempotencyCache = cacheFactory.create(secondsToMillis(agent.getIdempotencyTtlSeconds()), maxEntries);
+    }
+
+    @PreDestroy
+    public void close() {
+        parserExecutor.shutdownNow();
+    }
+
+    /**
+     * 处理一次 IF-C-02 请求，返回完整有序事件列表（session → ... → done）。
+     * 建流前的业务错误（并发限流、幂等摘要冲突）抛 {@link BizException} 由统一异常处理器输出 JSON。
+     */
+    public List<AgentStreamEvent> chat(AgentChatCommand command, String operatorId, String traceId) {
+        if (!tryAcquireGlobalQps()) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "请求过于频繁，请稍后重试");
+        }
+        String idemKey = operatorId + "|" + command.idempotencyKey();
+        String digest = digest(command.message() + "\u0000"
+                + (command.anonymousSessionId() == null ? "" : command.anonymousSessionId()));
+        if (idempotencyLocks.size() > MAX_IDEMPOTENCY_LOCKS) {
+            idempotencyLocks.clear();
+        }
+        Object lock = idempotencyLocks.computeIfAbsent(idemKey, k -> new Object());
+        try {
+            synchronized (lock) {
+                Optional<IdempotentResult> existing = idempotencyCache.get(idemKey);
+                if (existing.isPresent()) {
+                    if (!existing.get().digest().equals(digest)) {
+                        throw new BizException(ErrorCode.CONFLICT, "幂等键已用于不同请求内容");
+                    }
+                    return existing.get().events();
+                }
+                List<AgentStreamEvent> events = doChat(command, operatorId, traceId);
+                idempotencyCache.put(idemKey, new IdempotentResult(digest, List.copyOf(events)));
+                return events;
+            }
+        } finally {
+            idempotencyLocks.remove(idemKey, lock);
+        }
+    }
+
+    private List<AgentStreamEvent> doChat(AgentChatCommand command, String operatorId, String traceId) {
+        String sessionId = command.anonymousSessionId() != null && !command.anonymousSessionId().isBlank()
+                ? command.anonymousSessionId() : UUID.randomUUID().toString();
+        List<AgentStreamEvent> events = new ArrayList<>();
+        events.add(new AgentStreamEvent(AgentEventName.SESSION,
+                new AgentSessionPayload(sessionId, traceId)));
+
+        if (AgentSafetyPolicy.isWriteOrInjection(command.message())) {
+            audit(traceId, sessionId, ALLOWED_ACTION_SEARCH, "WARN", ACTION_AGENT_REJECTED, "WRITE_OR_INJECTION");
+            events.add(new AgentStreamEvent(AgentEventName.REJECTED,
+                    new AgentRejectedPayload(ErrorCode.FORBIDDEN.getCode(),
+                            "仅支持只读寻座查询，不支持修改数据或执行其他指令")));
+            events.add(done(sessionId, traceId));
+            return events;
+        }
+
+        String sessionKey = operatorId + "|" + sessionId;
+        if (sessionLocks.size() > MAX_SESSION_LOCKS) {
+            sessionLocks.clear();
+        }
+        Object sessionLock = sessionLocks.computeIfAbsent(sessionKey, k -> new Object());
+        try {
+            synchronized (sessionLock) {
+                SessionState state = sessionCache.get(sessionKey).orElse(SessionState.empty());
+                AgentSlots slots = state.slots().copy();
+                int round = state.clarifyRound();
+                boolean tide = state.tide();
+
+                List<BuildingBrief> buildings;
+                try {
+                    buildings = resourceQueryPort.listBuildings(traceId);
+                    if (buildings == null) {
+                        buildings = List.of();
+                    }
+                } catch (UpstreamUnavailableException ex) {
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.LLM_UNAVAILABLE, "暂时无法获取楼栋信息，已切换到普通筛选。", keep(slots));
+                }
+
+                LocalDate today = LocalDate.now(BEIJING);
+                OffsetDateTime now = OffsetDateTime.now(BEIJING);
+                AgentParseContext context = new AgentParseContext(today, now, buildings);
+                ParsedIntent parsed;
+                Optional<ParsedIntent> cachedParse = parseCache.get(parseCacheKey(operatorId, today, command.message()));
+                if (cachedParse.isPresent()) {
+                    parsed = cachedParse.get();
+                } else {
+                    try {
+                        parsed = parseWithTimeout(command.message(), context);
+                        parseCache.put(parseCacheKey(operatorId, today, command.message()), parsed);
+                    } catch (ParseTimeoutException ex) {
+                        return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                                FallbackReason.LLM_TIMEOUT, "暂时没能理解你的话，已切换到普通筛选。", keep(slots));
+                    } catch (IntentParserUnavailableException ex) {
+                        return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                                FallbackReason.LLM_UNAVAILABLE, "智能寻座暂时不可用，已切换到普通筛选。", keep(slots));
+                    } catch (RuntimeException ex) {
+                        return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                                FallbackReason.PARSE_FAILED, "未能准确理解查询条件，已切换到普通筛选，请核对条件后重试。",
+                                keep(slots));
+                    }
+                }
+
+                applyParsed(slots, parsed);
+                tide = tide || parsed.tide();
+
+                if (!parsed.invalidSlots().isEmpty()) {
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.PARSE_FAILED, "未能准确理解查询条件，已切换到普通筛选，请核对条件后重试。",
+                            keep(slots));
+                }
+
+                String validationError = validateAgainstUpstream(slots, buildings, now, traceId);
+                if (validationError == ValidationError.DATE_OUT_OF_OPEN_WEEK) {
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.PARSE_FAILED, "查询日期不在开放周内，已切换到普通筛选，请重新选择日期。",
+                            keep(slots));
+                }
+                if (validationError == ValidationError.BUILDING_UNKNOWN) {
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.PARSE_FAILED, "未找到该教学楼，已切换到普通筛选，请核对楼栋。",
+                            keep(slots));
+                }
+                if (validationError == ValidationError.ARRIVE_AT_IN_PAST) {
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.PARSE_FAILED, "期望到达时刻已早于当前时间，已切换到普通筛选。",
+                            keep(slots));
+                }
+                if (validationError == ValidationError.UPSTREAM_UNAVAILABLE) {
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.LLM_UNAVAILABLE, "暂时无法校验查询条件，已切换到普通筛选。", keep(slots));
+                }
+                if (!ValidationError.NONE.equals(validationError)) {
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.PARSE_FAILED, "未能准确理解查询条件，已切换到普通筛选，请核对条件后重试。",
+                            keep(slots));
+                }
+
+                SlotName missing = firstMissing(slots, tide);
+                if (missing != null) {
+                    int nextRound = round + 1;
+                    int maxRounds = Math.max(1, properties.getAgent().getMaxClarifyRounds());
+                    if (nextRound > maxRounds) {
+                        sessionCache.remove(sessionKey);
+                        return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                                FallbackReason.CLARIFY_EXCEEDED, "查询条件尚未补齐，已切换到普通筛选，请补充条件后重试。",
+                                keep(slots));
+                    }
+                    events.add(new AgentStreamEvent(AgentEventName.CLARIFY,
+                            new AgentClarifyPayload(nextRound, List.of(missing), questionFor(missing))));
+                    sessionCache.put(sessionKey, new SessionState(slots, nextRound, tide));
+                    events.add(done(sessionId, traceId));
+                    return events;
+                }
+
+                if (tide) {
+                    // 潮汐场景（FR-C-016）：IF-C-04 / IF-C-05 不在本次任务范围，当前无白名单只读工具可调用 → 回退普通筛选，
+                    // 不编造距离/到达空座等数值。
+                    sessionCache.remove(sessionKey);
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.LLM_UNAVAILABLE, "潮汐寻座暂不可用，已切换到普通筛选。", keep(slots));
+                }
+
+                LocalDate date = slots.value(SlotName.DATE, LocalDate.class);
+                String slot = slots.stringValue(SlotName.SLOT);
+                String building = slots.stringValue(SlotName.BUILDING);
+                Integer minFree = slots.value(SlotName.MIN_FREE, Integer.class);
+                RoomListResult result;
+                try {
+                    result = candidateQueryService.query(new CandidateQuery(
+                            date, slot, building, minFree == null ? 0 : minFree,
+                            SortOption.FREE_DESC.name(), 1, 20), traceId);
+                } catch (BizException ex) {
+                    FallbackReason reason = ex.getErrorCode() == ErrorCode.SERVICE_UNAVAILABLE
+                            ? FallbackReason.LLM_UNAVAILABLE : FallbackReason.PARSE_FAILED;
+                    sessionCache.remove(sessionKey);
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId, reason,
+                            messageFor(reason), keep(slots));
+                } catch (UpstreamUnavailableException ex) {
+                    sessionCache.remove(sessionKey);
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.LLM_UNAVAILABLE, messageFor(FallbackReason.LLM_UNAVAILABLE), keep(slots));
+                } catch (RuntimeException ex) {
+                    sessionCache.remove(sessionKey);
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.PARSE_FAILED, messageFor(FallbackReason.PARSE_FAILED), keep(slots));
+                }
+
+                List<RoomCandidate> valid = new ArrayList<>();
+                for (RoomCandidate candidate : result.items()) {
+                    if (candidate.recommendableFree() != null && candidate.stale() == StaleState.FRESH) {
+                        valid.add(candidate);
+                    }
+                }
+                if (result.items().isEmpty() || valid.isEmpty()) {
+                    sessionCache.remove(sessionKey);
+                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                            FallbackReason.NO_VALID_DATA, messageFor(FallbackReason.NO_VALID_DATA), keep(slots));
+                }
+                RoomCandidate top = valid.get(0);
+                events.add(new AgentStreamEvent(AgentEventName.DELTA, new AgentDeltaPayload(
+                        "为你找到 " + top.building() + " " + top.roomNo() + "，现在有 "
+                                + top.recommendableFree() + " 个可推荐空座。")));
+                events.add(new AgentStreamEvent(AgentEventName.CANDIDATES, new AgentCandidatesPayload(
+                        result.items(), result.sortRule(),
+                        result.unavailableScopes() == null ? List.of() : result.unavailableScopes(),
+                        OffsetDateTime.now(BEIJING))));
+                sessionCache.remove(sessionKey);
+                audit(traceId, sessionId, ALLOWED_ACTION_SEARCH, "INFO", ACTION_AGENT_SEARCH, "OK");
+                events.add(done(sessionId, traceId));
+                return events;
+            }
+        } finally {
+            sessionLocks.remove(sessionKey, sessionLock);
+        }
+    }
+
+    private void applyParsed(AgentSlots slots, ParsedIntent parsed) {
+        if (parsed.date() != null) {
+            slots.put(SlotName.DATE, parsed.date());
+        }
+        if (parsed.slot() != null) {
+            slots.put(SlotName.SLOT, parsed.slot());
+        }
+        if (parsed.building() != null) {
+            slots.put(SlotName.BUILDING, parsed.building());
+        }
+        if (parsed.minFree() != null) {
+            slots.put(SlotName.MIN_FREE, parsed.minFree());
+        }
+        if (parsed.startPlace() != null) {
+            slots.put(SlotName.START_PLACE, parsed.startPlace());
+        }
+        if (parsed.arriveAt() != null) {
+            slots.put(SlotName.ARRIVE_AT, parsed.arriveAt());
+        }
+        if (parsed.sameBuildingOnly() != null) {
+            slots.put(SlotName.SAME_BUILDING_ONLY, parsed.sameBuildingOnly());
+        }
+        if (parsed.walkLimit() != null) {
+            slots.put(SlotName.WALK_LIMIT, parsed.walkLimit());
+        }
+        for (SlotName ambiguous : parsed.ambiguousSlots()) {
+            slots.remove(ambiguous);
+        }
+    }
+
+    /**
+     * 槽位校验：日期须在 A 开放周、楼栋/起点楼须在 A 楼栋清单、到达时刻不得早于当前、空座 0..200、步行 1..30。
+     * 未通过校验的槽位移除，不进入 keep。
+     */
+    private String validateAgainstUpstream(AgentSlots slots, List<BuildingBrief> buildings,
+                                           OffsetDateTime now, String traceId) {
+        if (slots.has(SlotName.DATE) && properties.getOpenWeek().isEnabled()) {
+            LocalDate date = slots.value(SlotName.DATE, LocalDate.class);
+            try {
+                Optional<CalendarDay> day = resourceQueryPort.findCalendarDay(date, traceId);
+                if (day == null || day.isEmpty() || day.get().academicWeek() == null) {
+                    slots.remove(SlotName.DATE);
+                    return ValidationError.DATE_OUT_OF_OPEN_WEEK;
+                }
+            } catch (UpstreamUnavailableException ex) {
+                return ValidationError.UPSTREAM_UNAVAILABLE;
+            }
+        }
+        for (SlotName name : List.of(SlotName.BUILDING, SlotName.START_PLACE)) {
+            if (!slots.has(name)) {
+                continue;
+            }
+            String id = slots.stringValue(name);
+            boolean found = buildings.stream()
+                    .filter(java.util.Objects::nonNull)
+                    .anyMatch(b -> id != null && id.equals(b.buildingId()));
+            if (!found) {
+                slots.remove(name);
+                return ValidationError.BUILDING_UNKNOWN;
+            }
+        }
+        if (slots.has(SlotName.ARRIVE_AT)) {
+            OffsetDateTime arriveAt = slots.value(SlotName.ARRIVE_AT, OffsetDateTime.class);
+            if (arriveAt != null && arriveAt.toInstant().isBefore(now.toInstant())) {
+                slots.remove(SlotName.ARRIVE_AT);
+                return ValidationError.ARRIVE_AT_IN_PAST;
+            }
+        }
+        Integer minFree = slots.value(SlotName.MIN_FREE, Integer.class);
+        if (minFree != null && (minFree < 0 || minFree > 200)) {
+            slots.remove(SlotName.MIN_FREE);
+            return ValidationError.PARSE_FAILED;
+        }
+        Integer walkLimit = slots.value(SlotName.WALK_LIMIT, Integer.class);
+        if (walkLimit != null && (walkLimit < 1 || walkLimit > 30)) {
+            slots.remove(SlotName.WALK_LIMIT);
+            return ValidationError.PARSE_FAILED;
+        }
+        return ValidationError.NONE;
+    }
+
+    private SlotName firstMissing(AgentSlots slots, boolean tide) {
+        List<SlotName> required = tide
+                ? List.of(SlotName.DATE, SlotName.SLOT, SlotName.START_PLACE, SlotName.ARRIVE_AT)
+                : List.of(SlotName.DATE, SlotName.SLOT, SlotName.BUILDING, SlotName.MIN_FREE);
+        for (SlotName name : required) {
+            if (!slots.has(name)) {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    private static String questionFor(SlotName name) {
+        return switch (name) {
+            case DATE -> "你想查询哪一天的教室？请说明今天、明天或具体日期（如 2026-12-18）。";
+            case SLOT -> "你想查询哪一节时段的教室？请给出 S1~S12 中的一个，例如 S3。";
+            case BUILDING -> "你想查询哪栋教学楼的教室？请给出楼栋编号，例如 J1。";
+            case MIN_FREE -> "你至少需要多少个可推荐空座？请给出一个数字（0~200）。";
+            case START_PLACE -> "你现在在哪栋楼或从哪里出发？请给出楼栋编号。";
+            case ARRIVE_AT -> "你期望什么时候到达？请给出具体时刻，例如 10:00。";
+            case SAME_BUILDING_ONLY -> "是否只考虑本楼的教室？请回答是或否。";
+            case WALK_LIMIT -> "可接受的步行上限是多少分钟？请给出 1~30 的数字。";
+        };
+    }
+
+    private static String messageFor(FallbackReason reason) {
+        return switch (reason) {
+            case LLM_TIMEOUT -> "暂时没能理解你的话，已切换到普通筛选。";
+            case LLM_UNAVAILABLE -> "智能寻座暂时不可用，已切换到普通筛选。";
+            case PARSE_FAILED -> "未能准确理解查询条件，已切换到普通筛选，请核对条件后重试。";
+            case CLARIFY_EXCEEDED -> "查询条件尚未补齐，已切换到普通筛选，请补充条件后重试。";
+            case NO_VALID_DATA -> "没有找到符合条件的教室，请调整条件或使用普通筛选。";
+        };
+    }
+
+    private ParsedIntent parseWithTimeout(String message, AgentParseContext context) {
+        long timeoutMs = Math.max(1, properties.getAgent().getParseTimeoutMs());
+        Future<ParsedIntent> future = parserExecutor.submit(() -> intentParser.parse(message, context));
+        try {
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException ex) {
+            future.cancel(true);
+            throw new ParseTimeoutException();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            future.cancel(true);
+            throw new IntentParserUnavailableException("槽位解析被中断", ex);
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof IntentParserUnavailableException unavailable) {
+                throw unavailable;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IntentParserUnavailableException("槽位解析失败", cause);
+        }
+    }
+
+    private AgentKeep keep(AgentSlots slots) {
+        return new AgentKeep(
+                slots.value(SlotName.DATE, LocalDate.class),
+                slots.stringValue(SlotName.SLOT),
+                slots.stringValue(SlotName.BUILDING),
+                slots.value(SlotName.MIN_FREE, Integer.class),
+                slots.stringValue(SlotName.START_PLACE),
+                slots.value(SlotName.ARRIVE_AT, OffsetDateTime.class),
+                slots.value(SlotName.SAME_BUILDING_ONLY, Boolean.class),
+                slots.value(SlotName.WALK_LIMIT, Integer.class)
+        );
+    }
+
+    private List<AgentStreamEvent> fail(List<AgentStreamEvent> events,
+                                        ProjectionCache<String, SessionState> sessions,
+                                        String sessionKey,
+                                        String sessionId,
+                                        String traceId,
+                                        FallbackReason reason,
+                                        String message,
+                                        AgentKeep keep) {
+        audit(traceId, sessionId, "DEGRADE", "WARN", ACTION_AGENT_FALLBACK, reason.name());
+        events.add(new AgentStreamEvent(AgentEventName.FALLBACK,
+                new AgentFallbackPayload(reason, message, keep)));
+        events.add(done(sessionId, traceId));
+        return events;
+    }
+
+    private static AgentStreamEvent done(String sessionId, String traceId) {
+        return new AgentStreamEvent(AgentEventName.DONE, new AgentDonePayload(sessionId, traceId));
+    }
+
+    private void audit(String traceId, String sessionId, String eventType, String level,
+                       String action, String reason) {
+        auditPort.record(new AgentAuditRecord(
+                UUID.randomUUID().toString(),
+                traceId,
+                eventType,
+                level,
+                properties.getAgent().getServiceVersion(),
+                sessionId,
+                action,
+                reason,
+                OffsetDateTime.now(BEIJING)
+        ));
+    }
+
+    private static String parseCacheKey(String operatorId, LocalDate today, String message) {
+        return operatorId + "|" + today + "|" + normalize(message);
+    }
+
+    private static String normalize(String message) {
+        return message == null ? "" : message.trim().replaceAll("\\s+", " ");
+    }
+
+    private static String digest(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private boolean tryAcquireGlobalQps() {
+        int limit = properties.getAgent().getParseQps();
+        if (limit <= 0) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        synchronized (globalQpsWindow) {
+            while (!globalQpsWindow.isEmpty() && now - globalQpsWindow.peekFirst() >= GLOBAL_QPS_WINDOW_MS) {
+                globalQpsWindow.pollFirst();
+            }
+            if (globalQpsWindow.size() >= limit) {
+                return false;
+            }
+            globalQpsWindow.addLast(now);
+            return true;
+        }
+    }
+
+    private static long secondsToMillis(int seconds) {
+        return seconds <= 0 ? 0L : seconds * 1000L;
+    }
+
+    private record SessionState(AgentSlots slots, int clarifyRound, boolean tide) {
+        static SessionState empty() {
+            return new SessionState(new AgentSlots(), 0, false);
+        }
+    }
+
+    private record IdempotentResult(String digest, List<AgentStreamEvent> events) {
+    }
+
+    private static final class ParseTimeoutException extends RuntimeException {
+    }
+
+    private static final class ValidationError {
+        static final String NONE = "NONE";
+        static final String DATE_OUT_OF_OPEN_WEEK = "DATE_OUT_OF_OPEN_WEEK";
+        static final String BUILDING_UNKNOWN = "BUILDING_UNKNOWN";
+        static final String ARRIVE_AT_IN_PAST = "ARRIVE_AT_IN_PAST";
+        static final String PARSE_FAILED = "PARSE_FAILED";
+        static final String UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE";
+    }
+}

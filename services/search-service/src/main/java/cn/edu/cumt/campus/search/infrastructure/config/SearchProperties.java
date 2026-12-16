@@ -18,6 +18,7 @@ public class SearchProperties {
     private OpenWeek openWeek = new OpenWeek();
     private Query query = new Query();
     private Cache cache = new Cache();
+    private Agent agent = new Agent();
 
     public Auth getAuth() {
         return auth;
@@ -73,6 +74,14 @@ public class SearchProperties {
 
     public void setCache(Cache cache) {
         this.cache = cache;
+    }
+
+    public Agent getAgent() {
+        return agent;
+    }
+
+    public void setAgent(Agent agent) {
+        this.agent = agent;
     }
 
     public static class Auth {
@@ -293,6 +302,76 @@ public class SearchProperties {
 
         public void setMaxEntries(int maxEntries) {
             this.maxEntries = maxEntries;
+        }
+    }
+
+    /**
+     * IF-C-02 智能寻座（FR-C-008 / FR-C-009 / FR-C-016）配置：
+     * 槽位解析硬超时 3 秒、同句 10 分钟缓存、澄清最多 2 轮、幂等结果 10 分钟、解析档限流 50 QPS。
+     */
+    public static class Agent {
+        private int parseTimeoutMs = 3000;
+        private int parseCacheTtlSeconds = 600;
+        private int maxClarifyRounds = 2;
+        private int sessionTtlSeconds = 600;
+        private int idempotencyTtlSeconds = 600;
+        private int parseQps = 50;
+        private String serviceVersion = "1.0.0";
+
+        public int getParseTimeoutMs() {
+            return parseTimeoutMs;
+        }
+
+        public void setParseTimeoutMs(int parseTimeoutMs) {
+            this.parseTimeoutMs = parseTimeoutMs;
+        }
+
+        public int getParseCacheTtlSeconds() {
+            return parseCacheTtlSeconds;
+        }
+
+        public void setParseCacheTtlSeconds(int parseCacheTtlSeconds) {
+            this.parseCacheTtlSeconds = parseCacheTtlSeconds;
+        }
+
+        public int getMaxClarifyRounds() {
+            return maxClarifyRounds;
+        }
+
+        public void setMaxClarifyRounds(int maxClarifyRounds) {
+            this.maxClarifyRounds = maxClarifyRounds;
+        }
+
+        public int getSessionTtlSeconds() {
+            return sessionTtlSeconds;
+        }
+
+        public void setSessionTtlSeconds(int sessionTtlSeconds) {
+            this.sessionTtlSeconds = sessionTtlSeconds;
+        }
+
+        public int getIdempotencyTtlSeconds() {
+            return idempotencyTtlSeconds;
+        }
+
+        public void setIdempotencyTtlSeconds(int idempotencyTtlSeconds) {
+            this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public int getParseQps() {
+            return parseQps;
+        }
+
+        public void setParseQps(int parseQps) {
+            this.parseQps = parseQps;
+        }
+
+        public String getServiceVersion() {
+            return serviceVersion;
+        }
+
+        public void setServiceVersion(String serviceVersion) {
+            this.serviceVersion = serviceVersion;
         }
     }
 }

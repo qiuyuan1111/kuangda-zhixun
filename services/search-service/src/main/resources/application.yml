@@ -44,3 +44,12 @@ campus:
       hot-near-ttl-seconds: ${CACHE_HOT_NEAR_TTL_SECONDS:60}
       hot-far-ttl-seconds: ${CACHE_HOT_FAR_TTL_SECONDS:900}
       max-entries: ${CACHE_MAX_ENTRIES:4096}
+    agent:
+      # IF-C-02 自然语言寻座：槽位解析 3 秒硬超时、同句 10 分钟缓存、一次一问最多 2 轮澄清
+      parse-timeout-ms: ${AGENT_PARSE_TIMEOUT_MS:3000}
+      parse-cache-ttl-seconds: ${AGENT_PARSE_CACHE_TTL_SECONDS:600}
+      max-clarify-rounds: ${AGENT_MAX_CLARIFY_ROUNDS:2}
+      session-ttl-seconds: ${AGENT_SESSION_TTL_SECONDS:600}
+      idempotency-ttl-seconds: ${AGENT_IDEMPOTENCY_TTL_SECONDS:600}
+      parse-qps: ${AGENT_PARSE_QPS:50}
+      service-version: ${AGENT_SERVICE_VERSION:1.0.0}

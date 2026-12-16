@@ -10,6 +10,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -37,7 +39,9 @@ public class GlobalExceptionHandler {
             MissingServletRequestParameterException.class,
             MethodArgumentTypeMismatchException.class,
             DateTimeParseException.class,
-            IllegalArgumentException.class
+            IllegalArgumentException.class,
+            HttpMessageNotReadableException.class,
+            HttpMediaTypeNotSupportedException.class
     })
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(Exception ex, HttpServletRequest request) {
         String traceId = resolveTraceId(request);
@@ -47,6 +51,10 @@ public class GlobalExceptionHandler {
                 ? "参数格式非法: " + mtm.getName()
                 : (ex instanceof DateTimeParseException)
                 ? "日期或时间格式非法"
+                : (ex instanceof HttpMessageNotReadableException)
+                ? "请求体缺失或 JSON 格式非法"
+                : (ex instanceof HttpMediaTypeNotSupportedException)
+                ? "不支持的请求内容类型"
                 : "请求参数非法";
         return ResponseEntity
                 .status(HttpStatus.valueOf(ErrorCode.BAD_REQUEST.getHttpStatus()))
