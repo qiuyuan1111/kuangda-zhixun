@@ -217,6 +217,21 @@ class EligibilityQueryIntegrationTest {
                 .andExpect(jsonPath("$.data.periodPair").value("3-4"))
                 .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.reason").value("CLOSED"));
+
+        // room_slot_eligibility 变化必须引起 snapshotVersion 变化
+        String snapBefore = mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", "2026-12-16")
+                        .param("slot", "3-4"))
+                .andReturn().getResponse().getContentAsString();
+        elig.setListedAvailable(false);
+        roomSlotEligibilityRepository.saveAndFlush(elig);
+        String snapAfter = mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", "2026-12-16")
+                        .param("slot", "3-4"))
+                .andReturn().getResponse().getContentAsString();
+        org.assertj.core.api.Assertions.assertThat(snapAfter).isNotEqualTo(snapBefore);
     }
 
     @Test

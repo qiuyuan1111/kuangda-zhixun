@@ -16,6 +16,8 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.RoomSlo
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,6 +42,7 @@ import java.util.stream.Collectors;
 @Service
 public class EligibilityQueryUseCase {
 
+    private static final Logger log = LoggerFactory.getLogger(EligibilityQueryUseCase.class);
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter SNAPSHOT_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final String DEFAULT_RULE_VERSION = "RULE-2026-V1.0";
@@ -152,6 +155,10 @@ public class EligibilityQueryUseCase {
 
             RoomSlotEligibilityEntity slotElig = roomEligMap.get(room.getRoomId());
             boolean listedAvailable = slotElig != null && slotElig.isListedAvailable();
+            snapshotFingerprints.put("elig:" + room.getRoomId(), slotElig == null ? "NONE"
+                    : slotElig.isListedAvailable() + ":" + slotElig.getNoticeId() + ":"
+                    + slotElig.getNoticeVersion() + ":" + slotElig.getCapturedAt() + ":"
+                    + slotElig.getValidFrom() + ":" + slotElig.getValidTo());
 
             EligibilityPolicy.Decision decision = EligibilityPolicy.evaluate(
                     buildingEnabled,
@@ -307,7 +314,9 @@ public class EligibilityQueryUseCase {
                 }
             });
             return map;
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("解析 opening_rule.slot_mapping_json 失败，回退默认双节段映射 ruleVersion={}",
+                    rule.getRuleVersion(), ex);
             return Map.of();
         }
     }
