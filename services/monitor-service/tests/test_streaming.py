@@ -10,7 +10,7 @@ import jsonschema
 import pytest
 
 from monitor.publishing import STATE_TOPIC, deliver, record_frame
-from monitor.streaming import SourceFrame, run_channels
+from monitor.streaming import SourceFrame, processor, run_channels
 
 
 def test_ten_independent_timelines():
@@ -158,8 +158,6 @@ def test_offset_frames_through_processor_to_mysql():
     db = isolated_database()
     from monitor.domain import SeatSequence
     from monitor.provenance import Detection
-
-    from monitor.streaming import processor
 
     clock = VirtualClock()
     with db.transaction() as cur:
