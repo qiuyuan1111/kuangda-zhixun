@@ -15,4 +15,6 @@ public interface EventPublisher {
                              String venueCategory, LocalDate date, String periodPair,
                              String scopeReason, String taskId, String noticeId,
                              Instant occurredAt, Instant recoveredAt, String traceId);
+
+    void publishLayoutChanged(String roomId, int layoutVersion, Instant occurredAt, String traceId);
 }
