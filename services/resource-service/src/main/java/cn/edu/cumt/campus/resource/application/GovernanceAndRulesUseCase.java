@@ -116,7 +116,7 @@ public class GovernanceAndRulesUseCase {
         Map<String, Object> slotMapping = requireObject(body, "slotMapping");
         Map<String, Object> validityPolicy = requireObject(body, "validityPolicy");
         Map<String, Object> disablePolicy = requireObject(body, "disablePolicy");
-        String changeReason = requireNonBlank(body, "changeReason");
+        String changeReason = requireNonBlank(body, "changeReason", 512);
 
         OpeningRuleEntity current = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc()
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "当前无基线规则可供更新"));
@@ -149,7 +149,7 @@ public class GovernanceAndRulesUseCase {
         openingRuleRepository.saveAndFlush(next);
 
         Map<String, Object> response = toOpeningRuleData(next);
-        writeAudit("OPENING_RULE", "UPDATE_OPENING_RULE", "OPENING_RULE", nextRuleVersion,
+        writeAudit("RULE", "UPDATE_OPENING_RULE", "OPENING_RULE", nextRuleVersion, null,
                 Map.of("ruleVersion", current.getRuleVersion(), "versionSeq", current.getVersionSeq()),
                 Map.of("ruleVersion", nextRuleVersion, "versionSeq", nextSeq), principal);
         eventPublisher.publishRoomEligibilityChanged(
@@ -213,6 +213,9 @@ public class GovernanceAndRulesUseCase {
         }
         boolean collectionEnabled = requireBoolean(body, "collectionEnabled");
         String remark = body.get("remark") == null ? null : body.get("remark").toString().trim();
+        if (remark != null && remark.length() > 128) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "remark 长度不能超过 128");
+        }
 
         Instant now = Instant.now();
         AcademicCalendarEntity entity = calendarRepository.findByCalendarDate(calendarDate)
@@ -238,8 +241,8 @@ public class GovernanceAndRulesUseCase {
         response.put("weekday", entity.getWeekday());
         response.put("collectionEnabled", entity.isCollectionEnabled());
 
-        writeAudit("CALENDAR", isNew ? "CREATE_CALENDAR" : "UPDATE_CALENDAR",
-                "CALENDAR", calendarDate.toString(), null, response, principal);
+        writeAudit("RESOURCE", isNew ? "CREATE_CALENDAR" : "UPDATE_CALENDAR",
+                "CALENDAR", calendarDate.toString(), null, null, response, principal);
         idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, response);
         return response;
     }
@@ -252,8 +255,8 @@ public class GovernanceAndRulesUseCase {
                                              String traceId, Instant from, Instant to,
                                              int page, int pageSize) {
         requireAdmin();
-        if (page < 1 || pageSize < 1 || pageSize > 100) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "分页参数不合法");
+        if (page < 1 || page > 10000 || pageSize < 1 || pageSize > 100) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "分页参数不合法（page 1..10000, pageSize 1..100）");
         }
 
         List<ResourceAuditLogEntity> filtered = auditLogRepository.findAll().stream()
@@ -317,18 +320,25 @@ public class GovernanceAndRulesUseCase {
         String periodPair = requireNonBlank(body, "periodPair");
         String origNoticeVersion = body.get("origNoticeVersion") == null
                 ? null : body.get("origNoticeVersion").toString().trim();
-        String evidenceSummary = requireNonBlank(body, "evidenceSummary");
-        String handedOverBy = requireNonBlank(body, "handedOverBy");
+        String evidenceSummary = requireNonBlank(body, "evidenceSummary", 1024);
+        String handedOverBy = requireNonBlank(body, "handedOverBy", 64);
         Instant handedOverAt = OffsetDateTime.parse(requireNonBlank(body, "handedOverAt")).toInstant();
         long expectedTicketVersion = requirePositiveLong(body, "expectedTicketVersion");
 
         classroomRepository.findByRoomId(roomId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "教室不存在: " + roomId));
 
-        // 按 ticketNo 唯一登记（TC-E-008：重复移交沿用原工单）
+        // 按 ticketNo 唯一登记（TC-E-008 + R08：范围冲突或过时 expectedTicketVersion 返 40901，一致则沿用原工单）
         Optional<NoticeErrorHandoverEntity> existingTicket = handoverRepository.findByTicketNo(ticketNo);
         if (existingTicket.isPresent()) {
             NoticeErrorHandoverEntity old = existingTicket.get();
+            boolean sameScope = old.getRoomId().equals(roomId)
+                    && old.getTargetDate().equals(date)
+                    && old.getPeriodPair().equals(periodPair);
+            if (!sameScope || expectedTicketVersion < old.getExpectedTicketVersion()) {
+                throw new BizException(ErrorCode.CONFLICT,
+                        "重复移交工单与既有范围或 expectedTicketVersion 冲突: " + ticketNo);
+            }
             Map<String, Object> reused = buildHandoverReceipt(old);
             idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, reused);
             return reused;
@@ -353,7 +363,7 @@ public class GovernanceAndRulesUseCase {
         handoverRepository.saveAndFlush(entity);
 
         Map<String, Object> response = buildHandoverReceipt(entity);
-        writeAudit("HANDOVER", "RECEIVE_NOTICE_HANDOVER", "HANDOVER", ticketNo, null, response, principal);
+        writeAudit("HANDOVER", "RECEIVE_NOTICE_HANDOVER", "HANDOVER", ticketNo, ticketNo, null, response, principal);
         idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, response);
         return response;
     }
@@ -387,10 +397,16 @@ public class GovernanceAndRulesUseCase {
         }
         String correctedNoticeVersion = body.get("correctedNoticeVersion") == null
                 ? null : body.get("correctedNoticeVersion").toString().trim();
-        String conclusion = requireNonBlank(body, "conclusion");
+        if ("CORRECTED".equals(status) && (correctedNoticeVersion == null || correctedNoticeVersion.isBlank())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "status=CORRECTED 时必须提供 correctedNoticeVersion");
+        }
+        String conclusion = requireNonBlank(body, "conclusion", 1024);
 
         NoticeErrorHandoverEntity entity = handoverRepository.findByTicketNo(ticketNo)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "移交工单不存在: " + ticketNo));
+        if (RESOLVE_STATUSES.contains(entity.getStatus())) {
+            throw new BizException(ErrorCode.CONFLICT, "移交工单已终态处置（" + entity.getStatus() + "），禁止重复处置");
+        }
         if (!Long.valueOf(expectedVersion).equals(entity.getVersion())) {
             throw new BizException(ErrorCode.CONFLICT,
                     "移交工单版本冲突，期望 version=" + expectedVersion + "，当前 version=" + entity.getVersion());
@@ -417,7 +433,7 @@ public class GovernanceAndRulesUseCase {
         response.put("correctedNoticeVersion", saved.getCorrectedNoticeVersion());
         response.put("resolvedAt", toIso(saved.getResolvedAt()));
 
-        writeAudit("HANDOVER", "RESOLVE_NOTICE_HANDOVER", "HANDOVER", ticketNo, before, response, principal);
+        writeAudit("HANDOVER", "RESOLVE_NOTICE_HANDOVER", "HANDOVER", ticketNo, ticketNo, before, response, principal);
         idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, response);
         return response;
     }
@@ -466,31 +482,43 @@ public class GovernanceAndRulesUseCase {
     }
 
     private static String requireNonBlank(Map<String, Object> body, String key) {
+        return requireNonBlank(body, key, 255);
+    }
+
+    private static String requireNonBlank(Map<String, Object> body, String key, int maxLen) {
         Object v = body.get(key);
         if (v == null || v.toString().isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必填字段: " + key);
         }
-        return v.toString().trim();
+        String trimmed = v.toString().trim();
+        if (trimmed.length() > maxLen) {
+            throw new BizException(ErrorCode.BAD_REQUEST, key + " 长度不能超过 " + maxLen);
+        }
+        return trimmed;
     }
 
     private static int requireIntRange(Map<String, Object> body, String key, int min, int max) {
         Object v = body.get(key);
-        if (!(v instanceof Number n)) {
+        if (!(v instanceof Integer || v instanceof Long || v instanceof Short)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为整数: " + key);
         }
-        int val = n.intValue();
+        long val = ((Number) v).longValue();
         if (val < min || val > max) {
             throw new BizException(ErrorCode.BAD_REQUEST, key + " 必须在 " + min + " 到 " + max + " 之间");
         }
-        return val;
+        return (int) val;
     }
 
     private static long requirePositiveLong(Map<String, Object> body, String key) {
         Object v = body.get(key);
-        if (!(v instanceof Number n) || n.longValue() < 1) {
+        if (!(v instanceof Integer || v instanceof Long || v instanceof Short)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为正整数: " + key);
         }
-        return n.longValue();
+        long val = ((Number) v).longValue();
+        if (val < 1) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为正整数: " + key);
+        }
+        return val;
     }
 
     private static boolean requireBoolean(Map<String, Object> body, String key) {
@@ -511,13 +539,14 @@ public class GovernanceAndRulesUseCase {
     }
 
     private void writeAudit(String category, String action, String targetType, String targetId,
-                            Object beforeObj, Object afterObj, AuthContext.Principal principal) {
+                            String ticketNo, Object beforeObj, Object afterObj, AuthContext.Principal principal) {
         ResourceAuditLogEntity log = new ResourceAuditLogEntity();
         log.setAuditId(UUID.randomUUID().toString());
         log.setEventCategory(category);
         log.setActionType(action);
         log.setTargetType(targetType);
         log.setTargetId(targetId);
+        log.setTicketNo(ticketNo);
         log.setBeforeSnapshot(beforeObj == null ? null : writeJson(beforeObj));
         log.setAfterSnapshot(afterObj == null ? null : writeJson(afterObj));
         log.setResultCode(0);

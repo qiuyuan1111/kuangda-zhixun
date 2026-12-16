@@ -156,11 +156,15 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items", hasSize(1)));
 
-        // A-API-22: 审计日志追溯
+        // A-API-22: 审计日志追溯 & 校验所有 eventCategory 严格在 MySQL chk_audit_category 枚举内
         mockMvc.perform(get("/api/v1/resource/audit-logs")
                         .header("Authorization", "Bearer admin-token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.total", greaterThanOrEqualTo(2)));
+        java.util.Set<String> validCategories = java.util.Set.of(
+                "RESOURCE", "LAYOUT", "COLLECTION", "NOTICE_REVIEW", "RULE", "HEALTH_ALERT", "HANDOVER", "SECURITY");
+        org.assertj.core.api.Assertions.assertThat(auditLogRepository.findAll())
+                .allSatisfy(a -> org.assertj.core.api.Assertions.assertThat(validCategories).contains(a.getEventCategory()));
     }
 
     @Test
@@ -207,6 +211,22 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.ticketNo").value("TK-20261216-0001"));
 
+        // A-API-24: CORRECTED 缺少 correctedNoticeVersion -> 40001
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-bad")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 1,
+                                  "status": "CORRECTED",
+                                  "correctedNoticeVersion": null,
+                                  "conclusion": "未提供新版本号"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
         // A-API-24: 管理员签收并处置完成
         mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
                         .header("Authorization", "Bearer admin-token")
@@ -223,5 +243,21 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CORRECTED"))
                 .andExpect(jsonPath("$.data.correctedNoticeVersion").value("NTC-20261216-000003"));
+
+        // A-API-24: 终态工单禁止再次处置 -> 40901
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-again")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 2,
+                                  "status": "CLOSED_NO_CHANGE",
+                                  "correctedNoticeVersion": null,
+                                  "conclusion": "重复处置"
+                                }
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(40901));
     }
 }
