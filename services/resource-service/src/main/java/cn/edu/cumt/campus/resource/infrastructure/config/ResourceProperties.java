@@ -65,15 +65,32 @@ public class ResourceProperties {
     public static class Auth {
         private String jwksUri = "";
         private String issuer = "";
+        private String audience = "";
         private long jwksCacheSeconds = 300;
+        private Map<String, String> roleAliases = new HashMap<>(Map.of(
+                "COLLECTOR", "COLLECTOR_SVC"
+        ));
+        private Map<String, String> serviceClientRoles = new HashMap<>(Map.of(
+                "monitor-service", "SERVICE_B",
+                "recommendation-service", "SERVICE_C",
+                "student-query-service", "SERVICE_D",
+                "governance-service", "SERVICE_E",
+                "collector-service", "COLLECTOR_SVC"
+        ));
         private Map<String, TokenPrincipal> tokens = new HashMap<>();
 
         public String getJwksUri() { return jwksUri; }
         public void setJwksUri(String jwksUri) { this.jwksUri = jwksUri; }
         public String getIssuer() { return issuer; }
         public void setIssuer(String issuer) { this.issuer = issuer; }
+        public String getAudience() { return audience; }
+        public void setAudience(String audience) { this.audience = audience; }
         public long getJwksCacheSeconds() { return jwksCacheSeconds; }
         public void setJwksCacheSeconds(long jwksCacheSeconds) { this.jwksCacheSeconds = jwksCacheSeconds; }
+        public Map<String, String> getRoleAliases() { return roleAliases; }
+        public void setRoleAliases(Map<String, String> roleAliases) { this.roleAliases = roleAliases; }
+        public Map<String, String> getServiceClientRoles() { return serviceClientRoles; }
+        public void setServiceClientRoles(Map<String, String> serviceClientRoles) { this.serviceClientRoles = serviceClientRoles; }
         public Map<String, TokenPrincipal> getTokens() { return tokens; }
         public void setTokens(Map<String, TokenPrincipal> tokens) { this.tokens = tokens; }
     }

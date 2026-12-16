@@ -55,6 +55,7 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
 
         String operatorId = null;
         String role = null;
+        java.util.Set<String> roles = java.util.Set.of();
 
         // 1. 启用 JWKS 时互斥走统一认证中心 JWT 验签，严禁回退到静态令牌表（防静态凭据旁路）
         if (jwksVerifier.isEnabled()) {
@@ -62,6 +63,7 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
             if (verified.isPresent()) {
                 operatorId = verified.get().operatorId();
                 role = verified.get().role();
+                roles = verified.get().roles();
             }
         } else {
             // 2. 仅未启用 JWKS 的测试 profile 允许使用测试令牌映射（主配置 tokens 为空）
@@ -69,6 +71,7 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
             if (configured != null) {
                 operatorId = configured.getOperatorId();
                 role = configured.getRole();
+                roles = role != null && !role.isBlank() ? java.util.Set.of(role) : java.util.Set.of();
             }
         }
 
@@ -80,6 +83,7 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
         AuthContext.set(new AuthContext.Principal(
                 operatorId,
                 role,
+                roles,
                 traceId,
                 request.getRemoteAddr()
         ));

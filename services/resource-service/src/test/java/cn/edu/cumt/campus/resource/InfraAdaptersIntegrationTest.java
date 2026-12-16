@@ -67,6 +67,7 @@ class InfraAdaptersIntegrationTest {
             ResourceProperties props = new ResourceProperties();
             props.getAuth().setJwksUri("http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1/auth/jwks");
             props.getAuth().setIssuer("campus-auth");
+            props.getAuth().setAudience("resource-service");
 
             JwtJwksVerifier verifier = new JwtJwksVerifier(props, objectMapper);
             long now = Instant.now().getEpochSecond();
@@ -75,6 +76,7 @@ class InfraAdaptersIntegrationTest {
                     "sub", "admin-jwks-01",
                     "role", "RESOURCE_ADMIN",
                     "iss", "campus-auth",
+                    "aud", "resource-service",
                     "iat", now - 10,
                     "nbf", now - 10,
                     "exp", now + 300
@@ -83,37 +85,89 @@ class InfraAdaptersIntegrationTest {
             assertThat(verified).isPresent();
             assertThat(verified.get().operatorId()).isEqualTo("admin-jwks-01");
             assertThat(verified.get().role()).isEqualTo("RESOURCE_ADMIN");
+            assertThat(verified.get().roles()).containsExactly("RESOURCE_ADMIN");
+
+            // 数组形式 aud 命中应通过
+            String arrayAudJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "admin-jwks-02",
+                    "roles", List.of("STUDENT", "RESOURCE_ADMIN"),
+                    "iss", "campus-auth",
+                    "aud", List.of("gateway", "resource-service"),
+                    "exp", now + 300
+            ));
+            Optional<JwtJwksVerifier.VerifiedClaims> multiRole = verifier.verify(arrayAudJwt);
+            assertThat(multiRole).isPresent();
+            assertThat(multiRole.get().role()).isEqualTo("RESOURCE_ADMIN");
+            assertThat(multiRole.get().roles()).containsExactlyInAnyOrder("STUDENT", "RESOURCE_ADMIN");
+
+            // 服务令牌（/api/v1/auth/service-token）：按 clientId 映射 SERVICE_E，以及 auth_role COLLECTOR 映射 COLLECTOR_SVC
+            String serviceTokenJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "governance-service",
+                    "clientId", "governance-service",
+                    "iss", "campus-auth",
+                    "aud", "resource-service",
+                    "exp", now + 300
+            ));
+            Optional<JwtJwksVerifier.VerifiedClaims> svcClaims = verifier.verify(serviceTokenJwt);
+            assertThat(svcClaims).isPresent();
+            assertThat(svcClaims.get().role()).isEqualTo("SERVICE_E");
+            assertThat(svcClaims.get().roles()).contains("SERVICE_E");
+
+            String collectorAliasJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "collector-01",
+                    "roles", List.of("COLLECTOR"),
+                    "iss", "campus-auth",
+                    "aud", "resource-service",
+                    "exp", now + 300
+            ));
+            Optional<JwtJwksVerifier.VerifiedClaims> collectorClaims = verifier.verify(collectorAliasJwt);
+            assertThat(collectorClaims).isPresent();
+            assertThat(collectorClaims.get().role()).isEqualTo("COLLECTOR_SVC");
+            assertThat(collectorClaims.get().roles()).contains("COLLECTOR", "COLLECTOR_SVC");
+
+            // aud 缺失或不匹配必须拒绝（防止跨受众令牌复用）
+            String missingAudJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "exp", now + 300
+            ));
+            assertThat(verifier.verify(missingAudJwt)).isEmpty();
+
+            String wrongAudJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "aud", "monitor-service", "exp", now + 300
+            ));
+            assertThat(verifier.verify(wrongAudJwt)).isEmpty();
 
             // 缺失 exp 必须拒绝
             String noExpJwt = signRs256(kp, "test-kid-1", Map.of(
-                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth"
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth", "aud", "resource-service"
             ));
             assertThat(verifier.verify(noExpJwt)).isEmpty();
 
             // 未来 nbf 必须拒绝
             String futureNbfJwt = signRs256(kp, "test-kid-1", Map.of(
-                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth", "aud", "resource-service",
                     "nbf", now + 300, "exp", now + 600
             ));
             assertThat(verifier.verify(futureNbfJwt)).isEmpty();
 
             // 错误 iss 必须拒绝
             String wrongIssJwt = signRs256(kp, "test-kid-1", Map.of(
-                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "evil-issuer",
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "evil-issuer", "aud", "resource-service",
                     "exp", now + 300
             ));
             assertThat(verifier.verify(wrongIssJwt)).isEmpty();
 
             // 未知 kid 必须拒绝（绝不回退首键）
             String unknownKidJwt = signRs256(kp, "unknown-kid-999", Map.of(
-                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth", "aud", "resource-service",
                     "exp", now + 300
             ));
             assertThat(verifier.verify(unknownKidJwt)).isEmpty();
 
             // 过期与篡改均拒绝
             String expiredJwt = signRs256(kp, "test-kid-1", Map.of(
-                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth", "aud", "resource-service",
                     "exp", now - 60
             ));
             assertThat(verifier.verify(expiredJwt)).isEmpty();
@@ -188,8 +242,12 @@ class InfraAdaptersIntegrationTest {
                     .extracting(e -> ((BizException) e).getErrorCode())
                     .isEqualTo(ErrorCode.NOT_FOUND);
 
-            // 非法字符路径直接 40001
+            // 非法字符路径（特殊符号与非 ASCII）直接 40001
             assertThatThrownBy(() -> adapter.putObject("notices/a?b=1.xlsx", payload))
+                    .isInstanceOf(BizException.class)
+                    .extracting(e -> ((BizException) e).getErrorCode())
+                    .isEqualTo(ErrorCode.BAD_REQUEST);
+            assertThatThrownBy(() -> adapter.putObject("notices/中文路径.xlsx", payload))
                     .isInstanceOf(BizException.class)
                     .extracting(e -> ((BizException) e).getErrorCode())
                     .isEqualTo(ErrorCode.BAD_REQUEST);

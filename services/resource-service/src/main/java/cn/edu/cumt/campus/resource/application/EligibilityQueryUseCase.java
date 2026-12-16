@@ -294,7 +294,7 @@ public class EligibilityQueryUseCase {
 
     private void requireEligibilityCaller() {
         AuthContext.Principal principal = AuthContext.get();
-        if (principal == null || !ELIGIBILITY_ALLOWED_ROLES.contains(principal.role())) {
+        if (principal == null || !principal.hasAnyRole(ELIGIBILITY_ALLOWED_ROLES)) {
             throw new BizException(ErrorCode.FORBIDDEN, "仅内部服务身份（B/C/D/E）或资源管理员可查询开放资格");
         }
     }

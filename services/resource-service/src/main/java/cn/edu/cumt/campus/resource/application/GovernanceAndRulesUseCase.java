@@ -555,7 +555,7 @@ public class GovernanceAndRulesUseCase {
 
     private AuthContext.Principal requireRole(Set<String> roles, String msg) {
         AuthContext.Principal principal = AuthContext.get();
-        if (principal == null || !roles.contains(principal.role())) {
+        if (principal == null || !principal.hasAnyRole(roles)) {
             throw new BizException(ErrorCode.FORBIDDEN, msg);
         }
         return principal;

@@ -1,8 +1,27 @@
 package cn.edu.cumt.campus.resource.infrastructure.security;
 
+import java.util.Set;
+
 public final class AuthContext {
 
-    public record Principal(String operatorId, String role, String traceId, String clientIp) {
+    public record Principal(String operatorId, String role, Set<String> roles, String traceId, String clientIp) {
+        public Principal(String operatorId, String role, String traceId, String clientIp) {
+            this(operatorId, role, role == null || role.isBlank() ? Set.of() : Set.of(role), traceId, clientIp);
+        }
+
+        public boolean hasRole(String target) {
+            return target != null && (target.equals(role) || (roles != null && roles.contains(target)));
+        }
+
+        public boolean hasAnyRole(Set<String> allowed) {
+            if (allowed == null || allowed.isEmpty()) {
+                return false;
+            }
+            if (role != null && allowed.contains(role)) {
+                return true;
+            }
+            return roles != null && roles.stream().anyMatch(allowed::contains);
+        }
     }
 
     private static final ThreadLocal<Principal> HOLDER = new ThreadLocal<>();

@@ -19,15 +19,21 @@ import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * 统一认证中心 JWKS（RS256）JWT 验签器。
- * 对齐 contracts/auth/auth-api.yaml（GET /api/v1/auth/jwks）：
- * - 强校验 exp（必填且未过期）、nbf、iat、iss（启用 JWKS 时必填）；
+ * 对齐 contracts/auth/auth-api.yaml（GET /api/v1/auth/jwks 与 POST /api/v1/auth/service-token）：
+ * - 强校验 exp（必填且未过期）、nbf、iat、iss（必填）、aud（必填，支持字符串或数组）；
+ * - 支持多角色声明（role / roles 数组）及服务令牌 clientId/sub 角色映射，不因仅取 roles[0] 导致错判；
  * - 严格按 kid 匹配签名公钥（use=sig、alg=RS256），绝不回退任意首键；
  * - 刷新失败具备 30s 退避负缓存，防止认证服务异常时阻塞业务线程；
  * - 日志仅记录异常类型与固定原因，绝不输出令牌或响应片段。
@@ -39,7 +45,7 @@ public class JwtJwksVerifier {
     private static final long CLOCK_SKEW_SECONDS = 60L;
     private static final long FAILURE_BACKOFF_SECONDS = 30L;
 
-    public record VerifiedClaims(String operatorId, String role) {
+    public record VerifiedClaims(String operatorId, String role, Set<String> roles) {
     }
 
     private final ResourceProperties properties;
@@ -69,6 +75,11 @@ public class JwtJwksVerifier {
         String expectedIssuer = properties.getAuth().getIssuer();
         if (expectedIssuer == null || expectedIssuer.isBlank()) {
             log.warn("JWKS enabled but AUTH_ISSUER is blank; failing closed");
+            return Optional.empty();
+        }
+        Set<String> expectedAudiences = parseExpectedAudiences(properties.getAuth().getAudience());
+        if (expectedAudiences.isEmpty()) {
+            log.warn("JWKS enabled but AUTH_AUDIENCE is blank; failing closed");
             return Optional.empty();
         }
         String[] parts = jwt.split("\\.");
@@ -118,19 +129,106 @@ public class JwtJwksVerifier {
             if (!expectedIssuer.equals(claims.path("iss").asText(""))) {
                 return Optional.empty();
             }
-
-            String sub = claims.path("sub").asText("");
-            String role = claims.path("role").asText("");
-            if (role.isBlank() && claims.has("roles") && claims.get("roles").isArray() && !claims.get("roles").isEmpty()) {
-                role = claims.get("roles").get(0).asText("");
-            }
-            if (sub.isBlank() || role.isBlank()) {
+            // 5. aud 必填且至少一项命中 AUTH_AUDIENCE（支持字符串或字符串数组，对齐 /api/v1/auth/service-token）
+            if (!matchesAudience(claims.get("aud"), expectedAudiences)) {
                 return Optional.empty();
             }
-            return Optional.of(new VerifiedClaims(sub, role));
+
+            String sub = claims.path("sub").asText("").trim();
+            if (sub.isBlank()) {
+                return Optional.empty();
+            }
+
+            Set<String> resolvedRoles = extractRoles(claims, sub);
+            if (resolvedRoles.isEmpty()) {
+                return Optional.empty();
+            }
+            String primaryRole = selectPrimaryRole(resolvedRoles);
+            return Optional.of(new VerifiedClaims(sub, primaryRole, Collections.unmodifiableSet(resolvedRoles)));
         } catch (Exception ex) {
             log.debug("JWT JWKS verification rejected errorType={}", ex.getClass().getSimpleName());
             return Optional.empty();
+        }
+    }
+
+    private static String selectPrimaryRole(Set<String> resolvedRoles) {
+        for (String preferred : java.util.List.of(
+                "RESOURCE_ADMIN", "COLLECTOR_SVC", "SERVICE_E", "SERVICE_D", "SERVICE_C", "SERVICE_B")) {
+            if (resolvedRoles.contains(preferred)) {
+                return preferred;
+            }
+        }
+        return resolvedRoles.iterator().next();
+    }
+
+    private static Set<String> parseExpectedAudiences(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Set.of();
+        }
+        return Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isBlank())
+                .collect(Collectors.toSet());
+    }
+
+    private static boolean matchesAudience(JsonNode audNode, Set<String> expectedAudiences) {
+        if (audNode == null || audNode.isNull()) {
+            return false;
+        }
+        if (audNode.isTextual()) {
+            return expectedAudiences.contains(audNode.asText("").trim());
+        }
+        if (audNode.isArray()) {
+            for (JsonNode item : audNode) {
+                if (item.isTextual() && expectedAudiences.contains(item.asText("").trim())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private Set<String> extractRoles(JsonNode claims, String sub) {
+        Set<String> roles = new LinkedHashSet<>();
+        Map<String, String> aliases = properties.getAuth().getRoleAliases();
+        Map<String, String> serviceClientRoles = properties.getAuth().getServiceClientRoles();
+
+        addNormalizedRole(roles, claims.path("role").asText(""), aliases);
+        JsonNode rolesNode = claims.get("roles");
+        if (rolesNode != null && rolesNode.isArray()) {
+            for (JsonNode item : rolesNode) {
+                if (item.isTextual()) {
+                    addNormalizedRole(roles, item.asText(""), aliases);
+                }
+            }
+        }
+        // 服务令牌（/api/v1/auth/service-token）按 clientId / client_id / sub 映射服务角色（SERVICE_B~E / COLLECTOR_SVC）
+        if (serviceClientRoles != null && !serviceClientRoles.isEmpty()) {
+            String clientId = claims.path("clientId").asText("");
+            if (clientId.isBlank()) {
+                clientId = claims.path("client_id").asText("");
+            }
+            if (!clientId.isBlank() && serviceClientRoles.containsKey(clientId.trim())) {
+                addNormalizedRole(roles, serviceClientRoles.get(clientId.trim()), aliases);
+            }
+            if (serviceClientRoles.containsKey(sub)) {
+                addNormalizedRole(roles, serviceClientRoles.get(sub), aliases);
+            }
+        }
+        return roles;
+    }
+
+    private static void addNormalizedRole(Set<String> roles, String rawRole, Map<String, String> aliases) {
+        if (rawRole == null || rawRole.isBlank()) {
+            return;
+        }
+        String trimmed = rawRole.trim();
+        roles.add(trimmed);
+        if (aliases != null && aliases.containsKey(trimmed)) {
+            String mapped = aliases.get(trimmed);
+            if (mapped != null && !mapped.isBlank()) {
+                roles.add(mapped.trim());
+            }
         }
     }
 

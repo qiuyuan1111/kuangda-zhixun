@@ -88,8 +88,9 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
 
     @Override
     public void deleteObject(String objectKey) {
+        String safeKey = "<invalid-key>";
         try {
-            String safeKey = normalizeKey(objectKey);
+            safeKey = normalizeKey(objectKey);
             String emptySha256 = LocalObjectStorageAdapter.sha256Hex(new byte[0]);
             URI uri = buildObjectUri(safeKey);
             HttpRequest req = signRequest("DELETE", uri, safeKey, emptySha256, HttpRequest.BodyPublishers.noBody());
@@ -98,7 +99,7 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
                 log.warn("OBS/S3 deleteObject returned non-2xx status={} key={}", resp.statusCode(), safeKey);
             }
         } catch (Exception ex) {
-            log.warn("OBS/S3 deleteObject failed errorType={} key={}", ex.getClass().getSimpleName(), objectKey);
+            log.warn("OBS/S3 deleteObject failed errorType={} key={}", ex.getClass().getSimpleName(), safeKey);
         }
     }
 
@@ -159,13 +160,11 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
     }
 
     private static String normalizeKey(String key) {
-        if (key == null || key.isBlank() || key.contains("..") || key.contains("\\")
-                || key.contains("?") || key.contains("#") || key.contains("%")
-                || key.chars().anyMatch(ch -> Character.isWhitespace(ch) || Character.isISOControl(ch))) {
+        if (key == null || key.isBlank() || key.length() > 512 || key.contains("..") || key.contains("//")) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
         }
         String normalized = key.startsWith("/") ? key.substring(1) : key;
-        if (normalized.isBlank()) {
+        if (normalized.isBlank() || normalized.endsWith("/") || !normalized.matches("^[A-Za-z0-9._/-]+$")) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
         }
         return normalized;

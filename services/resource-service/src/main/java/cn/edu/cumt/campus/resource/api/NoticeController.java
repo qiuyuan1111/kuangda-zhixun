@@ -78,6 +78,9 @@ public class NoticeController {
             throw new BizException(ErrorCode.BAD_REQUEST, "上传文件读取失败");
         }
 
+        String effectiveRole = principal.hasRole("RESOURCE_ADMIN")
+                ? "RESOURCE_ADMIN"
+                : (principal.hasRole("COLLECTOR_SVC") ? "COLLECTOR_SVC" : principal.role());
         NoticeUploadUseCase.UploadResult result = noticeUploadUseCase.uploadAndIngest(
                 new NoticeUploadUseCase.UploadCommand(
                         origBytes,
@@ -95,7 +98,7 @@ public class NoticeController {
                         expectedRowCount,
                         idempotencyKey,
                         principal.operatorId(),
-                        principal.role(),
+                        effectiveRole,
                         principal.traceId()
                 )
         );
@@ -169,7 +172,7 @@ public class NoticeController {
 
     private AuthContext.Principal requireAdmin() {
         AuthContext.Principal p = AuthContext.get();
-        if (p == null || !"RESOURCE_ADMIN".equals(p.role())) {
+        if (p == null || !p.hasRole("RESOURCE_ADMIN")) {
             throw new BizException(ErrorCode.FORBIDDEN, "仅资源管理员可访问该公告管理接口（40301）");
         }
         return p;
