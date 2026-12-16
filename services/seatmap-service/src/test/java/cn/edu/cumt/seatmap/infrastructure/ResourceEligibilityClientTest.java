@@ -1,0 +1,147 @@
+package cn.edu.cumt.seatmap.infrastructure;
+
+import cn.edu.cumt.seatmap.domain.RoomSlot;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.MediaType;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
+
+class ResourceEligibilityClientTest {
+    private static final RoomSlot SLOT = new RoomSlot("B2-A302", LocalDate.parse("2026-12-06"), "S3");
+    private static final UUID TRACE = UUID.fromString("550e8400-e29b-41d4-a716-446655440003");
+    private static final Instant NOW = Instant.parse("2026-12-06T02:30:00Z");
+    private static final String OPEN = """
+            {"code":0,"message":"ok","traceId":"550e8400-e29b-41d4-a716-446655440003","data":{
+              "roomId":"B2-A302","date":"2026-12-06","slot":"S3","periodPair":"3-4",
+              "eligibility":"AVAILABLE","reason":null,"noticeVersion":"NTC-20261206-000001",
+              "ruleVersion":"RULE-2026-V1.0","validFrom":"2026-12-06T10:10:00+08:00",
+              "validTo":"2026-12-06T12:00:00+08:00"}}
+            """;
+    private final String credential = UUID.randomUUID().toString();
+    private HttpServer server;
+    private URI base;
+    private ResourceEligibilityClient client;
+    private volatile String request;
+    private volatile boolean serviceAuthenticated;
+    private volatile String trace;
+
+    @BeforeEach
+    void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        base = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        client = new ResourceEligibilityClient(base, Duration.ofSeconds(2), () -> credential);
+        server.start();
+    }
+
+    @AfterEach
+    void stop() {
+        server.stop(0);
+    }
+
+    @Test
+    void sendsServiceIdentityAndExactScopeAndChecksTeachingTime() {
+        reply(200, OPEN);
+        var decision = client.lookup(SLOT, TRACE).orElseThrow();
+        assertThat(request).isEqualTo("GET /api/v1/resource/rooms/B2-A302/eligibility?date=2026-12-06&slot=S3");
+        assertThat(trace).isEqualTo(TRACE.toString());
+        assertThat(serviceAuthenticated).isTrue();
+        assertThat(decision.permits(SLOT, NOW)).isTrue();
+        assertThat(decision.permits(SLOT, Instant.parse("2026-12-06T04:00:00Z"))).isFalse();
+        assertThat(decision.permits(SLOT, Instant.parse("2026-12-06T04:00:01Z"))).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            B2-A302 | b2-A302
+            2026-12-06 | 2026-12-07
+            S3 | S4
+            AVAILABLE | UNAVAILABLE
+            AVAILABLE | UNKNOWN
+            "reason":null | "reason":"CLOSED"
+            "reason":null | "reason":false
+            "reason":null, | ''
+            "reason":null | "reason":"CLOSED","reason":null
+            "code":0 | "code":50301
+            "code":0 | "code":"0"
+            "code":0 | "code":0,"extra":1
+            446655440003 | 446655440004
+            "NTC-20261206-000001" | null
+            "RULE-2026-V1.0" | 1
+            "3-4" | ""
+            10:10:00+08:00 | 12:10:00+08:00
+            10:10:00+08:00 | 10:10:00
+            10:10:00+08:00 | 00:00:00+10:00
+            2026-12-06T12:00:00 | 2026-12-07T12:00:00
+            "2026-12-06T12:00:00+08:00" | null
+            """)
+    void untrustedScopeOrMalformedDecisionNeverGrantsAccess(String original, String replacement) {
+        String changed = OPEN.replace(original, replacement);
+        assertThat(changed).isNotEqualTo(OPEN);
+        reply(200, changed);
+        assertThat(client.lookup(SLOT, TRACE).filter(d -> d.permits(SLOT, NOW))).isEmpty();
+    }
+
+    @Test
+    void nonSuccessCannotGrantEvenWithAnAvailableBody() {
+        reply(503, OPEN);
+        assertThat(client.lookup(SLOT, TRACE)).isEmpty();
+    }
+
+    @Test
+    void missingServiceTokenCannotFallBackToAStudentIdentity() {
+        var unavailable = new ResourceEligibilityClient(base, Duration.ofSeconds(1), () -> {
+            throw new IllegalStateException();
+        });
+        assertThat(unavailable.lookup(SLOT, TRACE)).isEmpty();
+    }
+
+    @Test
+    void unresponsiveServiceGivesNoPermission() {
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                release.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            var slow = new ResourceEligibilityClient(base, Duration.ofMillis(100), () -> credential);
+            assertTimeout(Duration.ofSeconds(1), () -> assertThat(slow.lookup(SLOT, TRACE)).isEmpty());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private void reply(int status, String json) {
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                request = exchange.getRequestMethod() + " " + exchange.getRequestURI();
+                trace = exchange.getRequestHeaders().getFirst("X-Trace-Id");
+                serviceAuthenticated = ("Bearer " + credential).equals(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+                exchange.sendResponseHeaders(status, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+    }
+}
