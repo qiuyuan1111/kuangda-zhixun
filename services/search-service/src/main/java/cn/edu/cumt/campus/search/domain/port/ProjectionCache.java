@@ -14,6 +14,9 @@ public interface ProjectionCache<K, V> {
 
     void put(K key, V value);
 
+    /** 主动失效单个条目（如热点缓存命中但监测快照已超龄）。 */
+    void remove(K key);
+
     void clear();
 
     int size();

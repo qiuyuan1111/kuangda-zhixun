@@ -233,6 +233,10 @@ public class SearchProperties {
         private int metadataTtlSeconds = 300;
         private int monitorTtlSeconds = 2;
         private int restrictionTtlSeconds = 2;
+        /** US-C-002 热点查询缓存：当日查询（近实时）TTL，秒。 */
+        private int hotNearTtlSeconds = 60;
+        /** US-C-002 热点查询缓存：未来日期（同日远期口径）TTL，秒。 */
+        private int hotFarTtlSeconds = 900;
         private int maxEntries = 4096;
 
         public int getEligibilityTtlSeconds() {
@@ -265,6 +269,22 @@ public class SearchProperties {
 
         public void setRestrictionTtlSeconds(int restrictionTtlSeconds) {
             this.restrictionTtlSeconds = restrictionTtlSeconds;
+        }
+
+        public int getHotNearTtlSeconds() {
+            return hotNearTtlSeconds;
+        }
+
+        public void setHotNearTtlSeconds(int hotNearTtlSeconds) {
+            this.hotNearTtlSeconds = hotNearTtlSeconds;
+        }
+
+        public int getHotFarTtlSeconds() {
+            return hotFarTtlSeconds;
+        }
+
+        public void setHotFarTtlSeconds(int hotFarTtlSeconds) {
+            this.hotFarTtlSeconds = hotFarTtlSeconds;
         }
 
         public int getMaxEntries() {

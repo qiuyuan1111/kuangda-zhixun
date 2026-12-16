@@ -4,6 +4,7 @@ import cn.edu.cumt.campus.search.domain.exception.BizException;
 import cn.edu.cumt.campus.search.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.CachedCandidateProjection;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
@@ -15,6 +16,7 @@ import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.SeatEvaluation;
 import cn.edu.cumt.campus.search.domain.model.SortOption;
+import cn.edu.cumt.campus.search.domain.model.StaleState;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
 import cn.edu.cumt.campus.search.domain.policy.CandidateSortPolicy;
 import cn.edu.cumt.campus.search.domain.policy.EligibilityPolicy;
@@ -68,6 +70,10 @@ public class CandidateQueryService {
     private final ProjectionCache<String, OpeningSlotMapping> openingMappingCache;
     private final ProjectionCache<String, Optional<MonitorFrame>> monitorCache;
     private final ProjectionCache<String, RestrictionSnapshot> restrictionCache;
+    /** US-C-002 热点查询缓存（当日，近实时 60 秒）。 */
+    private final ProjectionCache<String, CachedCandidateProjection> hotNearCache;
+    /** US-C-002 热点查询缓存（未来日期，同日远期 15 分钟）。 */
+    private final ProjectionCache<String, CachedCandidateProjection> hotFarCache;
     /** single-flight：同一缓存键的并发未命中只向上游发起一次读取。 */
     private final ConcurrentHashMap<ProjectionCache<?, ?>, ConcurrentHashMap<Object, CompletableFuture<Object>>> inFlight =
             new ConcurrentHashMap<>();
@@ -90,6 +96,8 @@ public class CandidateQueryService {
         this.openingMappingCache = cacheFactory.create(secondsToMillis(cache.getMetadataTtlSeconds()), maxEntries);
         this.monitorCache = cacheFactory.create(secondsToMillis(cache.getMonitorTtlSeconds()), maxEntries);
         this.restrictionCache = cacheFactory.create(secondsToMillis(cache.getRestrictionTtlSeconds()), maxEntries);
+        this.hotNearCache = cacheFactory.create(secondsToMillis(cache.getHotNearTtlSeconds()), maxEntries);
+        this.hotFarCache = cacheFactory.create(secondsToMillis(cache.getHotFarTtlSeconds()), maxEntries);
     }
 
     @PreDestroy
@@ -112,6 +120,24 @@ public class CandidateQueryService {
         String periodPair = resolvePeriodPair(query.slot(), traceId);
         String noticeSlot = SlotPolicy.toNoticeSlot(periodPair);
 
+        Instant now = Instant.now();
+        Duration freshThreshold = Duration.ofSeconds(
+                Math.max(1, properties.getMonitor().getFreshThresholdSeconds()));
+
+        // US-C-002 热点查询缓存：以（日期、时段、教学楼）为键，缓存“资格过滤 + 逐座评估”后的候选基线；
+        // minFree / sort / page / pageSize 每次在该基线上重新派生，筛选面板联动刷新不重复访问 A/B/E。
+        String hotKey = hotKey(query);
+        TtlCache<String, CachedCandidateProjection> hotCache = hotCacheFor(query.date());
+        Optional<CachedCandidateProjection> cachedProjection = hotCache.get(hotKey);
+        if (cachedProjection.isPresent() && isProjectionStillFresh(cachedProjection.get(), now, freshThreshold)) {
+            return deriveResult(query, cachedProjection.get().candidates(),
+                    cachedProjection.get().unavailableScopes());
+        }
+        if (cachedProjection.isPresent()) {
+            // 缓存条目中的监测快照已超出有效时限：立即失效并重算，不延长资格或时效。
+            hotCache.remove(hotKey);
+        }
+
         EligibilitySnapshot snapshot;
         try {
             snapshot = loadEligibility(query.date(), query.slot(), query.building(), traceId);
@@ -122,10 +148,6 @@ public class CandidateQueryService {
 
         List<UnavailableScope> scopes = snapshot.unavailableScopes() == null
                 ? List.of() : snapshot.unavailableScopes();
-
-        Instant now = Instant.now();
-        Duration freshThreshold = Duration.ofSeconds(
-                Math.max(1, properties.getMonitor().getFreshThresholdSeconds()));
 
         List<RoomEligibility> eligibleRooms = new ArrayList<>();
         for (RoomEligibility room : snapshot.items()) {
@@ -154,6 +176,18 @@ public class CandidateQueryService {
             ));
         }
 
+        if (allFresh(evaluations)) {
+            hotCache.put(hotKey, new CachedCandidateProjection(
+                    fingerprint(snapshot, periodPair, noticeSlot), candidates, scopes));
+        }
+
+        return deriveResult(query, candidates, scopes);
+    }
+
+    private RoomListResult deriveResult(CandidateQuery query,
+                                        List<RoomCandidate> baseline,
+                                        List<UnavailableScope> scopes) {
+        List<RoomCandidate> candidates = new ArrayList<>(baseline);
         // minFree：0 不筛选；未知（null）按不满足处理。
         if (query.minFree() > 0) {
             candidates.removeIf(c -> c.recommendableFree() == null || c.recommendableFree() < query.minFree());
@@ -176,6 +210,49 @@ public class CandidateQueryService {
         }
 
         return new RoomListResult(pageItems, query.page(), query.pageSize(), total, sortRule, scopes);
+    }
+
+    private String hotKey(CandidateQuery query) {
+        return query.date() + "|" + (query.slot() == null ? "" : query.slot().trim())
+                + "|" + (query.building() == null ? "" : query.building().trim());
+    }
+
+    private TtlCache<String, CachedCandidateProjection> hotCacheFor(LocalDate date) {
+        return date.equals(LocalDate.now()) ? hotNearCache : hotFarCache;
+    }
+
+    private boolean isProjectionStillFresh(CachedCandidateProjection projection,
+                                           Instant now,
+                                           Duration freshThreshold) {
+        for (RoomCandidate candidate : projection.candidates()) {
+            if (candidate.stale() != StaleState.FRESH) {
+                return false;
+            }
+            if (candidate.latestCaptureTime() == null) {
+                return false;
+            }
+            Duration age = Duration.between(candidate.latestCaptureTime().toInstant(), now);
+            if (age.isNegative() || age.compareTo(freshThreshold) > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean allFresh(List<SeatEvaluation> evaluations) {
+        for (SeatEvaluation evaluation : evaluations) {
+            if (evaluation.stale() != StaleState.FRESH || evaluation.recommendableFree() == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String fingerprint(EligibilitySnapshot snapshot,
+                                      String periodPair,
+                                      String noticeSlot) {
+        return (snapshot.snapshotVersion() == null ? "" : snapshot.snapshotVersion())
+                + "|" + periodPair + "|" + noticeSlot;
     }
 
     private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,

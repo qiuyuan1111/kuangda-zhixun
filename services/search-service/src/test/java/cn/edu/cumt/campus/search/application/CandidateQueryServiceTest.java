@@ -262,6 +262,91 @@ class CandidateQueryServiceTest {
     }
 
     @Test
+    void hotCacheReusesCandidateBaselineAcrossFilterPanelChanges() {
+        resource.buildings = List.of(new BuildingBrief("J1", "J1楼", "TEACHING"));
+        resource.items = List.of(
+                room("J1-305", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-307", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.frames.put("J1-305", freshFrame("J1-305", 2));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 8));
+        monitor.frames.put("J1-307", freshFrame("J1-307", 15));
+
+        // 首次查询（minFree=0，FREE_DESC）：访问上游。
+        RoomListResult all = service.query(query("J1", 0, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(3, all.total());
+        assertEquals("J1-307", all.items().get(0).roomId());
+        int eligibilityCalls = resource.eligibilityCalls.get();
+        int monitorCalls = monitor.calls.get();
+        int restrictionCalls = governance.calls.get();
+
+        // 筛选面板联动：minFree=5、排序与分页变更，均命中热点缓存，不重新访问 A/B/E。
+        RoomListResult filtered = service.query(query("J1", 5, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(2, filtered.total());
+        assertEquals("J1-307", filtered.items().get(0).roomId());
+        assertEquals("J1-306", filtered.items().get(1).roomId());
+
+        RoomListResult paged = service.query(query("J1", 5, "FREE_DESC", 2, 1), TRACE);
+        assertEquals(2, paged.total());
+        assertEquals("J1-306", paged.items().get(0).roomId());
+
+        RoomListResult empty = service.query(query("J1", 100, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(0, empty.total());
+        assertTrue(empty.items().isEmpty());
+
+        RoomListResult byLocation = service.query(query("J1", 0, "LOCATION_ASC", 1, 20), TRACE);
+        assertEquals("J1-305", byLocation.items().get(0).roomId());
+        assertTrue(byLocation.sortRule().contains("教学楼编码"));
+        assertTrue(byLocation.items().get(0).sortRule().contains("教学楼编码"));
+
+        assertEquals(eligibilityCalls, resource.eligibilityCalls.get());
+        assertEquals(monitorCalls, monitor.calls.get());
+        assertEquals(restrictionCalls, governance.calls.get());
+    }
+
+    @Test
+    void hotCacheKeysByBuildingSlotAndNoticeSlot() {
+        resource.buildings = List.of(
+                new BuildingBrief("J1", "J1楼", "TEACHING"),
+                new BuildingBrief("J2", "J2楼", "TEACHING"));
+        resource.items = List.of(
+                room("J1-305", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J2-201", "J2", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.frames.put("J1-305", freshFrame("J1-305", 3));
+        monitor.frames.put("J2-201", freshFrame("J2-201", 4));
+
+        service.query(query(null, 0, null, 1, 20), TRACE);
+        int eligibilityCalls = resource.eligibilityCalls.get();
+        service.query(query("J1", 0, null, 1, 20), TRACE);
+        assertTrue(resource.eligibilityCalls.get() > eligibilityCalls, "building 过滤应访问 A 投影");
+
+        // 单节 S3 与 S4 同属 S3-S4 双节段，但 IF-C-01 slot 参数不同：不得混用缓存键。
+        int afterBuilding = resource.eligibilityCalls.get();
+        service.query(new CandidateQuery(DATE, "S4", "J1", 0, null, 1, 20), TRACE);
+        assertTrue(resource.eligibilityCalls.get() > afterBuilding, "slot 变化的缓存键不得混用");
+    }
+
+    @Test
+    void hotCacheIsNotPopulatedWhenSeatEvaluationIsDegraded() {
+        resource.buildings = List.of(new BuildingBrief("J1", "J1楼", "TEACHING"));
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        governance.fail = true;
+
+        RoomListResult degraded = service.query(query("J1", 0, null, 1, 20), TRACE);
+        assertNull(degraded.items().get(0).recommendableFree());
+        int monitorCalls = monitor.calls.get();
+
+        // 降级结果不得作为热点缓存返回：恢复后重算仍访问上游。
+        governance.fail = false;
+        RoomListResult recovered = service.query(query("J1", 0, null, 1, 20), TRACE);
+        assertEquals(12, recovered.items().get(0).recommendableFree());
+        assertEquals(monitorCalls, monitor.calls.get());
+    }
+
+    @Test
     void manyRoomsAreEvaluatedConcurrentlyWithinBudget() {
         properties.getQuery().setUpstreamParallelism(8);
         properties.getQuery().setTotalBudgetMs(5000);

@@ -51,6 +51,13 @@ public final class TtlCache<K, V> implements ProjectionCache<K, V> {
         entries.put(key, new Entry<>(value, System.nanoTime() + ttlNanos));
     }
 
+    @Override
+    public void remove(K key) {
+        if (key != null) {
+            entries.remove(key);
+        }
+    }
+
     public void clear() {
         entries.clear();
     }
