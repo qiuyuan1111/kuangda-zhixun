@@ -42,6 +42,8 @@
 
 ## 5. 工作方式
 
+- 开始编码前必须确认已有对应 GitHub Issue，且 Issue 中带有 `CodeArts Task: TASK-xxx`；没有 Issue 不得凭口头或聊天描述直接开工。
+- 若 CodeArts Task 描述与 `contracts/`、`database/` 冻结迁移或组内冻结设计冲突，立即停止并反馈组长，不得按 Task 描述自行修改契约、迁移或其他模块。
 - 一次只完成一个明确的小任务（一个接口、一个用例、一个修复），避免大范围重构。
 - 修改前先看现有代码和契约样例；修改后运行该模块可执行的构建、单元测试和静态检查。
 - 不得伪造测试结果；未运行或无法运行的测试明确标注“未执行”。
@@ -57,3 +59,13 @@
 - Commit 信息：`feat(a): ...`、`fix(c): ...`、`docs(contract): ...`、`test(b): ...`。
 - PR 目标分支为 `develop`，不直接提交到 `main` 或 `develop`。
 - PR 必须填写 `.github/pull_request_template.md`，说明验证方式与影响范围。
+- 创建 PR 时必须写明 `CodeArts Task: TASK-xxx` 与 `关联 Issue: #N`。
+- 可以使用 AI 或命令行自动执行 clone、建分支、提交、推送和创建 PR；不得自动绕过评审，不得批准或合并自己的 PR，不得直接推送 `main`/`develop`。
+
+## 7. CodeArts 任务与自动化边界
+
+- 任务流：`CodeArts Task → GitHub Issue → 分支/PR → 评审 → develop → 里程碑 PR → main`。
+- 默认由组长或其单一同步脚本/代理从 CodeArts 拉取进入编码阶段的 Task 并创建 GitHub Issue；创建前必须按 `CodeArts Task: TASK-xxx` 搜索去重，同一 Task 只对应一个 Issue。
+- 组员 AI 默认只读取 GitHub Issue 和仓库文件，不需要直接连接 CodeArts；若确需直接访问 CodeArts，每位成员只在自己本机配置凭据，且仍必须先查重再创建 Issue。
+- CodeArts 的账号、密码、Token、AK/SK 和项目凭据只能由负责人在本机环境变量或系统凭据管理器中配置，严禁写入仓库、`AGENTS.md`、Issue、PR、脚本、日志或任何提交文件；AI 不得输出、回显或提交这些凭据。
+- 合并 PR 后，由同步入口把 PR 链接、提交 SHA 和真实测试结果回写到对应 CodeArts Task；未实际运行的测试或流水线不得标记为通过。
