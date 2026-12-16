@@ -19,7 +19,7 @@
 - 上下文：`v1.<base64url nonce>.<base64url AES-256-GCM 密文+tag>`，AAD 为 `campus-feedback-ctx/v1`；校验 `aud=E`、10 分钟有效期、`userId` 与认证主体一致、布局版本/时段/日期等字段。密钥由 `GOVERNANCE_FEEDBACK_CONTEXT_KEY`（32 字节 Base64）提供，需与 D 模块联合评审后配置。
 - 开放资格：首次提交调用 A `IF-A-02`（`GET /api/v1/resource/rooms/{roomId}/eligibility?date=&slot=`），使用 `GOVERNANCE_SERVICE_TOKEN`；连接超时 200ms，总预算可配置，瞬时网络/503 在预算内最多重试 1 次。`UNAVAILABLE -> 403/40302`，依赖异常 -> `503/50301`。
 - 落库：同一事务写入 `idempotency_record`、`feedback_ticket`、`ticket_audit_log`；工单号规则 `FB-YYYYMMDD-<16位大写十六进制>`（UTC 日期）；不触发座位限制。
-- 契约对齐说明：D 签发的上下文需包含 `date`、`slot` 供 A 资格核验；`observedAt/source` 可为空依赖新迁移 `V20261217_009__allow_null_feedback_observation.sql`，该迁移待组长确认。
+- 契约对齐说明：D 签发的上下文需包含 `date`、`slot` 供 A 资格核验；`observedAt/source` 可为空依赖新迁移 `V20261217_009__allow_null_feedback_observation.sql`，该迁移已由组长于 2026-12-16 确认（记录见 PR #13），尚未在真实 MySQL 执行。
 
 ## 配置与验证
 
