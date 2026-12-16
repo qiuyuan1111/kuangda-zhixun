@@ -19,7 +19,7 @@ public final class SeatMapQuery {
     }
 
     public interface SnapshotReader {
-        DetailPage read(Caller student, RoomEligibility eligible, Recommendation recommendation, UUID traceId);
+        Result read(Caller student, RoomEligibility eligible, Recommendation recommendation, UUID traceId);
     }
 
     public interface AccessAudit {
@@ -29,7 +29,8 @@ public final class SeatMapQuery {
     public sealed interface Result permits Denial, DetailPage {}
 
     public enum Denial implements Result {
-        UNAUTHENTICATED(40101), FORBIDDEN(40301), ROOM_UNAVAILABLE(40302);
+        UNAUTHENTICATED(40101), FORBIDDEN(40301), ROOM_UNAVAILABLE(40302),
+        LAYOUT_NOT_FOUND(40401), LAYOUT_CONFLICT(40901), DEPENDENCY_UNAVAILABLE(50301);
 
         public final int code;
 
@@ -63,7 +64,8 @@ public final class SeatMapQuery {
         if (decision.isEmpty() || !decision.get().permits(requested, clock.instant())) {
             return deny(traceId, caller, requested, Denial.ROOM_UNAVAILABLE);
         }
-        return snapshots.read(caller, decision.get(), recommendation, traceId);
+        Result result = snapshots.read(caller, decision.get(), recommendation, traceId);
+        return result instanceof Denial failure ? deny(traceId, caller, requested, failure) : result;
     }
 
     private Denial deny(UUID traceId, Caller caller, RoomSlot request, Denial denial) {

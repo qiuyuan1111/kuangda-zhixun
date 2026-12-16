@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 
 import java.io.IOException;
@@ -90,6 +91,7 @@ class ResourceEligibilityClientTest {
             10:10:00+08:00 | 00:00:00+10:00
             2026-12-06T12:00:00 | 2026-12-07T12:00:00
             "2026-12-06T12:00:00+08:00" | null
+            "2026-12-06T10:10:00+08:00" | null
             """)
     void untrustedScopeOrMalformedDecisionNeverGrantsAccess(String original, String replacement) {
         String changed = OPEN.replace(original, replacement);
@@ -98,9 +100,31 @@ class ResourceEligibilityClientTest {
         assertThat(client.lookup(SLOT, TRACE).filter(d -> d.permits(SLOT, NOW))).isEmpty();
     }
 
-    @Test
-    void nonSuccessCannotGrantEvenWithAnAvailableBody() {
-        reply(503, OPEN);
+    @ParameterizedTest
+    @ValueSource(ints = {404, 503})
+    void nonSuccessCannotGrantEvenWithAnAvailableBody(int status) {
+        reply(status, OPEN);
+        assertThat(client.lookup(SLOT, TRACE)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {404, 503})
+    void upstreamFailureIsAnUnconfirmedEligibility(int status) {
+        reply(status, """
+                {"code":%d,"message":"error","traceId":"%s","data":null}
+                """.formatted(status * 100 + 1, TRACE));
+        assertThat(client.lookup(SLOT, TRACE)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "wrong", "duplicate"})
+    void upstreamHeaderMustEchoExactlyOneTrace(String mistake) {
+        switch (mistake) {
+            case "missing" -> respond(200, OPEN);
+            case "wrong" -> respond(200, OPEN, UUID.randomUUID().toString());
+            case "duplicate" -> respond(200, OPEN, TRACE.toString(), TRACE.toString());
+            default -> throw new AssertionError();
+        }
         assertThat(client.lookup(SLOT, TRACE)).isEmpty();
     }
 
@@ -131,6 +155,10 @@ class ResourceEligibilityClientTest {
     }
 
     private void reply(int status, String json) {
+        respond(status, json, TRACE.toString());
+    }
+
+    private void respond(int status, String json, String... echoes) {
         server.createContext("/", exchange -> {
             try (exchange) {
                 request = exchange.getRequestMethod() + " " + exchange.getRequestURI();
@@ -139,6 +167,9 @@ class ResourceEligibilityClientTest {
                         exchange.getRequestHeaders().getFirst("Authorization"));
                 byte[] body = json.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+                for (String echo : echoes) {
+                    exchange.getResponseHeaders().add("X-Trace-Id", echo);
+                }
                 exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
             }

@@ -26,13 +26,21 @@ public final class JdbcAccessAudit implements AccessAudit {
     private final String serviceVersion;
 
     public JdbcAccessAudit(JdbcOperations jdbc, String serviceVersion) {
+        if (serviceVersion == null || serviceVersion.isBlank()
+                || serviceVersion.codePointCount(0, serviceVersion.length()) > 32) {
+            throw new IllegalArgumentException("审计服务版本必须为 1 至 32 个字符且不能全为空白");
+        }
         this.jdbc = jdbc;
         this.serviceVersion = serviceVersion;
     }
 
     @Override
     public void record(UUID traceId, Caller caller, String roomId, Denial denial, Instant occurredAt) {
-        String event = denial == Denial.ROOM_UNAVAILABLE ? "ACCESS_DENIED" : "SECURITY_DENIED";
+        String event = switch (denial) {
+            case ROOM_UNAVAILABLE -> "ACCESS_DENIED";
+            case FORBIDDEN, UNAUTHENTICATED -> "SECURITY_DENIED";
+            case LAYOUT_NOT_FOUND, LAYOUT_CONFLICT, DEPENDENCY_UNAVAILABLE -> "SYNC_FAILED";
+        };
         try {
             jdbc.update(INSERT, UUID.randomUUID().toString(), traceId.toString(), event,
                     serviceVersion, caller == null ? "ANONYMOUS" : caller.role(),

@@ -17,7 +17,8 @@
 1. `DetailController.IdentityResolver` 应从服务端已验证的身份上下文取得有效角色、脱敏主体引用和当前教室的对象授权结果。未认证返回空身份。禁止信任客户端身份头。
 2. `SeatMapQuery` 先检查学生权限，再通过 `ResourceEligibilityClient` 以 SERVICE_D 身份调用 IF-A-02。调用方注入 A 的基地址、超时预算、服务凭证提供器及用例时钟。推荐参数不能改变准入结果。
 3. 仅同一教室、教学日和时段的有效 `AVAILABLE` 结果可以调用 `SnapshotReader`。已公布的未来时段允许查询。当前按北京时间解释教学日，以 `validTo` 为失效边界。缺公告版本、缺有效起止时间或资格无法确认时，保守返回 HTTP 403 和业务码 40302。
-4. 拒绝响应的 `data` 为 null，不读取布局或签发页面键。`JdbcAccessAudit` 使用 D 库的 `display_audit_log` 追加脱敏记录。写入失败时保留拒绝结果并输出脱敏告警。
+4. 拒绝响应与契约声明的 `40001/40101/40301/40302/40401/40901/42901/50001/50301` 统一由 `DetailErrorAdvice` 输出 `data=null` 信封，并回传单一规范 UUID 的 `X-Trace-Id`；拒绝时不读取布局或签发页面键。`SnapshotReader` 的布局缺失、版本冲突和依赖不可用分别映射为 `40401/40901/50301`，清除失败链路不泄露异常原文。
+5. `JdbcAccessAudit` 使用 D 库的 `display_audit_log` 追加脱敏记录。准入拒绝写 `ACCESS_DENIED` / `SECURITY_DENIED`，快照同步失败写 `SYNC_FAILED`。写入失败时保留拒绝结果并输出脱敏告警。
 
 ## 本地验证
 

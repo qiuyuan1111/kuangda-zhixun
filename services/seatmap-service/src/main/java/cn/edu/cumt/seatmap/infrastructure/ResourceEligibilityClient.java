@@ -67,10 +67,10 @@ public final class ResourceEligibilityClient implements EligibilityPort {
                     .retrieve().toEntity(byte[].class);
 
             var type = response.getHeaders().getContentType();
-            String echoed = response.getHeaders().getFirst(TRACE);
+            var echoed = response.getHeaders().get(TRACE);
             if (response.getStatusCode().value() != 200 || response.getBody() == null
                     || type == null || !MediaType.APPLICATION_JSON.isCompatibleWith(type)
-                    || (echoed != null && !traceId.toString().equalsIgnoreCase(echoed))) {
+                    || echoed == null || echoed.size() != 1 || !traceId.toString().equalsIgnoreCase(echoed.getFirst())) {
                 return Optional.empty();
             }
             return parse(JSON.readTree(response.getBody()), traceId);

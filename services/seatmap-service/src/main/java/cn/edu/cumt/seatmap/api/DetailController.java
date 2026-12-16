@@ -7,12 +7,11 @@ import cn.edu.cumt.seatmap.application.SeatMapQuery.Denial;
 import cn.edu.cumt.seatmap.application.SeatMapQuery.Recommendation;
 import cn.edu.cumt.seatmap.domain.RoomSlot;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import org.springframework.http.HttpHeaders;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -32,7 +31,6 @@ public final class DetailController {
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Response(int code, String message, UUID traceId, DetailPage.Detail data) {}
 
-    private static final String TRACE = "X-Trace-Id";
     private final IdentityResolver identities;
     private final SeatMapQuery query;
 
@@ -44,19 +42,16 @@ public final class DetailController {
     @GetMapping(path = "/api/v1/seatmap/rooms/{roomId}", produces = "application/json")
     public ResponseEntity<Response> detail(@PathVariable String roomId,
                                            @RequestParam MultiValueMap<String, String> params,
-                                           @RequestHeader HttpHeaders headers, Principal principal) {
-        UUID traceId = UUID.randomUUID();
+                                           HttpServletRequest request, Principal principal) {
+        UUID traceId;
+        try {
+            traceId = DetailErrorAdvice.trace(request);
+        } catch (IllegalArgumentException malformed) {
+            return DetailErrorAdvice.error(40001, UUID.randomUUID());
+        }
         RoomSlot requested;
         Recommendation recommendation;
         try {
-            if (headers.containsKey(TRACE)) {
-                String trace = single(headers, TRACE, true);
-                UUID parsed = UUID.fromString(trace);
-                if (!parsed.toString().equalsIgnoreCase(trace)) {
-                    throw new IllegalArgumentException();
-                }
-                traceId = parsed;
-            }
             String date = single(params, "date", true);
             String slot = single(params, "slot", true);
             if (roomId.isBlank() || roomId.codePointCount(0, roomId.length()) > 64
@@ -67,15 +62,13 @@ public final class DetailController {
             recommendation = new Recommendation(single(params, "recommendId", false),
                     single(params, "tideRuleVersion", false), single(params, "floorCostVersion", false));
         } catch (IllegalArgumentException | DateTimeParseException invalid) {
-            return error(400, 40001, "参数缺失或格式错误", traceId);
+            return DetailErrorAdvice.error(40001, traceId);
         }
 
         Caller caller = principal == null ? null : identities.resolve(principal, roomId);
         return switch (query.query(caller, requested, recommendation, traceId)) {
-            case Denial.UNAUTHENTICATED -> error(401, Denial.UNAUTHENTICATED.code, "未登录或令牌失效", traceId);
-            case Denial.FORBIDDEN -> error(403, Denial.FORBIDDEN.code, "角色或对象越权", traceId);
-            case Denial.ROOM_UNAVAILABLE -> error(403, Denial.ROOM_UNAVAILABLE.code, "教室当前不可用", traceId);
-            case DetailPage page -> ResponseEntity.ok().header(TRACE, traceId.toString())
+            case Denial denial -> DetailErrorAdvice.error(denial.code, traceId);
+            case DetailPage page -> ResponseEntity.ok().header(DetailErrorAdvice.TRACE, traceId.toString())
                     .header("X-Page-Id", page.pageId())
                     .body(new Response(0, "ok", traceId, page.detail()));
         };
@@ -92,8 +85,4 @@ public final class DetailController {
         return items.getFirst();
     }
 
-    private static ResponseEntity<Response> error(int status, int code, String message, UUID traceId) {
-        return ResponseEntity.status(status).header(TRACE, traceId.toString())
-                .body(new Response(code, message, traceId, null));
-    }
 }

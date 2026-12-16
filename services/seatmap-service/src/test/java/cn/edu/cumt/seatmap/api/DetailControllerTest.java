@@ -14,7 +14,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -58,6 +61,9 @@ class DetailControllerTest {
     private int lookups;
     private int pageReads;
     private DetailPage page = futurePage();
+    private Denial snapshotDenial;
+    private RuntimeException failure;
+    private UUID snapshotTrace;
     private MockMvc mvc;
 
     private static JsonNode contract() {
@@ -76,6 +82,13 @@ class DetailControllerTest {
             assertThat(requested).isEqualTo(new RoomSlot(ROOM, LocalDate.parse(DATE), "S1"));
             return eligibility;
         }, (student, approved, recommendation, traceId) -> {
+            snapshotTrace = traceId;
+            if (failure != null) {
+                throw failure;
+            }
+            if (snapshotDenial != null) {
+                return snapshotDenial;
+            }
             pageReads++;
             assertThat(student).isEqualTo(caller);
             assertThat(approved).isEqualTo(eligibility.orElseThrow());
@@ -86,7 +99,45 @@ class DetailControllerTest {
             assertThat(traceId).isEqualTo(UUID.fromString(TRACE));
             denials.add(denial);
         }, CLOCK);
-        mvc = MockMvcBuilders.standaloneSetup(new DetailController((principal, room) -> caller, useCase)).build();
+        mvc = MockMvcBuilders.standaloneSetup(new DetailController((principal, room) -> caller, useCase))
+                .setControllerAdvice(new DetailErrorAdvice()).build();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Denial.class, names = {"LAYOUT_NOT_FOUND", "LAYOUT_CONFLICT", "DEPENDENCY_UNAVAILABLE"})
+    void snapshotFailureIsAuditedWithoutIssuingAPage(Denial denial) throws Exception {
+        snapshotDenial = denial;
+        expectError(request().principal(() -> "student"), denial.code);
+        assertThat(denials).containsExactly(denial);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 401, 403, 404, 409, 429, 500, 503})
+    void frameworkErrorsMatchTheFrozenExamples(int status) throws Exception {
+        failure = new ResponseStatusException(HttpStatusCode.valueOf(status), "private upstream details");
+        expectError(request().principal(() -> "student"), status * 100 + 1);
+    }
+
+    @Test
+    void missingRouteAndUnexpectedReaderFailureHaveSafeEnvelopes() throws Exception {
+        expectError(get("/api/v1/seatmap/rooms/").header("X-Trace-Id", TRACE), 40401);
+        failure = new IllegalArgumentException("private snapshot data");
+        expectError(request().principal(() -> "student"), 50001);
+        failure = new org.springframework.dao.DataAccessResourceFailureException("private connection info");
+        expectError(request().principal(() -> "student"), 50301);
+    }
+
+    @Test
+    void generatedTraceSurvivesAnUnexpectedFailure() throws Exception {
+        failure = new IllegalStateException("private");
+        var response = mvc.perform(get(PATH, ROOM).param("date", DATE).param("slot", "S1")
+                        .principal(() -> "student")).andExpect(status().isInternalServerError())
+                .andExpect(header().doesNotExist("X-Page-Id")).andReturn().getResponse();
+        assertThat(response.getHeader("X-Trace-Id")).isEqualTo(snapshotTrace.toString());
+        var body = JSON.readTree(response.getContentAsByteArray());
+        assertThat(body.path("traceId").asText()).isEqualTo(snapshotTrace.toString());
+        assertThat(body.path("data").isNull()).isTrue();
+        assertThat(body.toString()).doesNotContain("private");
     }
 
     @Test
