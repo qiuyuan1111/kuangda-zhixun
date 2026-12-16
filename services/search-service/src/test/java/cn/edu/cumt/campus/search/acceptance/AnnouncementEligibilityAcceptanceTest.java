@@ -17,6 +17,7 @@ import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory;
 import cn.edu.cumt.campus.search.infrastructure.security.SimpleBearerAuthFilter;
 import cn.edu.cumt.campus.search.infrastructure.security.UserRateLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -79,7 +80,8 @@ class AnnouncementEligibilityAcceptanceTest {
         properties.getOpenWeek().setEnabled(true);
         properties.getAuth().getTokens().put(STUDENT_TOKEN, principal("S-2026-001", "STUDENT"));
 
-        CandidateQueryService service = new CandidateQueryService(resource, monitor, governance, properties);
+        CandidateQueryService service = new CandidateQueryService(resource, monitor, governance, properties,
+                new InMemoryProjectionCacheFactory());
         RoomController controller = new RoomController(service, new UserRateLimiter(properties));
         rebuildMockMvc(controller);
     }
@@ -97,7 +99,8 @@ class AnnouncementEligibilityAcceptanceTest {
 
     private void useResourceMapping(OpeningSlotMapping mapping) {
         resource.mapping = mapping;
-        CandidateQueryService service = new CandidateQueryService(resource, monitor, governance, properties);
+        CandidateQueryService service = new CandidateQueryService(resource, monitor, governance, properties,
+                new InMemoryProjectionCacheFactory());
         RoomController controller = new RoomController(service, new UserRateLimiter(properties));
         rebuildMockMvc(controller);
     }
