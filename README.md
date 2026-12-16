@@ -82,6 +82,17 @@ git push -u origin feat/a-任务名
 
 随后在 GitHub 向 `develop` 创建 PR，按 `.github/pull_request_template.md` 填写验证证据。
 
+## 任务来源与 AI 自动化流程
+
+1. 组长在 CodeArts 的 Requirement/Task 中拆分任务，写明任务编号 `TASK-xxx`、负责人、模块、验收条件和对应契约。
+2. 进入编码前，由组长或其单一同步脚本/代理创建对应 GitHub Issue；标题带 `TASK-xxx`，正文标注 `CodeArts Task: TASK-xxx`。创建前必须按任务编号查重，一个 Task 只对应一个 Issue。
+3. 组员把 GitHub Issue 交给自己的 AI；AI 按 [`AGENTS.md`](AGENTS.md) 自动完成分支、编码、测试、提交、推送和创建指向 `develop` 的 PR。
+4. 评审人批准后 squash 合入 `develop`；PR 链接、提交 SHA 和测试结果回写 CodeArts Task。
+5. 里程碑由 `develop -> main` PR（使用 merge commit）合并并打 tag；测试、部署和流水线在 CodeArts 中执行。
+6. CodeArts 账号、密码、Token、AK/SK 只配置在负责人本机的环境变量或系统凭据管理器中，禁止提交到 GitHub；未接入 CodeArts API 前，由组长把 Task 内容交给 AI 创建 Issue。
+
+详情见 [`deploy/codearts/README.md`](deploy/codearts/README.md)。
+
 ## AI 辅助开发规则
 
 所有成员和 AI 工具开始前先阅读根目录 [`AGENTS.md`](AGENTS.md)。核心要求：
@@ -91,6 +102,7 @@ git push -u origin feat/a-任务名
 3. SRS V4.5 与冻结设计文档禁止修改；工作区设计文档不上传到本仓库。
 4. 不提交 `.env`、密码、token、云密钥、模型权重和数据集。
 5. 未执行的测试不得写成通过。
+6. 编码任务必须关联 CodeArts Task 和 GitHub Issue；AI 可自动执行分支、提交、推送和创建 PR，但不得代替评审批准或合并自己的 PR。
 
 ## CodeArts 配合方式
 
