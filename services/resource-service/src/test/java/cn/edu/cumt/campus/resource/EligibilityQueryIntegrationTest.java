@@ -218,20 +218,31 @@ class EligibilityQueryIntegrationTest {
                 .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.reason").value("CLOSED"));
 
-        // room_slot_eligibility 变化必须引起 snapshotVersion 变化
-        String snapBefore = mockMvc.perform(get("/api/v1/resource/rooms")
+        // room_slot_eligibility 变化（listedAvailable / noticeVersion）必须引起 data.snapshotVersion 显式变化
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        String snapBefore = mapper.readTree(mockMvc.perform(get("/api/v1/resource/rooms")
                         .header("Authorization", "Bearer service-d-token")
                         .param("date", "2026-12-16")
                         .param("slot", "3-4"))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString()).path("data").path("snapshotVersion").asText();
+
         elig.setListedAvailable(false);
         roomSlotEligibilityRepository.saveAndFlush(elig);
-        String snapAfter = mockMvc.perform(get("/api/v1/resource/rooms")
+        String snapAfterListedChange = mapper.readTree(mockMvc.perform(get("/api/v1/resource/rooms")
                         .header("Authorization", "Bearer service-d-token")
                         .param("date", "2026-12-16")
                         .param("slot", "3-4"))
-                .andReturn().getResponse().getContentAsString();
-        org.assertj.core.api.Assertions.assertThat(snapAfter).isNotEqualTo(snapBefore);
+                .andReturn().getResponse().getContentAsString()).path("data").path("snapshotVersion").asText();
+        org.assertj.core.api.Assertions.assertThat(snapAfterListedChange).isNotBlank().isNotEqualTo(snapBefore);
+
+        elig.setNoticeVersion("NTC-20261216-000002");
+        roomSlotEligibilityRepository.saveAndFlush(elig);
+        String snapAfterNoticeChange = mapper.readTree(mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", "2026-12-16")
+                        .param("slot", "3-4"))
+                .andReturn().getResponse().getContentAsString()).path("data").path("snapshotVersion").asText();
+        org.assertj.core.api.Assertions.assertThat(snapAfterNoticeChange).isNotBlank().isNotEqualTo(snapAfterListedChange);
     }
 
     @Test
