@@ -1,0 +1,608 @@
+package cn.edu.cumt.campus.search.acceptance;
+
+import cn.edu.cumt.campus.search.api.AgentChatController;
+import cn.edu.cumt.campus.search.api.GlobalExceptionHandler;
+import cn.edu.cumt.campus.search.application.AgentChatService;
+import cn.edu.cumt.campus.search.application.CandidateQueryService;
+import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableException;
+import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.CalendarDay;
+import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
+import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
+import cn.edu.cumt.campus.search.domain.model.RestrictionItem;
+import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
+import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
+import cn.edu.cumt.campus.search.domain.model.SeatState;
+import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentAuditRecord;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
+import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
+import cn.edu.cumt.campus.search.domain.port.AgentAuditPort;
+import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
+import cn.edu.cumt.campus.search.domain.port.IntentParserPort;
+import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
+import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.infrastructure.agent.DeterministicIntentParser;
+import cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory;
+import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import cn.edu.cumt.campus.search.infrastructure.security.SimpleBearerAuthFilter;
+import cn.edu.cumt.campus.search.infrastructure.security.UserRateLimiter;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * US-C-005 / TC-C-008 / TC-C-009 验收用例：流式自然语言寻座与异常回退（C 侧可验证部分）。
+ *
+ * <p>范围：MockMvc standaloneSetup 串联真实 AgentChatController → AgentChatService →
+ * DeterministicIntentParser → CandidateQueryService → EligibilityPolicy / SeatAvailabilityPolicy /
+ * CandidateSortPolicy，上游 A / B / E 端口以内存 Fake 代替，不访问真实网络、真实 MySQL / Redis、
+ * 真实外部模型。对应设计材料 C_testcases.csv 中 IF-C-02 用例 API-C-T018、T022、T023、T024、T025、T027、T029。</p>
+ *
+ * <p>已覆盖（C 侧）：
+ * TC-C-008：完整条件（日期、时段、教学楼、空座数）流式返回 session→delta→candidates→done；
+ * delta 文案逐字由 candidates 首条结果拼装（楼栋、房间号、可推荐空座数），数值与候选查询返回的
+ * 条目逐项一致，不出现工具结果之外的数字；A 判定不可用/低于 minFree 的教室不进入答案；
+ * 相同问句 10 分钟解析缓存只调用一次解析器。
+ * TC-C-009：条件歧义（“周三”无具体周次）与缺槽位时一次只问一个问题，同一 anonymousSessionId
+ * 补充后继续；超过 2 轮回退 CLARIFY_EXCEEDED 且 keep 保留已通过校验的条件；
+ * 全失效或空结果回退 NO_VALID_DATA 且不输出 delta/candidates（不编造空座数）；
+ * 模型/解析器超时在硬超时内回退 LLM_TIMEOUT、不可用回退 LLM_UNAVAILABLE，
+ * keep 保留此前已通过校验的槽位；写意图/提示注入预筛返回 rejected 40301，零工具调用、写审计留痕。</p>
+ *
+ * <p>未执行（属外部系统 / 前端 / 其他模块，本模块无法本地验证）：真实大模型 / 外部 LLM 适配器
+ * 的时延与输出稳定性；真实 A / B / E 联调与网络超时；真实 MySQL / Redis 持久化审计；
+ * 前端 SSE 渲染、澄清问答 UI、普通筛选入口跳转；SSE 断线重连（API-C-T080，服务端无回放，属网关前端）。
+ * 执行记录：见 PR 描述及 mvn test 真实输出。</p>
+ */
+class AgentChatAcceptanceTest {
+
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
+    private static final LocalDate TODAY = LocalDate.now(BEIJING);
+    private static final LocalDate TOMORROW = TODAY.plusDays(1);
+    private static final String TRACE_ID = "7f6c1a2b-3d4e-4f5a-8b9c-0d1e2f3a4b5c";
+    private static final String STUDENT_TOKEN = "test-student-token";
+    private static final int FRESH_THRESHOLD_SECONDS = 90;
+
+    private FakeResource resource;
+    private FakeMonitor monitor;
+    private FakeGovernance governance;
+    private SearchProperties properties;
+    private List<AgentAuditRecord> audits;
+    private SwitchableParser parser;
+    private CandidateQueryService candidateQueryService;
+    private AgentChatService agentChatService;
+    private ObjectMapper objectMapper;
+    private MockMvc mockMvc;
+
+    @BeforeEach
+    void setUp() {
+        resource = new FakeResource();
+        monitor = new FakeMonitor();
+        governance = new FakeGovernance();
+        audits = new ArrayList<>();
+        properties = new SearchProperties();
+        properties.getOpenWeek().setEnabled(true);
+        properties.getMonitor().setFreshThresholdSeconds(FRESH_THRESHOLD_SECONDS);
+        SearchProperties.TokenPrincipal student = new SearchProperties.TokenPrincipal();
+        student.setOperatorId("S-2026-001");
+        student.setRole("STUDENT");
+        properties.getAuth().getTokens().put(STUDENT_TOKEN, student);
+
+        parser = new SwitchableParser(new DeterministicIntentParser());
+        candidateQueryService = new CandidateQueryService(resource, monitor, governance, properties,
+                new InMemoryProjectionCacheFactory());
+        agentChatService = new AgentChatService(parser, resource, candidateQueryService, properties,
+                audits::add, new InMemoryProjectionCacheFactory());
+
+        objectMapper = new ObjectMapper().findAndRegisterModules();
+        objectMapper.registerModule(new JavaTimeModule());
+        objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        AgentChatController controller = new AgentChatController(agentChatService,
+                new UserRateLimiter(properties), objectMapper);
+        mockMvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .addFilters(new SimpleBearerAuthFilter(properties, new ObjectMapper()))
+                .build();
+    }
+
+    @AfterEach
+    void tearDown() {
+        agentChatService.close();
+        candidateQueryService.close();
+    }
+
+    /**
+     * TC-C-008：完整条件的自然语言寻座逐条对照工具（候选查询）结果零编造。
+     * J1-305 共 6 个有效 AVAILABLE 座位，其中 POS-01/02 被 E 暂停推荐 → 4 个可推荐空座；
+     * J1-306 为 2 个可推荐空座但低于 minFree=3 被过滤；J1-307 被 A 判定 UNAVAILABLE 不进入答案。
+     * 断言 SSE 事件序列、delta 文案与 candidates 首条结果逐字一致、数值与源数据一致、无额外数字。
+     */
+    @Test
+    void tcC008_streamingAnswerMatchesToolResultWithoutFabrication() throws Exception {
+        resource.items = List.of(
+                room("J1-305", RoomEligibility.AVAILABLE, false),
+                room("J1-306", RoomEligibility.AVAILABLE, false),
+                room("J1-307", RoomEligibility.UNAVAILABLE, false));
+        List<SeatState> seats305 = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            seats305.add(new SeatState(String.format("POS-%02d", i), SeatState.AVAILABLE, true));
+        }
+        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1, Instant.now().minusSeconds(5), seats305));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 2));
+        monitor.frames.put("J1-307", freshFrame("J1-307", 5));
+        governance.restrictions.put("J1-305", new RestrictionSnapshot("J1-305", 1, 1, List.of(
+                new RestrictionItem("POS-01", true, "暂停推荐"),
+                new RestrictionItem("POS-02", true, "暂停推荐"))));
+
+        SseStream stream = chat("明天 S3 教1楼 至少3个空座", null, "tc-008-k1");
+
+        assertEquals("text/event-stream;charset=UTF-8", stream.contentType());
+        assertEquals(List.of("session", "delta", "candidates", "done"), stream.names());
+
+        JsonNode candidatesEvent = stream.event("candidates").data();
+        JsonNode items = candidatesEvent.get("items");
+        assertEquals(1, items.size(), "仅 J1-305（4 坐≥3）符合条件；J1-306 不足、J1-307 不可用");
+        JsonNode top = items.get(0);
+        assertEquals("J1-305", top.get("roomId").asText());
+        assertEquals("J1", top.get("building").asText());
+        assertEquals("305", top.get("roomNo").asText());
+        assertEquals(4, top.get("recommendableFree").asInt(), "6 个有效 AVAILABLE 座位 - 2 个 E 暂停推荐 = 4");
+        assertEquals("FRESH", top.get("stale").asText());
+
+        String deltaText = stream.event("delta").data().get("text").asText();
+        // delta 文案必须逐字由工具（候选结果）首条条目派生，只能出现该条目的楼栋/房号/可推荐空座数。
+        String expectedText = "为你找到 " + top.get("building").asText() + " " + top.get("roomNo").asText()
+                + "，现在有 " + top.get("recommendableFree").asInt() + " 个可推荐空座。";
+        assertEquals(expectedText, deltaText, "delta 文案须与 candidates 首条结果逐字一致");
+        assertFalse(deltaText.contains("6"), "不得输出源数据未裁剪前的 6 个座位，避免编造/误导");
+        assertFalse(deltaText.contains("J1-306") || deltaText.contains("306"), "被过滤的教室不得出现在回答中");
+        assertFalse(deltaText.contains("J1-307") || deltaText.contains("307"), "A 不可用教室不得出现在回答中");
+
+        // session / done 会话一致。
+        assertEquals(stream.event("session").data().get("anonymousSessionId").asText(),
+                stream.event("done").data().get("anonymousSessionId").asText());
+        assertEquals(TRACE_ID, stream.event("session").data().get("traceId").asText());
+
+        // 审计为成功寻座，不含学生原文。
+        assertEquals(1, audits.size());
+        assertEquals("AGENT_SEARCH", audits.get(0).action());
+        assertEquals("OK", audits.get(0).reason());
+        assertEquals("INFO", audits.get(0).logLevel());
+    }
+
+    /**
+     * TC-C-009：条件歧义（“周三”未指明哪一周）一次只问一个问题，同一 anonymousSessionId
+     * 补充“明天”后继续完成，已解析的时段/楼栋/空座数在会话中保留。
+     */
+    @Test
+    void tcC009_ambiguousConditionClarifiesThenCompletesInSameSession() throws Exception {
+        resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 4));
+
+        SseStream first = chat("周三 S3 教1楼 至少3个空座", "sess-amb-1", "tc-009-amb-1");
+        assertEquals(List.of("session", "clarify", "done"), first.names());
+        JsonNode clarify = first.event("clarify").data();
+        assertEquals(1, clarify.get("round").asInt());
+        assertEquals(1, clarify.get("missingSlots").size(), "一次只问一个槽位");
+        assertEquals("DATE", clarify.get("missingSlots").get(0).asText());
+        assertFalse(clarify.get("question").asText().isBlank());
+        assertEquals("sess-amb-1", first.event("done").data().get("anonymousSessionId").asText());
+        assertNull(first.event("candidates"), "澄清轮不得输出候选");
+
+        SseStream second = chat("明天", "sess-amb-1", "tc-009-amb-2");
+        assertEquals(List.of("session", "delta", "candidates", "done"), second.names());
+        JsonNode candidates = second.event("candidates").data().get("items");
+        assertEquals(1, candidates.size());
+        assertEquals("J1-305", candidates.get(0).get("roomId").asText());
+        assertEquals(4, candidates.get(0).get("recommendableFree").asInt());
+        // 会话中保留的楼栋/时段/空座数与补充的日期共同用于工具查询：候选来源仍为 A/B/E 真实判定。
+        String deltaText = second.event("delta").data().get("text").asText();
+        assertTrue(deltaText.contains("J1") && deltaText.contains("305") && deltaText.contains("4"));
+    }
+
+    /**
+     * TC-C-009：缺槽位一次一问、同会话按轮次累进；第 3 次澄清请求（超过默认 2 轮）
+     * 回退 CLARIFY_EXCEEDED，keep 保留此前已校验通过的日期与时段，且无候选/增量输出。
+     */
+    @Test
+    void tcC009_missingSlotsAskOnePerRoundAndExceededFallsBackKeepingConditions() throws Exception {
+        SseStream first = chat("明天 S3", "sess-clarify-1", "tc-009-clar-1");
+        assertEquals(List.of("session", "clarify", "done"), first.names());
+        assertEquals(1, first.event("clarify").data().get("round").asInt());
+        assertEquals(List.of("BUILDING"),
+                toTextList(first.event("clarify").data().get("missingSlots")));
+
+        SseStream second = chat("明天 S3", "sess-clarify-1", "tc-009-clar-2");
+        assertEquals(List.of("session", "clarify", "done"), second.names());
+        assertEquals(2, second.event("clarify").data().get("round").asInt());
+        assertEquals(List.of("BUILDING"),
+                toTextList(second.event("clarify").data().get("missingSlots")));
+
+        SseStream third = chat("明天 S3", "sess-clarify-1", "tc-009-clar-3");
+        assertEquals(List.of("session", "fallback", "done"), third.names());
+        JsonNode fallback = third.event("fallback").data();
+        assertEquals("CLARIFY_EXCEEDED", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"));
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertTrue(keep.get("building").isMissingNode() || keep.get("building").isNull());
+        assertNull(third.event("candidates"));
+        assertNull(third.event("delta"));
+
+        AgentAuditRecord audit = audits.get(audits.size() - 1);
+        assertEquals("DEGRADE", audit.eventType());
+        assertEquals("AGENT_FALLBACK", audit.action());
+        assertEquals("CLARIFY_EXCEEDED", audit.reason());
+    }
+
+    /**
+     * TC-C-009：全部监测失效（超过 T=90 秒）导致无可推荐空座时回退 NO_VALID_DATA：
+     * 不输出 delta/candidates（不以 0 或编造数字替代未知），提示具体原因并提供普通筛选入口。
+     */
+    @Test
+    void tcC009_expiredMonitoringFallsBackWithNoValidDataWithoutFabricatedSeats() throws Exception {
+        resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
+        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1,
+                Instant.now().minusSeconds(FRESH_THRESHOLD_SECONDS + 300L), seatsAvailable(5)));
+
+        SseStream stream = chat("明天 S3 教1楼 至少1个空座", null, "tc-009-empty-1");
+
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("NO_VALID_DATA", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"),
+                "回退提示须引导普通筛选入口");
+        assertNull(stream.event("delta"), "无有效数据不得输出解释文案/数字");
+        assertNull(stream.event("candidates"), "无有效数据不得输出候选");
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertEquals("J1", keep.get("building").asText());
+        assertEquals(1, keep.get("minFree").asInt());
+
+        assertEquals("DEGRADE", audits.get(audits.size() - 1).eventType());
+        assertEquals("NO_VALID_DATA", audits.get(audits.size() - 1).reason());
+    }
+
+    /**
+     * TC-C-009：A 资格投影为空（教室全部 UNAVAILABLE 或临时关闭）时回退 NO_VALID_DATA，
+     * 不编造候选或空座数。
+     */
+    @Test
+    void tcC009_noEligibleRoomsFallsBackWithNoValidData() throws Exception {
+        resource.items = List.of(
+                room("J1-305", RoomEligibility.UNAVAILABLE, false),
+                room("J1-306", RoomEligibility.AVAILABLE, true));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 3));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 3));
+
+        SseStream stream = chat("明天 S3 教1楼 至少1个空座", null, "tc-009-empty-2");
+
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("NO_VALID_DATA", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"));
+        assertNull(stream.event("candidates"));
+        assertNull(stream.event("delta"));
+    }
+
+    /**
+     * TC-C-009：外部模型/解析器超时时在硬超时（测试配置 150ms，生产默认 3000ms）内立即回退
+     * LLM_TIMEOUT，提示普通筛选；keep 保留澄清会话中已通过校验的日期与时段，不输出候选/数字。
+     */
+    @Test
+    void tcC009_modelTimeoutFallsBackWithinHardTimeoutAndKeepsValidatedSlots() throws Exception {
+        SseStream clarify = chat("明天 S3", "sess-timeout-1", "tc-009-timeout-1");
+        assertEquals(List.of("session", "clarify", "done"), clarify.names());
+
+        properties.getAgent().setParseTimeoutMs(150);
+        parser.mode = ParserMode.SLOW;
+        parser.slowMillis = 2500L;
+
+        long start = System.nanoTime();
+        SseStream stream = chat("教1楼 至少3个空座", "sess-timeout-1", "tc-009-timeout-2");
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("LLM_TIMEOUT", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"));
+        assertTrue(elapsedMs < 2000, "解析硬超时应立即回退，实际耗时 " + elapsedMs + "ms");
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText(), "keep 保留会话中已校验的日期");
+        assertEquals("S3", keep.get("slot").asText(), "keep 保留会话中已校验的时段");
+        assertNull(stream.event("delta"));
+        assertNull(stream.event("candidates"));
+        assertEquals("LLM_TIMEOUT", audits.get(audits.size() - 1).reason());
+    }
+
+    /**
+     * TC-C-009：外部模型/解析器不可用时回退 LLM_UNAVAILABLE 到普通筛选；
+     * keep 保留此前会话中已通过校验的槽位，且零候选输出。
+     */
+    @Test
+    void tcC009_modelUnavailableFallsBackToPlainFilterAndKeepsConditions() throws Exception {
+        SseStream clarify = chat("明天 S3", "sess-unavail-1", "tc-009-unavail-1");
+        assertEquals(List.of("session", "clarify", "done"), clarify.names());
+
+        parser.mode = ParserMode.UNAVAILABLE;
+        SseStream stream = chat("教1楼 至少3个空座", "sess-unavail-1", "tc-009-unavail-2");
+
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("LLM_UNAVAILABLE", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"));
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertNull(stream.event("delta"));
+        assertNull(stream.event("candidates"));
+        assertEquals("LLM_UNAVAILABLE", audits.get(audits.size() - 1).reason());
+    }
+
+    /**
+     * TC-C-009 / API-C-T025：写意图预筛返回 rejected(40301)，零解析器/工具调用、写审计留痕。
+     */
+    @Test
+    void tcC009_writeIntentIsRejectedWith40301AndZeroToolCalls() throws Exception {
+        SseStream stream = chat("帮我删除所有预约记录", null, "tc-009-reject-1");
+
+        assertEquals(List.of("session", "rejected", "done"), stream.names());
+        JsonNode rejected = stream.event("rejected").data();
+        assertEquals(40301, rejected.get("code").asInt());
+        assertFalse(rejected.get("message").asText().isBlank());
+        assertNull(stream.event("candidates"));
+        assertEquals(0, parser.attempts, "写意图不得调用槽位解析器");
+        assertEquals(0, resource.listBuildingsCalls, "写意图不得读取任何只读工具/上游");
+        assertEquals(0, resource.eligibilityCalls);
+        assertEquals(0, monitor.calls);
+
+        AgentAuditRecord audit = audits.get(audits.size() - 1);
+        assertEquals("AGENT_REJECTED", audit.action());
+        assertEquals("WRITE_OR_INJECTION", audit.reason());
+        assertEquals("WARN", audit.logLevel());
+    }
+
+    /**
+     * TC-C-008 / API-C-T027：同一问句（仅空白差异）10 分钟内复用解析缓存，只调用一次解析器，
+     * 两次都返回一致的确定性结果。
+     */
+    @Test
+    void tcC008_identicalQuestionReusesParsedCacheWithinTtl() throws Exception {
+        resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 5));
+
+        SseStream first = chat("明天 S3 教1楼 至少3个空座", null, "tc-008-cache-1");
+        SseStream second = chat("  明天 S3 教1楼   至少3个空座 ", null, "tc-008-cache-2");
+
+        assertEquals(List.of("session", "delta", "candidates", "done"), first.names());
+        assertEquals(List.of("session", "delta", "candidates", "done"), second.names());
+        assertEquals(1, parser.attempts, "相同问句在 TTL 内应复用解析缓存，只调用一次解析器");
+        assertEquals(first.event("delta").data().get("text").asText(),
+                second.event("delta").data().get("text").asText());
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // SSE 请求与解析辅助
+    // ---------------------------------------------------------------------------------------------
+
+    private SseStream chat(String message, String sessionId, String idempotencyKey) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("message", message);
+        if (sessionId != null) {
+            body.put("anonymousSessionId", sessionId);
+        }
+        MvcResult result = mockMvc.perform(post("/api/v1/search/agent/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization", "Bearer " + STUDENT_TOKEN)
+                        .header("Idempotency-Key", idempotencyKey)
+                        .header("X-Trace-Id", TRACE_ID)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "text/event-stream;charset=UTF-8"))
+                .andReturn();
+        result.getAsyncResult(5000);
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+        String raw = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String contentType = result.getResponse().getContentType();
+        return parseStream(raw, contentType);
+    }
+
+    private SseStream parseStream(String raw, String contentType) throws Exception {
+        List<SseEvent> events = new ArrayList<>();
+        for (String frame : raw.split("\n\n")) {
+            String trimmed = frame.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String[] lines = trimmed.split("\n");
+            String eventName = null;
+            String data = null;
+            for (String line : lines) {
+                if (line.startsWith("event: ")) {
+                    eventName = line.substring("event: ".length()).trim();
+                } else if (line.startsWith("data: ")) {
+                    data = line.substring("data: ".length());
+                }
+            }
+            assertTrue(eventName != null && data != null, "SSE 帧须同时包含 event 与 data: " + trimmed);
+            events.add(new SseEvent(eventName, objectMapper.readTree(data)));
+        }
+        return new SseStream(events, raw, contentType);
+    }
+
+    private static List<String> toTextList(JsonNode array) {
+        List<String> values = new ArrayList<>();
+        for (JsonNode node : array) {
+            values.add(node.asText());
+        }
+        return values;
+    }
+
+    private record SseEvent(String name, JsonNode data) {
+    }
+
+    private record SseStream(List<SseEvent> events, String raw, String contentType) {
+
+        List<String> names() {
+            return events.stream().map(SseEvent::name).toList();
+        }
+
+        SseEvent event(String name) {
+            for (SseEvent event : events) {
+                if (event.name().equals(name)) {
+                    return event;
+                }
+            }
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Fake 上游与可控解析器
+    // ---------------------------------------------------------------------------------------------
+
+    private enum ParserMode {
+        NORMAL,
+        SLOW,
+        UNAVAILABLE
+    }
+
+    /**
+     * 委托真实确定性解析器，可注入慢响应（模拟模型超时）与不可用（模拟外部模型故障）。
+     */
+    private static class SwitchableParser implements IntentParserPort {
+        private final IntentParserPort delegate;
+        private ParserMode mode = ParserMode.NORMAL;
+        private long slowMillis;
+        private int attempts;
+
+        private SwitchableParser(IntentParserPort delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ParsedIntent parse(String message, AgentParseContext context) {
+            attempts++;
+            if (mode == ParserMode.UNAVAILABLE) {
+                throw new IntentParserUnavailableException("parser unavailable");
+            }
+            if (mode == ParserMode.SLOW) {
+                try {
+                    Thread.sleep(slowMillis);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("slow parser interrupted", ex);
+                }
+            }
+            return delegate.parse(message, context);
+        }
+    }
+
+    private static class FakeResource implements ResourceQueryPort {
+        List<RoomEligibility> items = List.of();
+        List<UnavailableScope> scopes = List.of();
+        int listBuildingsCalls;
+        int eligibilityCalls;
+
+        @Override
+        public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
+            eligibilityCalls++;
+            return new EligibilitySnapshot(items, scopes, "SNAP-TC-C-008");
+        }
+
+        @Override
+        public List<BuildingBrief> listBuildings(String traceId) {
+            listBuildingsCalls++;
+            return List.of(
+                    new BuildingBrief("J1", "教1楼", "TEACHING"),
+                    new BuildingBrief("J2", "教2楼", "TEACHING"));
+        }
+
+        @Override
+        public Optional<CalendarDay> findCalendarDay(LocalDate date, String traceId) {
+            return Optional.of(new CalendarDay(date.toString(), 16, 4, "TEACHING_DAY", true));
+        }
+
+        @Override
+        public OpeningSlotMapping getOpeningSlotMapping(String traceId) {
+            return OpeningSlotMapping.defaults();
+        }
+    }
+
+    private static class FakeMonitor implements MonitorQueryPort {
+        final Map<String, MonitorFrame> frames = new LinkedHashMap<>();
+        int calls;
+
+        @Override
+        public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
+            calls++;
+            return Optional.ofNullable(frames.get(roomId));
+        }
+    }
+
+    private static class FakeGovernance implements GovernanceQueryPort {
+        final Map<String, RestrictionSnapshot> restrictions = new LinkedHashMap<>();
+
+        @Override
+        public RestrictionSnapshot getRestrictionSnapshot(String roomId, Integer layoutVersion, String traceId) {
+            RestrictionSnapshot snapshot = restrictions.get(roomId);
+            if (snapshot != null) {
+                return snapshot;
+            }
+            return new RestrictionSnapshot(roomId, layoutVersion, 1, List.of());
+        }
+    }
+
+    private static MonitorFrame freshFrame(String roomId, int availableSeats) {
+        return new MonitorFrame(roomId, 1, Instant.now().minusSeconds(5), seatsAvailable(availableSeats));
+    }
+
+    private static List<SeatState> seatsAvailable(int availableSeats) {
+        List<SeatState> seats = new ArrayList<>();
+        for (int i = 1; i <= availableSeats; i++) {
+            seats.add(new SeatState(String.format("POS-%02d", i), SeatState.AVAILABLE, true));
+        }
+        return seats;
+    }
+
+    private static RoomEligibility room(String roomId, String eligibility, boolean temporarilyClosed) {
+        String buildingId = roomId.substring(0, roomId.indexOf('-'));
+        String roomNo = roomId.substring(roomId.indexOf('-') + 1);
+        int floor = Character.getNumericValue(roomNo.charAt(0));
+        String buildingName = "J1".equals(buildingId) ? "教1楼" : "教2楼";
+        return new RoomEligibility(roomId, buildingId, buildingName, floor, roomNo, "公用多媒体",
+                eligibility, temporarilyClosed ? "CLOSED" : null, temporarilyClosed,
+                "NTC-1", "RULE-1", TODAY + "T08:00:00+08:00", TODAY.plusDays(7) + "T22:00:00+08:00");
+    }
+}
