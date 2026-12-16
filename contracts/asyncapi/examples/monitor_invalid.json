@@ -1,0 +1,17 @@
+{
+  "eventId": "550e8400-e29b-41d4-a716-000000000004",
+  "eventType": "monitor.invalid",
+  "schemaVersion": 1,
+  "sourceModule": "B",
+  "aggregateKey": "R001:CAM1",
+  "aggregateVersion": 2,
+  "occurredAt": "2026-12-16T10:00:02+08:00",
+  "traceId": "a42f92b0-9d71-4bd4-82e4-8d3417340321",
+  "payload": {
+    "roomId": "R001",
+    "cameraId": "CAM1",
+    "type": "STREAM_LOST",
+    "lastValidCaptureTime": null,
+    "occurredAt": "2026-12-16T10:00:00+08:00"
+  }
+}

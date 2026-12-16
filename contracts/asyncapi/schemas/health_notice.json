@@ -1,0 +1,144 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "health.notice"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "sourceModule": {
+      "const": "A"
+    },
+    "aggregateKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "aggregateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "traceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "healthType": {
+          "type": "string",
+          "enum": [
+            "NO_NOTICE",
+            "EXPIRED",
+            "FETCH_FAILED",
+            "ROW_COUNT_MISMATCH",
+            "PARSE_FAILED",
+            "REVIEW_OVERDUE",
+            "RECOVERED"
+          ]
+        },
+        "taskId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "noticeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "健康范围规范键，格式 scope:{campus}:{buildingId}:{venueCategory}:{date}:{periodPair}，同时作为 aggregateKey。"
+        },
+        "scope": {
+          "type": "object",
+          "description": "A 实际失败范围，结构与 A UnavailableScopeItem 对齐；来自任务/公告。",
+          "properties": {
+            "campus": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "buildingId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            },
+            "venueCategory": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "date": {
+              "type": "string",
+              "format": "date"
+            },
+            "periodPair": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "campus",
+            "buildingId",
+            "venueCategory",
+            "date",
+            "periodPair"
+          ],
+          "additionalProperties": false
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "recoveredAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "healthType",
+        "scopeKey",
+        "scope",
+        "occurredAt"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "sourceModule",
+    "aggregateKey",
+    "aggregateVersion",
+    "occurredAt",
+    "traceId",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

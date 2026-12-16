@@ -1,0 +1,95 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "monitor.invalid"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "sourceModule": {
+      "const": "B"
+    },
+    "aggregateKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "aggregateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "traceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "cameraId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "PAUSED",
+            "STREAM_LOST",
+            "INFERENCE_FAILED",
+            "STALE"
+          ]
+        },
+        "lastValidCaptureTime": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "recoveredAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomId",
+        "cameraId",
+        "type",
+        "lastValidCaptureTime",
+        "occurredAt"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "sourceModule",
+    "aggregateKey",
+    "aggregateVersion",
+    "occurredAt",
+    "traceId",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

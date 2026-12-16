@@ -1,0 +1,27 @@
+{
+  "eventId": "550e8400-e29b-41d4-a716-000000000003",
+  "eventType": "seat.state.published",
+  "schemaVersion": 1,
+  "sourceModule": "B",
+  "aggregateKey": "R001:CAM1",
+  "aggregateVersion": 2,
+  "occurredAt": "2026-12-16T10:00:02+08:00",
+  "traceId": "a42f92b0-9d71-4bd4-82e4-8d3417340321",
+  "payload": {
+    "roomId": "R001",
+    "layoutVersion": 2,
+    "cameraId": "CAM1",
+    "sessionId": "1",
+    "captureTime": "2026-12-16T10:00:00+08:00",
+    "publishTime": "2026-12-16T10:00:01+08:00",
+    "source": "SIMULATED",
+    "modelVersion": "1",
+    "seats": [
+      {
+        "posId": "P1",
+        "state": "AVAILABLE",
+        "valid": true
+      }
+    ]
+  }
+}

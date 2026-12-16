@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "code",
+    "message",
+    "traceId",
+    "data"
+  ],
+  "properties": {
+    "code": {
+      "type": "integer",
+      "enum": [
+        0,
+        40001,
+        40101,
+        40301,
+        40302,
+        40401,
+        40901,
+        42901,
+        50001,
+        50301
+      ]
+    },
+    "message": {
+      "type": "string"
+    },
+    "traceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "data": {}
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "not": {
+              "const": 0
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

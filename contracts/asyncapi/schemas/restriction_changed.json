@@ -1,0 +1,119 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "restriction.changed"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "sourceModule": {
+      "const": "E"
+    },
+    "aggregateKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "aggregateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "traceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "posId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "layoutVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "restricted": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "repairedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ticketNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "snapshotVersion": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "roomId",
+        "posId",
+        "layoutVersion",
+        "restricted",
+        "reason",
+        "ticketNo",
+        "snapshotVersion"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "restricted": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "verifiedAt"
+        ]
+      },
+      "else": {
+        "required": [
+          "repairedAt"
+        ]
+      }
+    }
+  },
+  "required": [
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "sourceModule",
+    "aggregateKey",
+    "aggregateVersion",
+    "occurredAt",
+    "traceId",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}
