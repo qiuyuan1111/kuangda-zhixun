@@ -48,6 +48,20 @@ public class GovernanceAndRulesUseCase {
             "TEACHING_DAY", "WEEKEND", "HOLIDAY", "EXAM_DAY", "MAKEUP_DAY"
     );
     private static final Set<String> RESOLVE_STATUSES = Set.of("CORRECTED", "CLOSED_NO_CHANGE");
+    private static final Set<String> PUT_RULE_FIELDS = Set.of(
+            "baseVersion", "reviewTimeoutMinutes", "prefetchHourLocal",
+            "slotMapping", "validityPolicy", "disablePolicy", "changeReason"
+    );
+    private static final Set<String> UPSERT_CALENDAR_FIELDS = Set.of(
+            "termCode", "academicWeek", "weekday", "dayType", "collectionEnabled", "remark"
+    );
+    private static final Set<String> RECEIVE_HANDOVER_FIELDS = Set.of(
+            "ticketNo", "roomId", "date", "periodPair", "origNoticeVersion",
+            "evidenceSummary", "handedOverBy", "handedOverAt", "expectedTicketVersion"
+    );
+    private static final Set<String> RESOLVE_HANDOVER_FIELDS = Set.of(
+            "version", "status", "correctedNoticeVersion", "conclusion"
+    );
 
     private final OpeningRuleRepository openingRuleRepository;
     private final AcademicCalendarRepository calendarRepository;
@@ -110,7 +124,8 @@ public class GovernanceAndRulesUseCase {
             return existing.get();
         }
 
-        String baseVersion = requireNonBlank(body, "baseVersion");
+        rejectUnknownKeys(body, PUT_RULE_FIELDS);
+        String baseVersion = requireNonBlank(body, "baseVersion", 24);
         int reviewTimeoutMinutes = requireIntRange(body, "reviewTimeoutMinutes", 5, 1440);
         int prefetchHourLocal = requireIntRange(body, "prefetchHourLocal", 0, 23);
         Map<String, Object> slotMapping = requireObject(body, "slotMapping");
@@ -204,18 +219,16 @@ public class GovernanceAndRulesUseCase {
             return existing.get();
         }
 
-        String termCode = requireNonBlank(body, "termCode");
+        rejectUnknownKeys(body, UPSERT_CALENDAR_FIELDS);
+        String termCode = requireNonBlank(body, "termCode", 32);
         int academicWeek = requireIntRange(body, "academicWeek", 1, 53);
         int weekday = requireIntRange(body, "weekday", 1, 7);
-        String dayType = requireNonBlank(body, "dayType");
+        String dayType = requireNonBlank(body, "dayType", 16);
         if (!VALID_DAY_TYPES.contains(dayType)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法的 dayType: " + dayType);
         }
         boolean collectionEnabled = requireBoolean(body, "collectionEnabled");
-        String remark = body.get("remark") == null ? null : body.get("remark").toString().trim();
-        if (remark != null && remark.length() > 128) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "remark 长度不能超过 128");
-        }
+        String remark = optionalString(body, "remark", 128);
 
         Instant now = Instant.now();
         AcademicCalendarEntity entity = calendarRepository.findByCalendarDate(calendarDate)
@@ -314,15 +327,15 @@ public class GovernanceAndRulesUseCase {
             return existingIdem.get();
         }
 
-        String ticketNo = requireNonBlank(body, "ticketNo");
-        String roomId = requireNonBlank(body, "roomId");
-        LocalDate date = LocalDate.parse(requireNonBlank(body, "date"));
-        String periodPair = requireNonBlank(body, "periodPair");
-        String origNoticeVersion = body.get("origNoticeVersion") == null
-                ? null : body.get("origNoticeVersion").toString().trim();
+        rejectUnknownKeys(body, RECEIVE_HANDOVER_FIELDS);
+        String ticketNo = requireNonBlank(body, "ticketNo", 64);
+        String roomId = requireNonBlank(body, "roomId", 64);
+        LocalDate date = LocalDate.parse(requireNonBlank(body, "date", 16));
+        String periodPair = requireNonBlank(body, "periodPair", 16);
+        String origNoticeVersion = optionalString(body, "origNoticeVersion", 36);
         String evidenceSummary = requireNonBlank(body, "evidenceSummary", 1024);
         String handedOverBy = requireNonBlank(body, "handedOverBy", 64);
-        Instant handedOverAt = OffsetDateTime.parse(requireNonBlank(body, "handedOverAt")).toInstant();
+        Instant handedOverAt = OffsetDateTime.parse(requireNonBlank(body, "handedOverAt", 64)).toInstant();
         long expectedTicketVersion = requirePositiveLong(body, "expectedTicketVersion");
 
         classroomRepository.findByRoomId(roomId)
@@ -387,16 +400,16 @@ public class GovernanceAndRulesUseCase {
             return existing.get();
         }
 
+        rejectUnknownKeys(body, RESOLVE_HANDOVER_FIELDS);
         long expectedVersion = requirePositiveLong(body, "version");
-        String status = requireNonBlank(body, "status");
+        String status = requireNonBlank(body, "status", 24);
         if (!RESOLVE_STATUSES.contains(status)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "status 必须为 CORRECTED 或 CLOSED_NO_CHANGE");
         }
         if (!body.containsKey("correctedNoticeVersion")) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必填字段 correctedNoticeVersion（可为 null）");
         }
-        String correctedNoticeVersion = body.get("correctedNoticeVersion") == null
-                ? null : body.get("correctedNoticeVersion").toString().trim();
+        String correctedNoticeVersion = optionalString(body, "correctedNoticeVersion", 36);
         if ("CORRECTED".equals(status) && (correctedNoticeVersion == null || correctedNoticeVersion.isBlank())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "status=CORRECTED 时必须提供 correctedNoticeVersion");
         }
@@ -481,16 +494,38 @@ public class GovernanceAndRulesUseCase {
         }
     }
 
-    private static String requireNonBlank(Map<String, Object> body, String key) {
-        return requireNonBlank(body, key, 255);
+    private static void rejectUnknownKeys(Map<String, Object> body, Set<String> allowedKeys) {
+        if (body == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请求体不能为空");
+        }
+        for (String key : body.keySet()) {
+            if (!allowedKeys.contains(key)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "请求体包含契约未定义字段: " + key);
+            }
+        }
+    }
+
+    private static String optionalString(Map<String, Object> body, String key, int maxLen) {
+        Object v = body.get(key);
+        if (v == null) {
+            return null;
+        }
+        if (!(v instanceof String s)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为字符串或 null: " + key);
+        }
+        String trimmed = s.trim();
+        if (trimmed.length() > maxLen) {
+            throw new BizException(ErrorCode.BAD_REQUEST, key + " 长度不能超过 " + maxLen);
+        }
+        return trimmed;
     }
 
     private static String requireNonBlank(Map<String, Object> body, String key, int maxLen) {
         Object v = body.get(key);
-        if (v == null || v.toString().isBlank()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "缺少必填字段: " + key);
+        if (!(v instanceof String s) || s.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为非空字符串: " + key);
         }
-        String trimmed = v.toString().trim();
+        String trimmed = s.trim();
         if (trimmed.length() > maxLen) {
             throw new BizException(ErrorCode.BAD_REQUEST, key + " 长度不能超过 " + maxLen);
         }

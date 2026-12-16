@@ -192,6 +192,32 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(40301));
 
+        // A-API-23: 未知字段、超长 ticketNo、非字符串 origNoticeVersion 必须返回 40001（而非 40901/50001）
+        mockMvc.perform(post("/api/v1/resource/notice-handovers")
+                        .header("Authorization", "Bearer service-e-token")
+                        .header("Idempotency-Key", "idem-ho-unknown-field")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(handoverBody.replace("\"expectedTicketVersion\": 1",
+                                "\"expectedTicketVersion\": 1, \"unexpectedExtra\": \"x\"")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(post("/api/v1/resource/notice-handovers")
+                        .header("Authorization", "Bearer service-e-token")
+                        .header("Idempotency-Key", "idem-ho-long-ticket")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(handoverBody.replace("TK-20261216-0001", "T".repeat(65))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(post("/api/v1/resource/notice-handovers")
+                        .header("Authorization", "Bearer service-e-token")
+                        .header("Idempotency-Key", "idem-ho-bad-type")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(handoverBody.replace("\"NTC-20261216-000001\"", "12345")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
         // A-API-23: SERVICE_E 登记移交线索
         mockMvc.perform(post("/api/v1/resource/notice-handovers")
                         .header("Authorization", "Bearer service-e-token")
