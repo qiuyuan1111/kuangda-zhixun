@@ -12,6 +12,8 @@ import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdap
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.time.*;
@@ -144,8 +146,8 @@ public class NoticeUploadUseCase {
             String fn = cmd.originalFilename() != null ? cmd.originalFilename().toLowerCase(Locale.ROOT) : "";
             boolean validMime = ct.startsWith("image/png") || ct.startsWith("image/jpeg") || ct.startsWith("image/webp");
             boolean validExt = fn.endsWith(".png") || fn.endsWith(".jpg") || fn.endsWith(".jpeg") || fn.endsWith(".webp");
-            if (!validMime && !validExt) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "公众号原图仅支持 PNG/JPG/WEBP 图片格式");
+            if ((!validMime && !validExt) || !hasValidImageMagicBytes(cmd.originalFileBytes())) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "公众号原图必须为合法的 PNG/JPG/WEBP 图片（魔数校验未通过）");
             }
         }
         // 3. 教务 Excel 专项校验与解析
@@ -225,8 +227,12 @@ public class NoticeUploadUseCase {
         notice.setValidFrom(validFrom);
         notice.setValidTo(validTo);
         notice.setReviewDueAt(reviewDueAt);
-        notice.setContentSha256(LocalObjectStorageAdapter.sha256Hex(
-                canonicalContent.toString().getBytes(StandardCharsets.UTF_8)));
+        notice.setContentSha256(cn.edu.cumt.campus.resource.domain.policy.NoticeContentHash.compute(
+                detailEntities.stream()
+                        .map(d -> new cn.edu.cumt.campus.resource.domain.policy.NoticeContentHash.RowEntry(
+                                d.getRowStatus(), d.getMatchedRoomId(), d.getAcademicSeatCount()))
+                        .toList()
+        ));
         notice.setRuleVersion(activeRule.getRuleVersion());
         noticeRepository.save(notice);
 
@@ -424,6 +430,18 @@ public class NoticeUploadUseCase {
         String key = String.format("notices/%s/%s/%s%s", noticeId, fileRole.toLowerCase(Locale.ROOT),
                 UUID.randomUUID(), safeExt);
         cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
+        // 若数据库事务最终回滚，通过事务同步回调补偿删除已落盘对象，防止孤儿文件
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            String uploadedKey = stored.objectKey();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        storageService.deleteObject(uploadedKey);
+                    }
+                }
+            });
+        }
 
         SourceFileEntity sf = new SourceFileEntity();
         sf.setFileId("FILE-" + UUID.randomUUID().toString().substring(0, 16));
@@ -497,6 +515,21 @@ public class NoticeUploadUseCase {
         } catch (Exception e) {
             throw new IllegalStateException("写入上传审计日志失败", e);
         }
+    }
+
+    private static boolean hasValidImageMagicBytes(byte[] bytes) {
+        if (bytes == null || bytes.length < 12) {
+            return false;
+        }
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        boolean isPng = (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A;
+        // JPEG: FF D8 FF
+        boolean isJpeg = (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF;
+        // WEBP: RIFF....WEBP
+        boolean isWebp = bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
+        return isPng || isJpeg || isWebp;
     }
 
     private static String extractSafeExtension(String filename) {

@@ -6,6 +6,8 @@ public interface ObjectStoragePort {
 
     byte[] getObject(String objectKey);
 
+    void deleteObject(String objectKey);
+
     record StoredObject(String bucket, String objectKey, long sizeBytes, String sha256) {
     }
 }

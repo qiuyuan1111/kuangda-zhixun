@@ -59,6 +59,9 @@ public class ResourceOutboxPublisher implements EventPublisher {
         Instant now = (effectiveAt != null) ? effectiveAt : Instant.now();
         long safeVersion = Math.max(1L, aggregateVersion);
         String safeReason = (reason != null && !reason.isBlank()) ? reason : "资格状态变更";
+        if (safeReason.length() > 256) {
+            safeReason = safeReason.substring(0, 256);
+        }
 
         String scopeKey;
         Map<String, Object> payload = new LinkedHashMap<>();

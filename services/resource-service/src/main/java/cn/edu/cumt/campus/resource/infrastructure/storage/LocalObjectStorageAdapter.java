@@ -68,6 +68,19 @@ public class LocalObjectStorageAdapter implements ObjectStoragePort {
         }
     }
 
+    @Override
+    public void deleteObject(String objectKey) {
+        try {
+            Path root = Paths.get(properties.getStorage().getLocalRoot()).toAbsolutePath().normalize();
+            Path target = root.resolve(objectKey).normalize();
+            if (target.startsWith(root)) {
+                Files.deleteIfExists(target);
+            }
+        } catch (IOException ignored) {
+            // best-effort rollback cleanup
+        }
+    }
+
     public static String sha256Hex(byte[] bytes) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

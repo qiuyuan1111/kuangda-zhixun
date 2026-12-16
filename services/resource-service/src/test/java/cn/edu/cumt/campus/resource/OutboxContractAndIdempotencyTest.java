@@ -17,9 +17,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -29,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -44,6 +48,7 @@ class OutboxContractAndIdempotencyTest {
     @Autowired private ResourceOutboxPublisher outboxPublisher;
     @Autowired private CollectionTaskRepository taskRepository;
     @Autowired private IdempotencyRecordRepository idempotencyRecordRepository;
+    @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private ObjectMapper objectMapper;
 
     @BeforeEach
@@ -154,15 +159,29 @@ class OutboxContractAndIdempotencyTest {
         assertThat(payload.has("noticeId")).isFalse();
         assertThat(payload.has("noticeVersion")).isFalse();
 
-        // 验证 OutboxKafkaRelay 投递后将 PENDING 更新为 PUBLISHED
+        // 验证 OutboxKafkaRelay（无长事务认领+发送+更新）将 PENDING 更新为 SENT
         KafkaTemplate<String, String> mockKafka = Mockito.mock(KafkaTemplate.class);
         Mockito.when(mockKafka.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(Mockito.mock(SendResult.class)));
-        OutboxKafkaRelay relay = new OutboxKafkaRelay(outboxEventRepository, mockKafka);
+        OutboxKafkaRelay relay = new OutboxKafkaRelay(outboxEventRepository, mockKafka, transactionManager);
         int dispatched = relay.pollAndDispatch();
         assertThat(dispatched).isEqualTo(1);
         OutboxEventEntity updated = outboxEventRepository.findById(events.get(0).getId()).orElseThrow();
-        assertThat(updated.getPublishStatus()).isEqualTo("PUBLISHED");
+        assertThat(updated.getPublishStatus()).isEqualTo("SENT");
         assertThat(updated.getPublishedAt()).isNotNull();
+
+        // 伪造 .png 魔数校验必须返回 40001
+        MockMultipartFile spoofedPng = new MockMultipartFile(
+                "file", "fake.png", "image/png", "not-a-real-png-content".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/v1/resource/notices")
+                        .file(spoofedPng)
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-spoofed-png-1")
+                        .param("sourceType", "WECHAT_IMAGE")
+                        .param("date", "2026-12-16")
+                        .param("capturedAt", "2026-12-16T08:00:00+08:00")
+                        .param("scope", "{\"term\":\"2026-2027-1\",\"campus\":\"南湖校区\",\"week\":15,\"weekday\":3,\"buildingId\":\"B1\",\"venueCategory\":\"公用多媒体\",\"periods\":[3,4]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
     }
 }
