@@ -36,7 +36,7 @@ public class NoticeUploadUseCase {
             java.util.regex.Pattern.compile("^博[1-5]-[A-Za-z]\\d{3}[A-Za-z]?$");
 
     private final AcademicExcelProcessor excelProcessor;
-    private final LocalObjectStorageAdapter storageService;
+    private final cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService;
     private final IdempotencyStore idempotencyService;
     private final CollectionTaskRepository taskRepository;
     private final ClassroomRepository classroomRepository;
@@ -50,7 +50,7 @@ public class NoticeUploadUseCase {
     private final ObjectMapper objectMapper;
 
     public NoticeUploadUseCase(AcademicExcelProcessor excelProcessor,
-                               LocalObjectStorageAdapter storageService,
+                               cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService,
                                IdempotencyStore idempotencyService,
                                CollectionTaskRepository taskRepository,
                                ClassroomRepository classroomRepository,

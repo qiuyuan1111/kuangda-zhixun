@@ -43,7 +43,7 @@ public class NoticeReviewUseCase {
     private final EventPublisher eventPublisher;
     private final ResourceAuditLogRepository auditLogRepository;
     private final IdempotencyStore idempotencyService;
-    private final LocalObjectStorageAdapter storageService;
+    private final cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService;
     private final ObjectMapper objectMapper;
 
     public NoticeReviewUseCase(NoticeRepository noticeRepository,
@@ -57,7 +57,7 @@ public class NoticeReviewUseCase {
                                EventPublisher eventPublisher,
                                ResourceAuditLogRepository auditLogRepository,
                                IdempotencyStore idempotencyService,
-                               LocalObjectStorageAdapter storageService,
+                               cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService,
                                ObjectMapper objectMapper) {
         this.noticeRepository = noticeRepository;
         this.detailRepository = detailRepository;

@@ -35,10 +35,19 @@ management:
 campus:
   resource:
     storage:
+      # local（本地私有目录）或 obs（华为云 OBS / S3 兼容私有桶）
+      type: ${STORAGE_TYPE:local}
       local-root: ${STORAGE_LOCAL_ROOT:./data/obs}
       bucket: ${OBS_BUCKET:campus-resource-obs}
+      endpoint: ${OBS_ENDPOINT:}
+      region: ${OBS_REGION:cn-east-3}
+      access-key: ${OBS_ACCESS_KEY:}
+      secret-key: ${OBS_SECRET_KEY:}
     auth:
-      # 生产与联调环境通过环境变量/外部配置或网关统一鉴权注入，主配置严禁内置静态凭据
+      # 生产与联调环境接入 auth 服务 JWKS 公钥验签（如 http://auth:8086/.well-known/jwks.json），主配置严禁内置静态凭据
+      jwks-uri: ${AUTH_JWKS_URI:}
+      issuer: ${AUTH_ISSUER:}
+      jwks-cache-seconds: ${AUTH_JWKS_CACHE_SECONDS:300}
       tokens: {}
     outbox:
       kafka-enabled: ${KAFKA_ENABLED:false}
