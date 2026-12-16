@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
-from time import monotonic
 
 STEP = 30_000
 
@@ -45,13 +44,28 @@ def mp4(path: Path, count=20):
         cap.release()
 
 
-def run_channels(sources, on_frame, stop=None, *, paced=True):
-    """多个机位共享起点，各自在独立线程拉帧。单路失败不阻塞其他机位。"""
+def run_channels(sources, on_frame, stop=None, *, paced=True, clock=lambda: datetime.now(UTC)):
+    """回放的采集时刻为同一个会话起点加实际媒体偏移，所有机位共用起点。
+
+    paced=False 仅用于离线加速，返回模拟时间线。写历史记录时应传入对应的
+    历史起点时钟，或为发布端提供同一模拟时间线的时钟。
+    """
     if not sources:
         raise ValueError("缺少机位")
     stop = stop or Event()
-    start = monotonic()
-    origin = datetime.now(UTC)
+    origin = clock()
+    if origin.utcoffset() is None:
+        raise ValueError("会话起点缺少时区")
+
+    def cancelled_before(deadline):
+        # 解码耗时已经过去，只补足尚未到达的时间；停止时不发布手中帧。
+        while paced and not stop.is_set():
+            remaining = (deadline - clock()).total_seconds()
+            if remaining <= 0:
+                break
+            if stop.wait(remaining):
+                return True
+        return stop.is_set()
 
     def run(camera, factory):
         n = 0
@@ -59,14 +73,17 @@ def run_channels(sources, on_frame, stop=None, *, paced=True):
         frames = iter(factory())
         try:
             while not stop.is_set():
-                if paced and stop.wait(max(0, start + 30 * n - monotonic())):
+                if cancelled_before(origin + timedelta(milliseconds=n * STEP)):
                     break
                 frame = next(frames, None)
                 if frame is None:
                     break
                 if frame.media_ms // STEP != n or frame.seq <= previous:
                     raise ValueError("重复、乱序或缺少采样")
-                on_frame(camera, n, origin + timedelta(milliseconds=frame.media_ms), frame)
+                captured = origin + timedelta(milliseconds=frame.media_ms)
+                if cancelled_before(captured):
+                    break
+                on_frame(camera, n, captured, frame)
                 previous = frame.seq
                 n += 1
             return n
@@ -76,7 +93,11 @@ def run_channels(sources, on_frame, stop=None, *, paced=True):
 
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
         jobs = {cam: pool.submit(run, cam, source) for cam, source in sources.items()}
-    return {cam: (job.exception() or job.result()) for cam, job in jobs.items()}
+    results = {}
+    for cam, job in jobs.items():
+        error = job.exception()
+        results[cam] = error if error is not None else job.result()
+    return results
 
 
 def processor(sequence, detect, publish):
