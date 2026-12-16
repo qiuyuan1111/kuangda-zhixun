@@ -44,7 +44,7 @@ campus:
       access-key: ${OBS_ACCESS_KEY:}
       secret-key: ${OBS_SECRET_KEY:}
     auth:
-      # 生产与联调环境接入 auth 服务 JWKS 公钥验签（如 http://auth:8086/.well-known/jwks.json），主配置严禁内置静态凭据
+      # 生产与联调环境接入 auth 服务 JWKS 公钥验签（对齐 contracts/auth/auth-api.yaml: GET /api/v1/auth/jwks）
       jwks-uri: ${AUTH_JWKS_URI:}
       issuer: ${AUTH_ISSUER:}
       jwks-cache-seconds: ${AUTH_JWKS_CACHE_SECONDS:300}

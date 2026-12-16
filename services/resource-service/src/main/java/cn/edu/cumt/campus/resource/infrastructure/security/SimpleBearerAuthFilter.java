@@ -56,17 +56,15 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
         String operatorId = null;
         String role = null;
 
-        // 1. 优先使用统一认证中心 JWKS 验签 JWT（生产与联调模式）
-        if (jwksVerifier.isEnabled() && token.chars().filter(c -> c == '.').count() == 2) {
+        // 1. 启用 JWKS 时互斥走统一认证中心 JWT 验签，严禁回退到静态令牌表（防静态凭据旁路）
+        if (jwksVerifier.isEnabled()) {
             Optional<JwtJwksVerifier.VerifiedClaims> verified = jwksVerifier.verify(token);
             if (verified.isPresent()) {
                 operatorId = verified.get().operatorId();
                 role = verified.get().role();
             }
-        }
-
-        // 2. 测试环境 profile 令牌映射回退（主配置 tokens 为空）
-        if (operatorId == null) {
+        } else {
+            // 2. 仅未启用 JWKS 的测试 profile 允许使用测试令牌映射（主配置 tokens 为空）
             ResourceProperties.TokenPrincipal configured = properties.getAuth().getTokens().get(token);
             if (configured != null) {
                 operatorId = configured.getOperatorId();

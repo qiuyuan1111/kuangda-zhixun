@@ -4,6 +4,8 @@ import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -28,6 +30,7 @@ import java.util.HexFormat;
 @ConditionalOnProperty(prefix = "campus.resource.storage", name = "type", havingValue = "obs")
 public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
 
+    private static final Logger log = LoggerFactory.getLogger(S3ObsObjectStorageAdapter.class);
     private static final DateTimeFormatter AMZ_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'");
     private static final DateTimeFormatter DATE_STAMP_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
@@ -90,16 +93,22 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
             String emptySha256 = LocalObjectStorageAdapter.sha256Hex(new byte[0]);
             URI uri = buildObjectUri(safeKey);
             HttpRequest req = signRequest("DELETE", uri, safeKey, emptySha256, HttpRequest.BodyPublishers.noBody());
-            httpClient.send(req, HttpResponse.BodyHandlers.discarding());
-        } catch (Exception ignored) {
-            // best-effort rollback cleanup
+            HttpResponse<Void> resp = httpClient.send(req, HttpResponse.BodyHandlers.discarding());
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                log.warn("OBS/S3 deleteObject returned non-2xx status={} key={}", resp.statusCode(), safeKey);
+            }
+        } catch (Exception ex) {
+            log.warn("OBS/S3 deleteObject failed errorType={} key={}", ex.getClass().getSimpleName(), objectKey);
         }
     }
 
     private URI buildObjectUri(String safeKey) {
         ResourceProperties.Storage cfg = properties.getStorage();
-        if (cfg.getEndpoint() == null || cfg.getEndpoint().isBlank()) {
-            throw new IllegalStateException("已启用 obs 存储模式但未配置 OBS_ENDPOINT");
+        if (cfg.getEndpoint() == null || cfg.getEndpoint().isBlank()
+                || cfg.getBucket() == null || cfg.getBucket().isBlank()
+                || cfg.getAccessKey() == null || cfg.getAccessKey().isBlank()
+                || cfg.getSecretKey() == null || cfg.getSecretKey().isBlank()) {
+            throw new IllegalStateException("已启用 obs 存储模式但缺少 OBS_ENDPOINT/OBS_BUCKET/OBS_ACCESS_KEY/OBS_SECRET_KEY");
         }
         String base = cfg.getEndpoint().endsWith("/")
                 ? cfg.getEndpoint().substring(0, cfg.getEndpoint().length() - 1)
@@ -150,10 +159,16 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
     }
 
     private static String normalizeKey(String key) {
-        if (key == null || key.isBlank() || key.contains("..")) {
+        if (key == null || key.isBlank() || key.contains("..") || key.contains("\\")
+                || key.contains("?") || key.contains("#") || key.contains("%")
+                || key.chars().anyMatch(ch -> Character.isWhitespace(ch) || Character.isISOControl(ch))) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
         }
-        return key.startsWith("/") ? key.substring(1) : key;
+        String normalized = key.startsWith("/") ? key.substring(1) : key;
+        if (normalized.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
+        }
+        return normalized;
     }
 
     private static byte[] getSignatureKey(String secretKey, String dateStamp, String region, String service) {

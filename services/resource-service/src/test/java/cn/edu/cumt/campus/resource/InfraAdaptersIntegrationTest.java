@@ -5,11 +5,14 @@ import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
 import cn.edu.cumt.campus.resource.infrastructure.security.JwtJwksVerifier;
+import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdapter;
 import cn.edu.cumt.campus.resource.infrastructure.storage.S3ObsObjectStorageAdapter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +22,8 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,14 +36,14 @@ class InfraAdaptersIntegrationTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void testJwtJwksVerifierWithRealRsaKeypairAndJwksEndpoint() throws Exception {
+    void testJwtJwksVerifierStrictClaimsAndKidMatching() throws Exception {
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
         kpg.initialize(2048);
         KeyPair kp = kpg.generateKeyPair();
         RSAPublicKey pub = (RSAPublicKey) kp.getPublic();
 
         String jwksJson = objectMapper.writeValueAsString(Map.of(
-                "keys", java.util.List.of(Map.of(
+                "keys", List.of(Map.of(
                         "kty", "RSA",
                         "kid", "test-kid-1",
                         "alg", "RS256",
@@ -49,7 +54,8 @@ class InfraAdaptersIntegrationTest {
         ));
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/.well-known/jwks.json", exchange -> {
+        // 对齐 contracts/auth/auth-api.yaml: GET /api/v1/auth/jwks
+        server.createContext("/api/v1/auth/jwks", exchange -> {
             byte[] body = jwksJson.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -59,32 +65,58 @@ class InfraAdaptersIntegrationTest {
         server.start();
         try {
             ResourceProperties props = new ResourceProperties();
-            props.getAuth().setJwksUri("http://127.0.0.1:" + server.getAddress().getPort() + "/.well-known/jwks.json");
+            props.getAuth().setJwksUri("http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1/auth/jwks");
             props.getAuth().setIssuer("campus-auth");
 
             JwtJwksVerifier verifier = new JwtJwksVerifier(props, objectMapper);
+            long now = Instant.now().getEpochSecond();
+
             String validJwt = signRs256(kp, "test-kid-1", Map.of(
                     "sub", "admin-jwks-01",
                     "role", "RESOURCE_ADMIN",
                     "iss", "campus-auth",
-                    "exp", Instant.now().plusSeconds(300).getEpochSecond()
+                    "iat", now - 10,
+                    "nbf", now - 10,
+                    "exp", now + 300
             ));
-
             Optional<JwtJwksVerifier.VerifiedClaims> verified = verifier.verify(validJwt);
             assertThat(verified).isPresent();
             assertThat(verified.get().operatorId()).isEqualTo("admin-jwks-01");
             assertThat(verified.get().role()).isEqualTo("RESOURCE_ADMIN");
 
-            // 过期令牌必须被拒绝
+            // 缺失 exp 必须拒绝
+            String noExpJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth"
+            ));
+            assertThat(verifier.verify(noExpJwt)).isEmpty();
+
+            // 未来 nbf 必须拒绝
+            String futureNbfJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "nbf", now + 300, "exp", now + 600
+            ));
+            assertThat(verifier.verify(futureNbfJwt)).isEmpty();
+
+            // 错误 iss 必须拒绝
+            String wrongIssJwt = signRs256(kp, "test-kid-1", Map.of(
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "evil-issuer",
+                    "exp", now + 300
+            ));
+            assertThat(verifier.verify(wrongIssJwt)).isEmpty();
+
+            // 未知 kid 必须拒绝（绝不回退首键）
+            String unknownKidJwt = signRs256(kp, "unknown-kid-999", Map.of(
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "exp", now + 300
+            ));
+            assertThat(verifier.verify(unknownKidJwt)).isEmpty();
+
+            // 过期与篡改均拒绝
             String expiredJwt = signRs256(kp, "test-kid-1", Map.of(
-                    "sub", "admin-jwks-01",
-                    "role", "RESOURCE_ADMIN",
-                    "iss", "campus-auth",
-                    "exp", Instant.now().minusSeconds(60).getEpochSecond()
+                    "sub", "admin-jwks-01", "role", "RESOURCE_ADMIN", "iss", "campus-auth",
+                    "exp", now - 60
             ));
             assertThat(verifier.verify(expiredJwt)).isEmpty();
-
-            // 篡改签名必须被拒绝
             assertThat(verifier.verify(validJwt + "tampered")).isEmpty();
         } finally {
             server.stop(0);
@@ -92,22 +124,34 @@ class InfraAdaptersIntegrationTest {
     }
 
     @Test
-    void testS3ObsObjectStorageAdapterPutGetAndNotFound() throws Exception {
+    void testS3ObsObjectStorageAdapterVerifiesExactSigV4AndDelete() throws Exception {
+        String ak = "test-ak";
+        String sk = "test-sk-secret";
+        String region = "cn-east-3";
         Map<String, byte[]> mockBucket = new ConcurrentHashMap<>();
+
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
         server.createContext("/", exchange -> {
-            String auth = exchange.getRequestHeaders().getFirst("Authorization");
-            if (auth == null || !auth.startsWith("AWS4-HMAC-SHA256 ")) {
+            byte[] bodyBytes = exchange.getRequestBody().readAllBytes();
+            String method = exchange.getRequestMethod();
+            String path = exchange.getRequestURI().getPath();
+            String amzDate = exchange.getRequestHeaders().getFirst("x-amz-date");
+            String payloadHash = exchange.getRequestHeaders().getFirst("x-amz-content-sha256");
+            String authHeader = exchange.getRequestHeaders().getFirst("Authorization");
+
+            String actualSha256 = LocalObjectStorageAdapter.sha256Hex(bodyBytes);
+            String expectedAuth = recomputeSigV4(method, "127.0.0.1:" + port, path, amzDate, actualSha256, ak, sk, region);
+            if (!actualSha256.equals(payloadHash) || !expectedAuth.equals(authHeader)) {
                 exchange.sendResponseHeaders(403, -1);
                 exchange.close();
                 return;
             }
-            String path = exchange.getRequestURI().getPath();
-            if ("PUT".equals(exchange.getRequestMethod())) {
-                byte[] data = exchange.getRequestBody().readAllBytes();
-                mockBucket.put(path, data);
+
+            if ("PUT".equals(method)) {
+                mockBucket.put(path, bodyBytes);
                 exchange.sendResponseHeaders(200, -1);
-            } else if ("GET".equals(exchange.getRequestMethod())) {
+            } else if ("GET".equals(method)) {
                 byte[] data = mockBucket.get(path);
                 if (data == null) {
                     exchange.sendResponseHeaders(404, -1);
@@ -115,6 +159,9 @@ class InfraAdaptersIntegrationTest {
                     exchange.sendResponseHeaders(200, data.length);
                     exchange.getResponseBody().write(data);
                 }
+            } else if ("DELETE".equals(method)) {
+                mockBucket.remove(path);
+                exchange.sendResponseHeaders(204, -1);
             }
             exchange.close();
         });
@@ -123,27 +170,63 @@ class InfraAdaptersIntegrationTest {
             ResourceProperties props = new ResourceProperties();
             props.getStorage().setType("obs");
             props.getStorage().setBucket("campus-resource-obs");
-            props.getStorage().setEndpoint("http://127.0.0.1:" + server.getAddress().getPort());
-            props.getStorage().setRegion("cn-east-3");
-            props.getStorage().setAccessKey("test-ak");
-            props.getStorage().setSecretKey("test-sk");
+            props.getStorage().setEndpoint("http://127.0.0.1:" + port);
+            props.getStorage().setRegion(region);
+            props.getStorage().setAccessKey(ak);
+            props.getStorage().setSecretKey(sk);
 
             S3ObsObjectStorageAdapter adapter = new S3ObsObjectStorageAdapter(props);
             byte[] payload = "excel-binary-sample".getBytes(StandardCharsets.UTF_8);
             ObjectStoragePort.StoredObject stored = adapter.putObject("notices/NTC-1/raw.xlsx", payload);
             assertThat(stored.bucket()).isEqualTo("campus-resource-obs");
-            assertThat(stored.sizeBytes()).isEqualTo(payload.length);
+            assertThat(adapter.getObject("notices/NTC-1/raw.xlsx")).isEqualTo(payload);
 
-            byte[] downloaded = adapter.getObject("notices/NTC-1/raw.xlsx");
-            assertThat(downloaded).isEqualTo(payload);
-
-            assertThatThrownBy(() -> adapter.getObject("notices/NTC-1/missing.xlsx"))
+            // 验证 DELETE 后再次 GET 返回 404
+            adapter.deleteObject("notices/NTC-1/raw.xlsx");
+            assertThatThrownBy(() -> adapter.getObject("notices/NTC-1/raw.xlsx"))
                     .isInstanceOf(BizException.class)
                     .extracting(e -> ((BizException) e).getErrorCode())
                     .isEqualTo(ErrorCode.NOT_FOUND);
+
+            // 非法字符路径直接 40001
+            assertThatThrownBy(() -> adapter.putObject("notices/a?b=1.xlsx", payload))
+                    .isInstanceOf(BizException.class)
+                    .extracting(e -> ((BizException) e).getErrorCode())
+                    .isEqualTo(ErrorCode.BAD_REQUEST);
         } finally {
             server.stop(0);
         }
+    }
+
+    private static String recomputeSigV4(String method, String host, String canonicalUri, String amzDate,
+                                         String payloadSha256, String ak, String sk, String region) {
+        try {
+            String dateStamp = amzDate.substring(0, 8);
+            String canonicalHeaders = "host:" + host + "\n"
+                    + "x-amz-content-sha256:" + payloadSha256 + "\n"
+                    + "x-amz-date:" + amzDate + "\n";
+            String signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+            String canonicalRequest = method + "\n" + canonicalUri + "\n\n" + canonicalHeaders + "\n"
+                    + signedHeaders + "\n" + payloadSha256;
+            String credentialScope = dateStamp + "/" + region + "/s3/aws4_request";
+            String stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + credentialScope + "\n"
+                    + LocalObjectStorageAdapter.sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
+            byte[] kDate = hmac(("AWS4" + sk).getBytes(StandardCharsets.UTF_8), dateStamp);
+            byte[] kRegion = hmac(kDate, region);
+            byte[] kService = hmac(kRegion, "s3");
+            byte[] kSigning = hmac(kService, "aws4_request");
+            String sig = HexFormat.of().formatHex(hmac(kSigning, stringToSign));
+            return "AWS4-HMAC-SHA256 Credential=" + ak + "/" + credentialScope
+                    + ", SignedHeaders=" + signedHeaders + ", Signature=" + sig;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] hmac(byte[] key, String data) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
     }
 
     private String signRs256(KeyPair kp, String kid, Map<String, Object> claims) throws Exception {
