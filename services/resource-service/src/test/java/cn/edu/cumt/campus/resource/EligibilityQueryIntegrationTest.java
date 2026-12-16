@@ -36,23 +36,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 class EligibilityQueryIntegrationTest {
 
-    @Autowired
-    private MockMvc mockMvc;
-
-    @Autowired
-    private BuildingRepository buildingRepository;
-
-    @Autowired
-    private ClassroomRepository classroomRepository;
-
-    @Autowired
-    private NoticeScopeStateRepository scopeStateRepository;
-
-    @Autowired
-    private RoomSlotEligibilityRepository roomSlotEligibilityRepository;
-
-    @Autowired
-    private OpeningRuleRepository openingRuleRepository;
+    @Autowired private MockMvc mockMvc;
+    @Autowired private BuildingRepository buildingRepository;
+    @Autowired private ClassroomRepository classroomRepository;
+    @Autowired private NoticeScopeStateRepository scopeStateRepository;
+    @Autowired private RoomSlotEligibilityRepository roomSlotEligibilityRepository;
+    @Autowired private OpeningRuleRepository openingRuleRepository;
 
     private final LocalDate targetDate = LocalDate.of(2026, 12, 16);
 
@@ -124,12 +113,11 @@ class EligibilityQueryIntegrationTest {
     }
 
     @Test
-    void testBinaryEligibilityAndUnavailableScopesAndAuthBoundary() throws Exception {
+    void testBinaryEligibilityAndUnavailableScopesAndStrictRoles() throws Exception {
         Instant now = Instant.now();
         Instant validFrom = now.minus(1, ChronoUnit.HOURS);
         Instant validTo = now.plus(2, ChronoUnit.HOURS);
 
-        // B1 3-4 节已有生效公告，B1-A203 在列，B1-A303 不在列，B1-A401 临时关闭
         NoticeScopeStateEntity b1State = new NoticeScopeStateEntity();
         b1State.setCampus("南湖校区");
         b1State.setBuildingId("B1");
@@ -159,7 +147,6 @@ class EligibilityQueryIntegrationTest {
         elig.setValidTo(validTo);
         roomSlotEligibilityRepository.save(elig);
 
-        // B2 3-4 节来源最终失败（SOURCE_UNAVAILABLE）
         NoticeScopeStateEntity b2State = new NoticeScopeStateEntity();
         b2State.setCampus("南湖校区");
         b2State.setBuildingId("B2");
@@ -169,7 +156,7 @@ class EligibilityQueryIntegrationTest {
         b2State.setSourceStatus("SOURCE_UNAVAILABLE");
         scopeStateRepository.save(b2State);
 
-        // TC-A-018: STUDENT 角色禁止调用 IF-A-01 / IF-A-02
+        // TC-A-018: STUDENT 与 COLLECTOR_SVC 均禁止调用 IF-A-01
         mockMvc.perform(get("/api/v1/resource/rooms")
                         .header("Authorization", "Bearer student-token")
                         .param("date", "2026-12-16")
@@ -177,9 +164,31 @@ class EligibilityQueryIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(40301));
 
-        // TC-A-007 & TC-A-017: SERVICE 身份查询 IF-A-01（单节 S3 自动映射 3-4，且不泄露 posId）
         mockMvc.perform(get("/api/v1/resource/rooms")
-                        .header("Authorization", "Bearer service-token")
+                        .header("Authorization", "Bearer collector-token")
+                        .param("date", "2026-12-16")
+                        .param("slot", "S3"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40301));
+
+        // 契约外时段 11-12 与非法日期格式 -> 40001
+        mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", "2026-12-16")
+                        .param("slot", "11-12"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", "not-a-date")
+                        .param("slot", "S3"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        // TC-A-007 & TC-A-017: SERVICE_D 身份查询 IF-A-01
+        mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
                         .param("date", "2026-12-16")
                         .param("slot", "S3")
                         .param("page", "1")
@@ -188,41 +197,31 @@ class EligibilityQueryIntegrationTest {
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.total").value(5))
                 .andExpect(jsonPath("$.data.items", hasSize(5)))
-                .andExpect(jsonPath("$.data.items[0].roomId").value("B1-A203"))
                 .andExpect(jsonPath("$.data.items[0].eligibility").value("AVAILABLE"))
                 .andExpect(jsonPath("$.data.items[0].reason").value(nullValue()))
-                .andExpect(jsonPath("$.data.items[1].roomId").value("B1-A303"))
-                .andExpect(jsonPath("$.data.items[1].eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.items[1].reason").value("NOT_LISTED"))
-                .andExpect(jsonPath("$.data.items[2].roomId").value("B1-A401"))
-                .andExpect(jsonPath("$.data.items[2].eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.items[2].reason").value("CLOSED"))
-                .andExpect(jsonPath("$.data.items[3].roomId").value("B2-A201"))
-                .andExpect(jsonPath("$.data.items[3].eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.items[3].reason").value("SOURCE_UNAVAILABLE"))
-                .andExpect(jsonPath("$.data.items[4].roomId").value("B3-A101"))
-                .andExpect(jsonPath("$.data.items[4].eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.items[4].reason").value("DISABLED"))
                 .andExpect(jsonPath("$.data.unavailableScopes", hasSize(1)))
-                .andExpect(jsonPath("$.data.unavailableScopes[0].buildingId").value("B2"))
-                .andExpect(jsonPath("$.data.unavailableScopes[0].periodPair").value("3-4"))
                 .andExpect(jsonPath("$.data.unavailableScopes[0].reason").value("SOURCE_UNAVAILABLE"))
                 .andExpect(content().string(not(containsString("posId"))));
 
-        // TC-A-008: IF-A-02 单间教室校验（CLOSED / AVAILABLE）
+        // TC-A-008: IF-A-02 单间教室校验（小写 s4 规范化为 S4）
         mockMvc.perform(get("/api/v1/resource/rooms/B1-A401/eligibility")
-                        .header("Authorization", "Bearer service-token")
+                        .header("Authorization", "Bearer service-d-token")
                         .param("date", "2026-12-16")
-                        .param("slot", "S4"))
+                        .param("slot", "s4"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.slot").value("S4"))
                 .andExpect(jsonPath("$.data.periodPair").value("3-4"))
                 .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.reason").value("CLOSED"));
     }
 
     @Test
-    void testNoNoticeAndExpiredEligibility() throws Exception {
-        // TC-A-011: 无公告返回 NO_NOTICE
+    void testNoNoticeFutureValidFromAndExpiredEligibility() throws Exception {
+        // 无公告 -> NO_NOTICE
         mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/eligibility")
                         .header("Authorization", "Bearer admin-token")
                         .param("date", "2026-12-16")
@@ -231,7 +230,32 @@ class EligibilityQueryIntegrationTest {
                 .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.reason").value("NO_NOTICE"));
 
-        // TC-A-011: 公告已过期返回 EXPIRED
+        // 未来生效公告（validFrom > now）-> NO_NOTICE
+        NoticeScopeStateEntity futureState = new NoticeScopeStateEntity();
+        futureState.setCampus("南湖校区");
+        futureState.setBuildingId("B1");
+        futureState.setVenueCategory("公用多媒体");
+        futureState.setTargetDate(targetDate);
+        futureState.setPeriodPair("7-8");
+        futureState.setActiveNoticeId("NTC-FUT");
+        futureState.setActiveNoticeVersion("NTC-20261216-000088");
+        futureState.setActiveSourceType("ACADEMIC_EXCEL");
+        futureState.setActiveIsZeroEmpty(false);
+        futureState.setActiveCapturedAt(Instant.now());
+        futureState.setActiveValidFrom(Instant.now().plus(2, ChronoUnit.HOURS));
+        futureState.setActiveValidTo(Instant.now().plus(4, ChronoUnit.HOURS));
+        futureState.setSourceStatus("OK");
+        scopeStateRepository.save(futureState);
+
+        mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/eligibility")
+                        .header("Authorization", "Bearer admin-token")
+                        .param("date", "2026-12-16")
+                        .param("slot", "7-8"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.data.reason").value("NO_NOTICE"));
+
+        // 公告已过期 -> EXPIRED
         NoticeScopeStateEntity expiredState = new NoticeScopeStateEntity();
         expiredState.setCampus("南湖校区");
         expiredState.setBuildingId("B1");

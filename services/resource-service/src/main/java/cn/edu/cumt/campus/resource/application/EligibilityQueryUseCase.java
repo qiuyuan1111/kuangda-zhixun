@@ -14,9 +14,13 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeS
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.RoomSlotEligibilityRepository;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -24,10 +28,13 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -36,8 +43,9 @@ public class EligibilityQueryUseCase {
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter SNAPSHOT_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final String DEFAULT_RULE_VERSION = "RULE-2026-V1.0";
+    private static final int MAX_PAGE = 10000;
     private static final Set<String> ELIGIBILITY_ALLOWED_ROLES = Set.of(
-            "SERVICE", "SERVICE_B", "SERVICE_C", "SERVICE_D", "SERVICE_E", "RESOURCE_ADMIN"
+            "SERVICE_B", "SERVICE_C", "SERVICE_D", "SERVICE_E", "RESOURCE_ADMIN"
     );
 
     private final BuildingRepository buildingRepository;
@@ -45,17 +53,20 @@ public class EligibilityQueryUseCase {
     private final NoticeScopeStateRepository scopeStateRepository;
     private final RoomSlotEligibilityRepository roomSlotEligibilityRepository;
     private final OpeningRuleRepository openingRuleRepository;
+    private final ObjectMapper objectMapper;
 
     public EligibilityQueryUseCase(BuildingRepository buildingRepository,
                                    ClassroomRepository classroomRepository,
                                    NoticeScopeStateRepository scopeStateRepository,
                                    RoomSlotEligibilityRepository roomSlotEligibilityRepository,
-                                   OpeningRuleRepository openingRuleRepository) {
+                                   OpeningRuleRepository openingRuleRepository,
+                                   ObjectMapper objectMapper) {
         this.buildingRepository = buildingRepository;
         this.classroomRepository = classroomRepository;
         this.scopeStateRepository = scopeStateRepository;
         this.roomSlotEligibilityRepository = roomSlotEligibilityRepository;
         this.openingRuleRepository = openingRuleRepository;
+        this.objectMapper = objectMapper;
     }
 
     /**
@@ -71,15 +82,21 @@ public class EligibilityQueryUseCase {
         if (date == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "date 参数不能为空");
         }
-        if (page < 1) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "page 必须大于等于 1");
+        if (page < 1 || page > MAX_PAGE) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "page 必须在 1 到 " + MAX_PAGE + " 之间");
         }
         if (pageSize < 1 || pageSize > 100) {
             throw new BizException(ErrorCode.BAD_REQUEST, "pageSize 必须在 1 到 100 之间");
         }
 
-        String periodPair = EligibilityPolicy.mapSlotToPeriodPair(slot);
+        OpeningRuleEntity activeRule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElse(null);
+        String ruleVersion = activeRule != null ? activeRule.getRuleVersion() : DEFAULT_RULE_VERSION;
+        String periodPair = EligibilityPolicy.mapSlotToPeriodPair(slot, parseSlotMapping(activeRule));
+
         String filterBuildingId = (buildingId != null && !buildingId.isBlank()) ? buildingId.trim() : null;
+        if (filterBuildingId != null && filterBuildingId.length() > 16) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "building 参数长度超过上限（16）");
+        }
 
         List<ClassroomEntity> classrooms;
         if (filterBuildingId != null) {
@@ -109,22 +126,30 @@ public class EligibilityQueryUseCase {
                 .stream()
                 .collect(Collectors.toMap(RoomSlotEligibilityEntity::getRoomId, e -> e, (a, b) -> a));
 
-        String ruleVersion = currentRuleVersion();
         Instant now = Instant.now();
-
         List<Map<String, Object>> allItems = new ArrayList<>(classrooms.size());
-        long maxVersionSum = 0L;
+        Map<String, String> snapshotFingerprints = new TreeMap<>();
+        snapshotFingerprints.put("rule", ruleVersion);
+
         for (ClassroomEntity room : classrooms) {
             BuildingEntity building = buildingMap.get(room.getBuildingId());
             String campus = building != null ? building.getCampus() : "南湖校区";
             String buildingName = building != null ? building.getBuildingName() : room.getBuildingId();
             boolean buildingEnabled = building != null && building.isEnabled();
 
-            NoticeScopeStateEntity scopeState = scopeStateMap.get(
-                    scopeKey(campus, room.getBuildingId(), room.getVenueCategory()));
-            if (scopeState != null && scopeState.getVersion() != null) {
-                maxVersionSum += scopeState.getVersion();
+            String sKey = scopeKey(campus, room.getBuildingId(), room.getVenueCategory());
+            NoticeScopeStateEntity scopeState = scopeStateMap.get(sKey);
+            if (scopeState != null) {
+                snapshotFingerprints.putIfAbsent("scope:" + sKey,
+                        scopeState.getVersion() + ":" + scopeState.getSourceStatus() + ":" + scopeState.getActiveNoticeVersion());
             }
+            if (building != null) {
+                snapshotFingerprints.putIfAbsent("bldg:" + building.getBuildingId(),
+                        building.getVersion() + ":" + building.isEnabled());
+            }
+            snapshotFingerprints.put("room:" + room.getRoomId(),
+                    room.getVersion() + ":" + room.isEnabled() + ":" + room.isTemporarilyClosed());
+
             RoomSlotEligibilityEntity slotElig = roomEligMap.get(room.getRoomId());
             boolean listedAvailable = slotElig != null && slotElig.isListedAvailable();
 
@@ -180,10 +205,7 @@ public class EligibilityQueryUseCase {
         int toIndex = Math.min(fromIndex + pageSize, total);
         List<Map<String, Object>> pagedItems = allItems.subList(fromIndex, toIndex);
 
-        String snapshotVersion = String.format("SNAP-%s-%s-%05d",
-                SNAPSHOT_DATE_FMT.format(date),
-                periodPair.replace("-", ""),
-                maxVersionSum);
+        String snapshotVersion = computeSnapshotVersion(date, periodPair, snapshotFingerprints);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", pagedItems);
@@ -201,14 +223,18 @@ public class EligibilityQueryUseCase {
     @Transactional(readOnly = true)
     public Map<String, Object> getRoomEligibility(String roomId, LocalDate date, String slot) {
         requireEligibilityCaller();
-        if (roomId == null || roomId.isBlank()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "roomId 不能为空");
+        if (roomId == null || roomId.isBlank() || roomId.trim().length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "roomId 不能为空且长度不超过 64");
         }
         if (date == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "date 参数不能为空");
         }
 
-        String periodPair = EligibilityPolicy.mapSlotToPeriodPair(slot);
+        OpeningRuleEntity activeRule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElse(null);
+        String ruleVersion = activeRule != null ? activeRule.getRuleVersion() : DEFAULT_RULE_VERSION;
+        String periodPair = EligibilityPolicy.mapSlotToPeriodPair(slot, parseSlotMapping(activeRule));
+        String normalizedSlot = slot.trim().toUpperCase(Locale.ROOT);
+
         ClassroomEntity room = classroomRepository.findByRoomId(roomId.trim())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "教室不存在: " + roomId));
         BuildingEntity building = buildingRepository.findByBuildingId(room.getBuildingId())
@@ -239,12 +265,12 @@ public class EligibilityQueryUseCase {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("roomId", room.getRoomId());
         detail.put("date", date.toString());
-        detail.put("slot", slot.trim());
+        detail.put("slot", normalizedSlot);
         detail.put("periodPair", periodPair);
         detail.put("eligibility", decision.eligibility());
         detail.put("reason", decision.reason());
         detail.put("noticeVersion", decision.noticeVersion());
-        detail.put("ruleVersion", currentRuleVersion());
+        detail.put("ruleVersion", ruleVersion);
         detail.put("validFrom", formatInstant(decision.validFrom()));
         detail.put("validTo", formatInstant(decision.validTo()));
         return detail;
@@ -257,10 +283,50 @@ public class EligibilityQueryUseCase {
         }
     }
 
-    private String currentRuleVersion() {
-        return openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc()
-                .map(OpeningRuleEntity::getRuleVersion)
-                .orElse(DEFAULT_RULE_VERSION);
+    private Map<String, String> parseSlotMapping(OpeningRuleEntity rule) {
+        if (rule == null || rule.getSlotMappingJson() == null || rule.getSlotMappingJson().isBlank()) {
+            return Map.of();
+        }
+        try {
+            JsonNode root = objectMapper.readTree(rule.getSlotMappingJson());
+            JsonNode doubleSlots = root.path("doubleSlots");
+            if (!doubleSlots.isObject() || doubleSlots.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, String> map = new HashMap<>();
+            doubleSlots.fields().forEachRemaining(entry -> {
+                String pair = entry.getKey().trim().toUpperCase(Locale.ROOT);
+                map.put(pair, pair);
+                JsonNode slots = entry.getValue().path("slots");
+                if (slots.isArray()) {
+                    for (JsonNode s : slots) {
+                        if (s.isTextual()) {
+                            map.put(s.asText().trim().toUpperCase(Locale.ROOT), pair);
+                        }
+                    }
+                }
+            });
+            return map;
+        } catch (Exception ignored) {
+            return Map.of();
+        }
+    }
+
+    private static String computeSnapshotVersion(LocalDate date, String periodPair, Map<String, String> fingerprints) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, String> e : fingerprints.entrySet()) {
+                sb.append(e.getKey()).append('=').append(e.getValue()).append(';');
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            String digest = HexFormat.of().formatHex(md.digest(sb.toString().getBytes(StandardCharsets.UTF_8)));
+            return String.format("SNAP-%s-%s-%s",
+                    SNAPSHOT_DATE_FMT.format(date),
+                    periodPair.replace("-", ""),
+                    digest.substring(0, 12).toUpperCase(Locale.ROOT));
+        } catch (Exception e) {
+            throw new IllegalStateException("计算 snapshotVersion 失败", e);
+        }
     }
 
     private static String scopeKey(String campus, String buildingId, String venueCategory) {
