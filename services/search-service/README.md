@@ -16,3 +16,13 @@
 - 分层有效期：查询日期为当日的近实时缓存 60 秒（`campus.search.cache.hot-near-ttl-seconds`），未来日期的同日远期缓存 900 秒（`campus.search.cache.hot-far-ttl-seconds`）。
 - 仅当全部候选为 `FRESH` 且可推荐空座已知时才写入热点缓存；降级、未知、监测过期结果不缓存，并在命中时按监测有效时限（`monitor.fresh-threshold-seconds`）校验过期条目的即时失效。
 - 缓存是进程内事件，不落库、不延长 A 资格或 B 监测的有效期；多实例各自独立。
+
+## 可推荐空座与监测时效（US-C-003 / IF-C-01）
+
+- 可推荐空座数 `recommendableFree` 逐座统计：仅计入 B 有效（`valid=true`）且状态为 `AVAILABLE`、且 E 限制快照中未标记暂停推荐（`restricted=true`）的座位；`OCCUPIED`、`RESERVED_BY_ITEM`、`UNKNOWN`、无效座位、被 E 暂停的座位均不计入。
+- 统一有效期 T 默认 90 秒（`campus.search.monitor.fresh-threshold-seconds`）：状态年龄 = 当前时间 − 最近有效 `captureTime`。`age < 0`（时钟回拨）或 `age > T` 即失效；`age == T` 仍视为有效（`FRESH`）。
+- `stale` 三态与展示口径：
+  - `FRESH`：`recommendableFree` 为非负整数，`latestCaptureTime` 为最近有效采集时刻；
+  - `EXPIRED`：监测超龄、帧为空或全部座位无效，`recommendableFree=null`，保留原 `latestCaptureTime` 供展示“已过期”；
+  - `UNKNOWN`：无监测快照、B 不可读、全部有效座位状态未知、E 不可读或 E 布局版本与 B 帧不一致，`recommendableFree=null`；有采集时刻时保留原值。
+- 未知与过期不折算为 0；`minFree > 0` 时 `null` 按不满足筛选处理。读取旧快照不刷新采集时间，缓存不延长资格与监测有效期。

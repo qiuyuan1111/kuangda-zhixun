@@ -127,7 +127,7 @@ public class CandidateQueryService {
         // US-C-002 热点查询缓存：以（日期、时段、教学楼）为键，缓存“资格过滤 + 逐座评估”后的候选基线；
         // minFree / sort / page / pageSize 每次在该基线上重新派生，筛选面板联动刷新不重复访问 A/B/E。
         String hotKey = hotKey(query);
-        TtlCache<String, CachedCandidateProjection> hotCache = hotCacheFor(query.date());
+        ProjectionCache<String, CachedCandidateProjection> hotCache = hotCacheFor(query.date());
         Optional<CachedCandidateProjection> cachedProjection = hotCache.get(hotKey);
         if (cachedProjection.isPresent() && isProjectionStillFresh(cachedProjection.get(), now, freshThreshold)) {
             return deriveResult(query, cachedProjection.get().candidates(),
@@ -217,7 +217,7 @@ public class CandidateQueryService {
                 + "|" + (query.building() == null ? "" : query.building().trim());
     }
 
-    private TtlCache<String, CachedCandidateProjection> hotCacheFor(LocalDate date) {
+    private ProjectionCache<String, CachedCandidateProjection> hotCacheFor(LocalDate date) {
         return date.equals(LocalDate.now()) ? hotNearCache : hotFarCache;
     }
 
@@ -386,6 +386,13 @@ public class CandidateQueryService {
             return (V) awaitShared(existing);
         }
         try {
+            // 拿到 single-flight 槽位后复查缓存：上一个 loader 可能刚在“本次 cache.get 未命中”
+            // 与此处 putIfAbsent 之间完成写入并移除了 in-flight 记录，避免重复访问上游。
+            Optional<V> recheck = cache.get(key);
+            if (recheck.isPresent()) {
+                created.complete(recheck.get());
+                return recheck.get();
+            }
             V value = loader.get();
             if (value != null) {
                 cache.put(key, value);

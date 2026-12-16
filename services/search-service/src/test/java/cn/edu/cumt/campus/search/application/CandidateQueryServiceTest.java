@@ -180,6 +180,28 @@ class CandidateQueryServiceTest {
     }
 
     @Test
+    void mixedSeatStatesCountOnlyValidAvailableAndUnrestrictedSeats() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.now().minusSeconds(5);
+        monitor.frames.put("J1-306", new MonitorFrame("J1-306", 1, capture, List.of(
+                new SeatState("P1", SeatState.AVAILABLE, true),
+                new SeatState("P2", SeatState.AVAILABLE, true),
+                new SeatState("P3", SeatState.AVAILABLE, false),
+                new SeatState("P4", SeatState.OCCUPIED, true),
+                new SeatState("P5", SeatState.RESERVED_BY_ITEM, true),
+                new SeatState("P6", SeatState.UNKNOWN, true)
+        )));
+        governance.restricted.add("P1");
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        RoomCandidate c = result.items().get(0);
+        assertEquals(1, c.recommendableFree(), "仅 P2 计入：P1 被 E 暂停，P3 无效，其余非可用");
+        assertEquals(StaleState.FRESH, c.stale());
+        assertEquals(capture, c.latestCaptureTime().toInstant());
+        assertTrue(c.sortRule() != null && c.sortRule().contains("空座数降序"), "列表项需注明排序依据");
+    }
+
+    @Test
     void eligibilityOutageReturns50301StyleBizException() {
         resource.fail = true;
         BizException ex = assertThrows(BizException.class,
@@ -484,6 +506,7 @@ class CandidateQueryServiceTest {
 
     private static class FakeGovernance implements GovernanceQueryPort {
         boolean fail;
+        java.util.Set<String> restricted = new java.util.HashSet<>();
         final AtomicInteger calls = new AtomicInteger();
 
         @Override
@@ -492,7 +515,10 @@ class CandidateQueryServiceTest {
             if (fail) {
                 throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("E down");
             }
-            return new RestrictionSnapshot(roomId, layoutVersion, 1, List.of());
+            List<cn.edu.cumt.campus.search.domain.model.RestrictionItem> items = restricted.stream()
+                    .map(pos -> new cn.edu.cumt.campus.search.domain.model.RestrictionItem(pos, true, "MAINTENANCE"))
+                    .toList();
+            return new RestrictionSnapshot(roomId, layoutVersion, 1, items);
         }
     }
 }

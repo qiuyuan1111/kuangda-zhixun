@@ -113,4 +113,95 @@ class SeatAvailabilityPolicyTest {
         assertEquals("SEAT_STATE_UNKNOWN", ev.reason());
         assertNotNull(ev.latestCaptureTime());
     }
+
+    @Test
+    void ageExactlyAtThresholdIsStillFresh() {
+        // E2：状态年龄 = now − captureTime = T（90 秒）仍在统一有效期内。
+        MonitorFrame f = frame(NOW.minusSeconds(90), seats(new SeatState("P1", SeatState.AVAILABLE, true)));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f, new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertEquals(1, ev.recommendableFree());
+        assertEquals(StaleState.FRESH, ev.stale());
+        assertNull(ev.reason());
+        assertEquals(NOW.minusSeconds(90), ev.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void ageOneSecondBeyondThresholdExpiresAndKeepsCaptureTime() {
+        // E3：年龄 91 秒超龄失效，仍保留最近有效采集时间，空座为 null。
+        Instant capture = NOW.minusSeconds(91);
+        MonitorFrame f = frame(capture, seats(new SeatState("P1", SeatState.AVAILABLE, true)));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f, new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertNull(ev.recommendableFree());
+        assertEquals(StaleState.EXPIRED, ev.stale());
+        assertEquals(capture, ev.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void captureTimeMissingIsUnknownAndNull() {
+        MonitorFrame f = frame(null, seats(new SeatState("P1", SeatState.AVAILABLE, true)));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f, new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertNull(ev.recommendableFree());
+        assertEquals(StaleState.UNKNOWN, ev.stale());
+        assertEquals("MONITOR_CAPTURE_MISSING", ev.reason());
+        assertNull(ev.latestCaptureTime());
+    }
+
+    @Test
+    void allSeatsInvalidOrEmptyExpireAndKeepCaptureTime() {
+        Instant capture = NOW.minusSeconds(5);
+        // E5：全部 valid=false → 过期，保留采集时刻。
+        MonitorFrame allInvalid = frame(capture, seats(
+                new SeatState("P1", SeatState.AVAILABLE, false),
+                new SeatState("P2", SeatState.OCCUPIED, false)
+        ));
+        SeatEvaluation invalid = SeatAvailabilityPolicy.evaluate(allInvalid,
+                new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertNull(invalid.recommendableFree());
+        assertEquals(StaleState.EXPIRED, invalid.stale());
+        assertEquals(capture, invalid.latestCaptureTime().toInstant());
+
+        MonitorFrame empty = frame(capture, List.of());
+        SeatEvaluation none = SeatAvailabilityPolicy.evaluate(empty,
+                new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertNull(none.recommendableFree());
+        assertEquals(StaleState.EXPIRED, none.stale());
+        assertEquals(capture, none.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void restrictionLayoutMismatchIsUnknownAndKeepsCaptureTime() {
+        // E7：E 限制快照布局版本与 B 帧不一致 → 未知，保留采集时刻。
+        Instant capture = NOW.minusSeconds(5);
+        MonitorFrame f = frame(capture, seats(new SeatState("P1", SeatState.AVAILABLE, true)));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f,
+                new RestrictionSnapshot("J1-305", 2, 1, List.of()), false, NOW, T);
+        assertNull(ev.recommendableFree());
+        assertEquals(StaleState.UNKNOWN, ev.stale());
+        assertEquals("RESTRICTION_LAYOUT_MISMATCH", ev.reason());
+        assertEquals(capture, ev.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void futureCaptureTimeIsTreatedAsExpired() {
+        // E9：采集时刻晚于当前时间（时钟回拨）→ 不得当作有效，按过期处理。
+        MonitorFrame f = frame(NOW.plusSeconds(5), seats(new SeatState("P1", SeatState.AVAILABLE, true)));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f, new RestrictionSnapshot("J1-305", 3, 1, List.of()), false, NOW, T);
+        assertNull(ev.recommendableFree());
+        assertEquals(StaleState.EXPIRED, ev.stale());
+    }
+
+    @Test
+    void restrictedSeatIsExcludedFromCount() {
+        // E 明确暂停推荐的座位不计入可推荐空座，其余可用座位正常计数。
+        MonitorFrame f = frame(NOW.minusSeconds(5), seats(
+                new SeatState("P1", SeatState.AVAILABLE, true),
+                new SeatState("P2", SeatState.AVAILABLE, true),
+                new SeatState("P3", SeatState.AVAILABLE, true)
+        ));
+        RestrictionSnapshot r = new RestrictionSnapshot("J1-305", 3, 1,
+                List.of(new RestrictionItem("P1", true, "MAINTENANCE")));
+        SeatEvaluation ev = SeatAvailabilityPolicy.evaluate(f, r, false, NOW, T);
+        assertEquals(2, ev.recommendableFree());
+        assertEquals(StaleState.FRESH, ev.stale());
+    }
 }
