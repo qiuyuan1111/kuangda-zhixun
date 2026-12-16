@@ -300,16 +300,22 @@ public class NoticeReviewUseCase {
 
         if (matchedRoom == null) {
             row.setMatchedRoomId(null);
+            row.setHasCapacityDiff(false);
+            row.setLayoutCapacitySnapshot(null);
             row.setRowStatus("ERROR");
             row.setErrorField("VENUE_NAME");
             row.setErrorReason("在当前楼栋与场地类别范围内无法匹配教室");
         } else if (duplicate) {
             row.setMatchedRoomId(matchedRoom.getRoomId());
+            row.setHasCapacityDiff(false);
+            row.setLayoutCapacitySnapshot(null);
             row.setRowStatus("ERROR");
             row.setErrorField("DUPLICATE_ROOM");
             row.setErrorReason("同一清单中重复出现教室: " + matchedRoom.getRoomId());
         } else if (row.getAcademicSeatCount() == null || row.getAcademicSeatCount() < 0) {
             row.setMatchedRoomId(matchedRoom.getRoomId());
+            row.setHasCapacityDiff(false);
+            row.setLayoutCapacitySnapshot(null);
             row.setRowStatus("ERROR");
             row.setErrorField("SEAT_COUNT");
             row.setErrorReason("座位数缺失或非合法非负整数");
@@ -351,19 +357,19 @@ public class NoticeReviewUseCase {
             throw new IllegalStateException("序列化差异摘要失败", e);
         }
 
-        // 重算整单错误数、容量差数、空列表标记、差异摘要与内容摘要（@Version 单次递增 reviewVersion）
+        // 重算整单错误数、容量差数、空列表标记、差异摘要与统一内容摘要（@Version 单次递增 reviewVersion）
         int unresolved = (int) allRows.stream().filter(r -> "ERROR".equals(r.getRowStatus())).count();
         int capDiff = (int) allRows.stream().filter(NoticeDetailEntity::isHasCapacityDiff).count();
         long validCount = allRows.stream().filter(r -> !"REMOVED".equals(r.getRowStatus())).count();
-        StringBuilder canonical = new StringBuilder();
-        allRows.stream()
-                .filter(r -> !"REMOVED".equals(r.getRowStatus()) && r.getMatchedRoomId() != null)
-                .sorted(Comparator.comparing(NoticeDetailEntity::getMatchedRoomId))
-                .forEach(r -> canonical.append(r.getMatchedRoomId()).append(":").append(r.getAcademicSeatCount()).append(";"));
         notice.setUnresolvedErrorCount(unresolved);
         notice.setCapacityDiffCount(capDiff);
         notice.setZeroEmptyList(validCount == 0);
-        notice.setContentSha256(LocalObjectStorageAdapter.sha256Hex(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+        notice.setContentSha256(cn.edu.cumt.campus.resource.domain.policy.NoticeContentHash.compute(
+                allRows.stream()
+                        .map(r -> new cn.edu.cumt.campus.resource.domain.policy.NoticeContentHash.RowEntry(
+                                r.getRowStatus(), r.getMatchedRoomId(), r.getAcademicSeatCount()))
+                        .toList()
+        ));
         notice.setDiffSummaryJson(diffJson);
         notice.setUpdatedAt(now);
         NoticeEntity savedNotice = noticeRepository.saveAndFlush(notice);

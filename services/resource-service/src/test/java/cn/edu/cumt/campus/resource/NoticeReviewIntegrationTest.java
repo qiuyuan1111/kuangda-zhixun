@@ -206,11 +206,16 @@ class NoticeReviewIntegrationTest {
         assertThat(payload.has("venueCategory")).isFalse();
         assertThat(payload.has("periodPair")).isFalse();
 
-        // IF-A-10c 授权下载原件
+        // IF-A-10c 授权下载原件 & 不存在公告返回 404
         mockMvc.perform(get("/api/v1/resource/notices/" + noticeId + "/original")
                         .header("Authorization", "Bearer admin-token"))
                 .andExpect(status().isOk())
                 .andExpect(header().exists("Content-Disposition"));
+
+        mockMvc.perform(get("/api/v1/resource/notices/NTC-NOT-EXISTS/original")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(40401));
     }
 
     @Test
