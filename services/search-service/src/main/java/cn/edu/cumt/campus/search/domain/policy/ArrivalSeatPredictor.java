@@ -43,19 +43,22 @@ public final class ArrivalSeatPredictor {
     public static String horizon(Instant arrival, Instant now) {
         Instant safeNow = now == null ? Instant.now() : now;
         Instant safeArrival = arrival == null ? safeNow : arrival;
+        LocalDate arrivalDate = safeArrival.atZone(CAMPUS_ZONE).toLocalDate();
+        LocalDate nowDate = safeNow.atZone(CAMPUS_ZONE).toLocalDate();
+        if (!arrivalDate.equals(nowDate)) {
+            return ArrivalSeatPrediction.OUT_OF_RANGE;
+        }
         Duration diff = Duration.between(safeNow, safeArrival);
         if (diff.isNegative()) {
             diff = Duration.ZERO;
         }
-        if (diff.getSeconds() <= REALTIME_MAX_SECONDS) {
+        if (diff.compareTo(Duration.ofSeconds(REALTIME_MAX_SECONDS)) <= 0) {
             return ArrivalSeatPrediction.REALTIME;
         }
-        LocalDate arrivalDate = safeArrival.atZone(CAMPUS_ZONE).toLocalDate();
-        LocalDate nowDate = safeNow.atZone(CAMPUS_ZONE).toLocalDate();
-        if (!arrivalDate.equals(nowDate) || diff.getSeconds() > SAME_DAY_MAX_SECONDS) {
-            return ArrivalSeatPrediction.OUT_OF_RANGE;
+        if (diff.compareTo(Duration.ofSeconds(SAME_DAY_MAX_SECONDS)) <= 0) {
+            return ArrivalSeatPrediction.SAME_DAY;
         }
-        return ArrivalSeatPrediction.SAME_DAY;
+        return ArrivalSeatPrediction.OUT_OF_RANGE;
     }
 
     public static ArrivalSeatPrediction predict(Integer freeSeatNow,
