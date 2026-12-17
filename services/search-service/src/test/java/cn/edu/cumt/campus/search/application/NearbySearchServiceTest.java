@@ -367,6 +367,81 @@ class NearbySearchServiceTest {
     }
 
     @Test
+    void sameBuildingOnlyAllArrivalChecksTimeoutReturns50301() {
+        properties.getQuery().setTotalBudgetMs(200);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalDelays.put("J1-101", 2000L);
+
+        BizException ex = assertThrows(BizException.class, () -> service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE));
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
+                "仅查本楼且唯一候选 IF-A-02 复核超时、无可用结果时返回 50301，不得返回 200 空列表");
+    }
+
+    @Test
+    void partialArrivalCheckTimeoutKeepsUsableResult() {
+        properties.getQuery().setTotalBudgetMs(300);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalDelays.put("J1-101", 2000L);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-201", 4);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+
+        assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "部分复核超时但已有可用复核结论时，保留可用候选而非整体 50301");
+    }
+
+    @Test
+    void partialArrivalCheckTimeoutWithoutUsableResultReturnsEmpty() {
+        properties.getQuery().setTotalBudgetMs(300);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalDelays.put("J1-101", 2000L);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.UNAVAILABLE);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+
+        assertTrue(result.items().isEmpty(), "部分超时且其余教室明确不可用时返回空候选（非全部不可读，不返回 50301）");
+        assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList());
+        assertEquals(2, resource.arrivalChecks.size());
+    }
+
+    @Test
+    void allExplicitArrivalUnavailableReturnsEmptyNot50301() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.UNAVAILABLE);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.UNAVAILABLE);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+
+        assertTrue(result.items().isEmpty(), "全部教室均明确不可用返回 200 空候选，不得返回 50301");
+        assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList());
+        assertEquals(2, resource.arrivalChecks.size());
+    }
+
+    @Test
     void travelModeControlsBuildingOrderAndSameBuildingOnlySkipsComparison() {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
@@ -544,6 +619,7 @@ class NearbySearchServiceTest {
         final List<ArrivalCheck> arrivalChecks = new CopyOnWriteArrayList<>();
         final Set<String> arrivalFailures = ConcurrentHashMap.newKeySet();
         final Map<String, String> arrivalRoomIdOverrides = new ConcurrentHashMap<>();
+        final Map<String, Long> arrivalDelays = new ConcurrentHashMap<>();
 
         @Override
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
@@ -569,6 +645,15 @@ class NearbySearchServiceTest {
         public Optional<RoomEligibility> getRoomEligibility(String roomId, LocalDate date, String slot,
                                                             String traceId) {
             arrivalChecks.add(new ArrivalCheck(roomId, date, slot));
+            Long delayMs = arrivalDelays.get(roomId);
+            if (delayMs != null && delayMs > 0) {
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return Optional.empty();
+                }
+            }
             if (arrivalFailures.contains(roomId)) {
                 throw new UpstreamUnavailableException("IF-A-02 unavailable for " + roomId);
             }
@@ -595,7 +680,8 @@ class NearbySearchServiceTest {
             for (int i = 0; i < count; i++) {
                 seats.add(new SeatState("P" + i, SeatState.AVAILABLE, true));
             }
-            return Optional.of(new MonitorFrame(roomId, 1, Instant.now(), seats));
+            // 监测帧采集时间必须早于 query 捕获的 now，否则跨毫秒边界时 age 为负会被判为 MONITOR_EXPIRED。
+            return Optional.of(new MonitorFrame(roomId, 1, Instant.now().minusSeconds(1), seats));
         }
     }
 

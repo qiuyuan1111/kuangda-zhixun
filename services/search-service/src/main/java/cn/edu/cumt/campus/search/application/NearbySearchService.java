@@ -487,36 +487,47 @@ public class NearbySearchService {
             futures.add(callRunner.submit(() -> checkArrivalEligibility(room.roomId(), arrival, traceId)));
         }
         List<RoomEligibility> result = new ArrayList<>();
-        int upstreamUnavailable = 0;
+        int unconfirmed = 0;
         for (int i = 0; i < rooms.size(); i++) {
             Future<Boolean> future = futures.get(i);
             long remaining = deadlineNanos - System.nanoTime();
             boolean allowed = false;
-            if (remaining > 0L) {
-                try {
-                    allowed = Boolean.TRUE.equals(future.get(remaining, TimeUnit.NANOSECONDS));
-                } catch (TimeoutException | CancellationException ex) {
+            try {
+                Boolean checked;
+                if (remaining > 0L) {
+                    checked = future.get(remaining, TimeUnit.NANOSECONDS);
+                } else if (future.isDone()) {
+                    // 总预算已耗尽但该教室已取得结论：仍收集结果，避免误丢弃已完成的可读复核。
+                    checked = future.get();
+                } else {
                     future.cancel(true);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    future.cancel(true);
-                } catch (ExecutionException ex) {
-                    if (ex.getCause() instanceof UpstreamUnavailableException) {
-                        upstreamUnavailable++;
-                        log.warn("nearby_arrival_eligibility_upstream_error traceId={} roomId={} error={}",
-                                traceId, rooms.get(i).roomId(), ex.getCause().getClass().getSimpleName());
-                    }
-                    allowed = false;
+                    unconfirmed++;
+                    continue;
                 }
-            } else {
+                allowed = Boolean.TRUE.equals(checked);
+            } catch (TimeoutException | CancellationException ex) {
                 future.cancel(true);
+                unconfirmed++;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                unconfirmed++;
+            } catch (ExecutionException ex) {
+                // IF-A-02 不可读与等待超时/取消/预算耗尽都属于“未取得资格结论”，
+                // 与返回 UNAVAILABLE/empty 的“明确不可用”分开统计。
+                unconfirmed++;
+                Throwable cause = ex.getCause();
+                log.warn("nearby_arrival_eligibility_upstream_error traceId={} roomId={} error={}",
+                        traceId, rooms.get(i).roomId(),
+                        cause == null ? "null" : cause.getClass().getSimpleName());
+                allowed = false;
             }
             if (allowed) {
                 result.add(rooms.get(i));
             }
         }
-        if (result.isEmpty() && !rooms.isEmpty() && upstreamUnavailable == rooms.size()) {
-            // IF-A-02 对全部候选均不可读：无法确认到达时刻资格，按契约 50301，不得伪装成“无候选”的 200 items=[]。
+        if (result.isEmpty() && !rooms.isEmpty() && unconfirmed == rooms.size()) {
+            // 全部候选均未取得到达时刻资格结论且无可用结果：按契约 50301，不得伪装成“无候选”的 200 items=[]。
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "到达时刻资格复核上游不可用");
         }
         return result;
