@@ -230,7 +230,7 @@ public class NearbySearchService {
             throw new BizException(ErrorCode.BAD_REQUEST, "到达时刻无法匹配教学时段");
         }
 
-        List<Reach> ordered = orderedReaches(query, start, startReach, byId, matrix, matrixFresh);
+        List<Reach> ordered = selectReaches(query, start, startReach, byId, matrix, matrixFresh).ordered();
         SearchProperties.Nearby nearbyCfg = properties.getNearby();
         int maxAttempts = query.sameBuildingOnly() ? 1 : Math.max(1, nearbyCfg.getMaxTargetBuildings());
 
@@ -329,27 +329,47 @@ public class NearbySearchService {
         }
     }
 
-    private List<Reach> orderedReaches(NearbyQuery query,
-                                       BuildingBrief start,
-                                       Reach startReach,
-                                       Map<String, BuildingBrief> byId,
-                                       TravelTimeMatrix matrix,
-                                       boolean matrixFresh) {
+    private ReachSelection selectReaches(NearbyQuery query,
+                                         BuildingBrief start,
+                                         Reach startReach,
+                                         Map<String, BuildingBrief> byId,
+                                         TravelTimeMatrix matrix,
+                                         boolean matrixFresh) {
         List<Reach> ordered = new ArrayList<>();
         if (query.sameBuildingOnly()) {
             ordered.add(startReach);
-            return ordered;
+            return new ReachSelection(ordered, false);
         }
+        if (!hasCoordinate(matrix, start.buildingId())) {
+            // 起点缺坐标：按契约仅检索本楼并标估算，不做跨楼比较。
+            ordered.add(startReach);
+            return new ReachSelection(ordered, true);
+        }
+        boolean skippedMissingCandidate = false;
         for (BuildingBrief brief : byId.values()) {
             if (!"TEACHING".equalsIgnoreCase(brief.buildingType())) {
                 continue;
             }
-            ordered.add(brief.buildingId().trim().equals(start.buildingId().trim())
+            Reach reach = brief.buildingId().trim().equals(start.buildingId().trim())
                     ? startReach
-                    : computeReach(start, brief, matrix, matrixFresh, query.travelMode()));
+                    : computeReach(start, brief, matrix, matrixFresh, query.travelMode());
+            if (reach.missingCoordinate()) {
+                // 缺坐标且无矩阵耗时的楼栋无法参与可达比较，跳过以避免 0 分钟伪排序或对未选中楼过度降级。
+                skippedMissingCandidate = true;
+                continue;
+            }
+            ordered.add(reach);
+        }
+        if (ordered.isEmpty()) {
+            // 候选教学楼全部缺坐标：降级为仅本楼并标估算/NO_COORD。
+            ordered.add(startReach);
+            return new ReachSelection(ordered, skippedMissingCandidate);
         }
         ordered.sort(REACH_ORDER);
-        return ordered;
+        return new ReachSelection(ordered, false);
+    }
+
+    private record ReachSelection(List<Reach> ordered, boolean noCoordDegrade) {
     }
 
     private String eligibilityDependencyDigest(Arrival arrival, String traceId, boolean required) {
@@ -412,7 +432,8 @@ public class NearbySearchService {
                                              String traceId,
                                              String versionVector) {
         Reach startReach = computeReach(start, start, matrix, matrixFresh, query.travelMode());
-        List<Reach> ordered = orderedReaches(query, start, startReach, byId, matrix, matrixFresh);
+        ReachSelection selection = selectReaches(query, start, startReach, byId, matrix, matrixFresh);
+        List<Reach> ordered = selection.ordered();
 
         SearchProperties.Nearby nearby = properties.getNearby();
         int maxAttempts = query.sameBuildingOnly() ? 1 : Math.max(1, nearby.getMaxTargetBuildings());
@@ -423,7 +444,9 @@ public class NearbySearchService {
         List<NearbyBuilding> targets = new ArrayList<>();
         List<NearbyRoomItem> items = List.of();
         Set<String> degrade = new LinkedHashSet<>();
-        boolean roomInsufficientSample = false;
+        if (selection.noCoordDegrade()) {
+            degrade.add("NO_COORD");
+        }
         Set<UnavailableScope> unavailableScopes = new LinkedHashSet<>();
         String horizonForExpiry = "SAME_DAY";
         Instant earliestCapture = null;
@@ -516,9 +539,6 @@ public class NearbySearchService {
                         room.roomId(), arrival.date(), arrival.slot(), traceId);
                 ArrivalSeatPrediction prediction = ArrivalSeatPredictor.predict(
                         freeSeatNow, history, now, arrivalInstant);
-                if (ArrivalSeatPrediction.INSUFFICIENT.equals(prediction.seatProbability())) {
-                    roomInsufficientSample = true;
-                }
                 buildingItems.add(new NearbyRoomItem(
                         room.roomId(),
                         room.buildingId(),
@@ -548,8 +568,11 @@ public class NearbySearchService {
             break;
         }
 
-        // 历史样本不足时如实标注 NO_SAMPLE，绝不以默认值补空；数据源可用时由引擎输出 P25/P75 与概率档。
-        if (items.isEmpty() || roomInsufficientSample) {
+        // 历史样本不足时如实标注 NO_SAMPLE，绝不以默认值补空；按截断后的最终候选判断，
+        // 避免仅出现在被截断项中的 INSUFFICIENT 影响最终标注。
+        boolean insufficientSample = items.stream().anyMatch(item ->
+                ArrivalSeatPrediction.INSUFFICIENT.equals(item.seatProbability()));
+        if (items.isEmpty() || insufficientSample) {
             degrade.add("NO_SAMPLE");
         }
         List<String> orderedDegrade = orderDegrade(degrade);
@@ -758,6 +781,14 @@ public class NearbySearchService {
                     .thenComparingInt(r -> r.origin() ? 0 : 1)
                     .thenComparingInt(Reach::costSeconds)
                     .thenComparing(Reach::buildingId);
+
+    private static boolean hasCoordinate(TravelTimeMatrix matrix, String buildingId) {
+        if (matrix == null || buildingId == null) {
+            return false;
+        }
+        Optional<BuildingGeo> geo = matrix.findBuilding(buildingId);
+        return geo.isPresent() && geo.get().coordinate() != null;
+    }
 
     private Reach computeReach(BuildingBrief start,
                                BuildingBrief dest,
