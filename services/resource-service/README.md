@@ -73,3 +73,11 @@
 - **执行命令**：`mvn test -Dtest=SecurityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
 - **实测结果**：
   - 构造 **25 组**未授权与越权请求（无令牌 / 伪造令牌 `40101`、`STUDENT` 越权访问资格/布局/上传/审核/规则/审计、`COLLECTOR_SVC` 越权审核/改行/停楼、`SERVICE_C` 越权查 `posId` 布局及停用楼栋、`SERVICE_B` 越权读规则、`RESOURCE_ADMIN` 越权登记移交、`SERVICE_E` 越权处置工单 `40301`），**25/25 100% 拦截**，全库 15 张业务表行数、`seat_position`/`notice_scope_state`/`room_slot_eligibility` 等受保护字段与实体版本号**零变更**（401/403 不写业务审计；若后续记录安全审计仅允许 `SECURITY` 类别）。
+
+### TN-A-006（扩展性与零代码改动配置生效验收，关联 `STORY-71287459` / `TASK-71287461`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/ExtensibilityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=ExtensibilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 在不修改任何核心业务代码的前提下，通过配置与管理接口动态新增教学楼 `B6`（`博6`）与新宿舍 `DORM-NEW`、新增教室 `B6-A101`（发布 `5x6=30` 座新布局）与 `B2-C999`，并将开放规则从 `RULE-2026-V1.0` 动态升级扩展晚间 `11-12` 节（`S11`/`S12` -> `11-12`，升级前查 `B6-A101` 的 `S11` 返回 `40001`，升级至 `RULE-2026-V1.1` 后查 `S11` 返回 `200`（`periodPair=11-12`、`reason=NO_NOTICE`）；随后导入并确认 `B2-C999` 的 `3-4` 节公告后查 `S3` 返回 `AVAILABLE`，校历写入亦正常生效），**1/1 通过**。
+  - 已知边界说明：`NoticeUploadUseCase` 内教务明细物理教室号正则目前匹配 `^博[1-5]-`，因此当前自动导入教务 Excel 扩展适用 `B1~B5` 下新增教室（如 `B2-C999`）；若未来扩建 `博6` 并需教务自动采集入表，需同步将正则扩展为可配置或放宽为 `^博[1-9]\\d*-`。
