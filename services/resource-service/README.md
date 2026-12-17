@@ -22,6 +22,8 @@
 | `AUTH_ISSUER` | 空 | 启用 JWKS 时必填，强制校验 JWT `iss` |
 | `AUTH_AUDIENCE` | 空 | 启用 JWKS 时必填，强制校验 JWT `aud`（支持逗号分隔多受众，兼容字符串/数组 `aud`） |
 | `AUTH_JWKS_CACHE_SECONDS` | `300` | JWKS 公钥缓存 TTL（秒） |
+| `AUTH_JWKS_MAX_STALE_SECONDS` | `300` | JWKS 刷新失败时的最大容忍陈旧宽限时长（秒，超时后严拒旧键） |
+| `AUTH_JWKS_FAILURE_BACKOFF_SECONDS` | `30` | JWKS 刷新失败后的退避冷却时间（秒） |
 | `STORAGE_TYPE` | `local` | 归档存储后端：`local`（本地私有目录）或 `obs`（华为云 OBS / MinIO S3 兼容桶） |
 | `STORAGE_LOCAL_ROOT` | `./data/obs` | `local` 模式归档根目录 |
 | `OBS_ENDPOINT` / `OBS_BUCKET` / `OBS_REGION` | 空 / `campus-resource-obs` / `cn-east-3` | `obs` 模式 S3/OBS 接入点、桶名与区域 |

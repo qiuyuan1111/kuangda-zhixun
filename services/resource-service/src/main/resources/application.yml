@@ -49,6 +49,8 @@ campus:
       issuer: ${AUTH_ISSUER:}
       audience: ${AUTH_AUDIENCE:}
       jwks-cache-seconds: ${AUTH_JWKS_CACHE_SECONDS:300}
+      jwks-max-stale-seconds: ${AUTH_JWKS_MAX_STALE_SECONDS:300}
+      jwks-failure-backoff-seconds: ${AUTH_JWKS_FAILURE_BACKOFF_SECONDS:30}
       tokens: {}
     outbox:
       kafka-enabled: ${KAFKA_ENABLED:false}

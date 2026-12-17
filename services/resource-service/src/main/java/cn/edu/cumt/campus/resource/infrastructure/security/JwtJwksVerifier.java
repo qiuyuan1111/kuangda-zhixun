@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.math.BigInteger;
@@ -17,16 +18,17 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -35,7 +37,7 @@ import java.util.stream.Collectors;
  * - 强校验 exp（必填且未过期）、nbf、iat、iss（必填）、aud（必填，支持字符串或数组）；
  * - 支持多角色声明（role / roles 数组）及服务令牌 clientId/sub 角色映射，不因仅取 roles[0] 导致错判；
  * - 严格按 kid 匹配签名公钥（use=sig、alg=RS256），绝不回退任意首键；
- * - 刷新失败具备 30s 退避负缓存，防止认证服务异常时阻塞业务线程；
+ * - 成功刷新时原子替换完整不可变密钥快照；刷新失败按独立退避时间限流，且超过 TTL + jwksMaxStaleSeconds 后严拒旧键；
  * - 日志仅记录异常类型与固定原因，绝不输出令牌或响应片段。
  */
 @Component
@@ -43,21 +45,30 @@ public class JwtJwksVerifier {
 
     private static final Logger log = LoggerFactory.getLogger(JwtJwksVerifier.class);
     private static final long CLOCK_SKEW_SECONDS = 60L;
-    private static final long FAILURE_BACKOFF_SECONDS = 30L;
 
     public record VerifiedClaims(String operatorId, String role, Set<String> roles) {
+    }
+
+    private record JwksSnapshot(Map<String, PublicKey> keys, Instant loadedAt) {
+        private static final JwksSnapshot EMPTY = new JwksSnapshot(Map.of(), Instant.EPOCH);
     }
 
     private final ResourceProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
-    private final Map<String, PublicKey> keyCache = new ConcurrentHashMap<>();
-    private volatile Instant cacheLoadedAt = Instant.EPOCH;
+    private final Clock clock;
+    private volatile JwksSnapshot cacheSnapshot = JwksSnapshot.EMPTY;
     private volatile Instant nextRefreshAllowedAt = Instant.EPOCH;
 
+    @Autowired
     public JwtJwksVerifier(ResourceProperties properties, ObjectMapper objectMapper) {
+        this(properties, objectMapper, Clock.systemUTC());
+    }
+
+    public JwtJwksVerifier(ResourceProperties properties, ObjectMapper objectMapper, Clock clock) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.clock = clock;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(3))
                 .build();
@@ -110,7 +121,7 @@ public class JwtJwksVerifier {
             }
 
             JsonNode claims = objectMapper.readTree(Base64.getUrlDecoder().decode(parts[1]));
-            long nowEpoch = Instant.now().getEpochSecond();
+            long nowEpoch = clock.instant().getEpochSecond();
 
             // 1. exp 必填且未过期
             if (!claims.hasNonNull("exp") || !claims.get("exp").isIntegralNumber()
@@ -233,20 +244,36 @@ public class JwtJwksVerifier {
     }
 
     private PublicKey resolveKeyStrict(String kid) {
-        long ttl = Math.max(10L, properties.getAuth().getJwksCacheSeconds());
-        Instant now = Instant.now();
-        boolean expired = now.isAfter(cacheLoadedAt.plusSeconds(ttl));
-        if ((expired || !keyCache.containsKey(kid)) && !now.isBefore(nextRefreshAllowedAt)) {
+        long ttlSeconds = Math.max(10L, properties.getAuth().getJwksCacheSeconds());
+        long maxStaleSeconds = Math.max(0L, properties.getAuth().getJwksMaxStaleSeconds());
+        Instant now = clock.instant();
+        JwksSnapshot snapshot = cacheSnapshot;
+        boolean loaded = snapshot.loadedAt().isAfter(Instant.EPOCH);
+        boolean expired = !loaded || now.isAfter(snapshot.loadedAt().plusSeconds(ttlSeconds));
+        boolean missingKid = !snapshot.keys().containsKey(kid);
+        if ((expired || missingKid) && !now.isBefore(nextRefreshAllowedAt)) {
             refreshJwks();
+            snapshot = cacheSnapshot;
+            loaded = snapshot.loadedAt().isAfter(Instant.EPOCH);
         }
-        return keyCache.get(kid);
+        if (!loaded) {
+            return null;
+        }
+        Instant hardExpireAt = snapshot.loadedAt().plusSeconds(ttlSeconds + maxStaleSeconds);
+        if (clock.instant().isAfter(hardExpireAt)) {
+            log.warn("JWKS cache exceeded max stale window loadedAt={} hardExpireAt={}",
+                    snapshot.loadedAt(), hardExpireAt);
+            return null;
+        }
+        return snapshot.keys().get(kid);
     }
 
     private synchronized void refreshJwks() {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         if (now.isBefore(nextRefreshAllowedAt)) {
             return;
         }
+        long failureBackoffSeconds = Math.max(1L, properties.getAuth().getJwksFailureBackoffSeconds());
         try {
             String jwksUri = properties.getAuth().getJwksUri().trim();
             HttpRequest req = HttpRequest.newBuilder()
@@ -256,17 +283,17 @@ public class JwtJwksVerifier {
                     .build();
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() != 200) {
-                nextRefreshAllowedAt = Instant.now().plusSeconds(FAILURE_BACKOFF_SECONDS);
+                nextRefreshAllowedAt = clock.instant().plusSeconds(failureBackoffSeconds);
                 log.warn("JWKS fetch non-200 status={}", resp.statusCode());
                 return;
             }
             JsonNode root = objectMapper.readTree(resp.body());
             JsonNode keys = root.path("keys");
             if (!keys.isArray()) {
-                nextRefreshAllowedAt = Instant.now().plusSeconds(FAILURE_BACKOFF_SECONDS);
+                nextRefreshAllowedAt = clock.instant().plusSeconds(failureBackoffSeconds);
                 return;
             }
-            Map<String, PublicKey> loaded = new ConcurrentHashMap<>();
+            Map<String, PublicKey> loaded = new HashMap<>();
             KeyFactory kf = KeyFactory.getInstance("RSA");
             for (JsonNode k : keys) {
                 if (!"RSA".equals(k.path("kty").asText(""))) {
@@ -289,15 +316,14 @@ public class JwtJwksVerifier {
                 loaded.put(kid, pub);
             }
             if (!loaded.isEmpty()) {
-                keyCache.clear();
-                keyCache.putAll(loaded);
-                cacheLoadedAt = Instant.now();
-                nextRefreshAllowedAt = cacheLoadedAt.plusSeconds(5L);
+                Instant refreshedAt = clock.instant();
+                cacheSnapshot = new JwksSnapshot(Map.copyOf(loaded), refreshedAt);
+                nextRefreshAllowedAt = refreshedAt.plusSeconds(5L);
             } else {
-                nextRefreshAllowedAt = Instant.now().plusSeconds(FAILURE_BACKOFF_SECONDS);
+                nextRefreshAllowedAt = clock.instant().plusSeconds(failureBackoffSeconds);
             }
         } catch (Exception ex) {
-            nextRefreshAllowedAt = Instant.now().plusSeconds(FAILURE_BACKOFF_SECONDS);
+            nextRefreshAllowedAt = clock.instant().plusSeconds(failureBackoffSeconds);
             log.warn("JWKS refresh failed errorType={}", ex.getClass().getSimpleName());
         }
     }

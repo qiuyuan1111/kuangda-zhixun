@@ -67,6 +67,8 @@ public class ResourceProperties {
         private String issuer = "";
         private String audience = "";
         private long jwksCacheSeconds = 300;
+        private long jwksMaxStaleSeconds = 300;
+        private long jwksFailureBackoffSeconds = 30;
         private Map<String, String> roleAliases = new HashMap<>(Map.of(
                 "COLLECTOR", "COLLECTOR_SVC"
         ));
@@ -87,6 +89,10 @@ public class ResourceProperties {
         public void setAudience(String audience) { this.audience = audience; }
         public long getJwksCacheSeconds() { return jwksCacheSeconds; }
         public void setJwksCacheSeconds(long jwksCacheSeconds) { this.jwksCacheSeconds = jwksCacheSeconds; }
+        public long getJwksMaxStaleSeconds() { return jwksMaxStaleSeconds; }
+        public void setJwksMaxStaleSeconds(long jwksMaxStaleSeconds) { this.jwksMaxStaleSeconds = jwksMaxStaleSeconds; }
+        public long getJwksFailureBackoffSeconds() { return jwksFailureBackoffSeconds; }
+        public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) { this.jwksFailureBackoffSeconds = jwksFailureBackoffSeconds; }
         public Map<String, String> getRoleAliases() { return roleAliases; }
         public void setRoleAliases(Map<String, String> roleAliases) { this.roleAliases = roleAliases; }
         public Map<String, String> getServiceClientRoles() { return serviceClientRoles; }

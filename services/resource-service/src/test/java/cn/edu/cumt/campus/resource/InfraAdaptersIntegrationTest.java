@@ -20,13 +20,17 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -253,6 +257,140 @@ class InfraAdaptersIntegrationTest {
                     .isEqualTo(ErrorCode.BAD_REQUEST);
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void testJwtJwksKeyRotationStaleExpiryAndRecovery() throws Exception {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048);
+        KeyPair kp1 = kpg.generateKeyPair();
+        KeyPair kp2 = kpg.generateKeyPair();
+        RSAPublicKey pub1 = (RSAPublicKey) kp1.getPublic();
+        RSAPublicKey pub2 = (RSAPublicKey) kp2.getPublic();
+
+        String jwksKid1 = objectMapper.writeValueAsString(Map.of(
+                "keys", List.of(Map.of(
+                        "kty", "RSA", "kid", "kid-1", "alg", "RS256", "use", "sig",
+                        "n", unsignedBase64Url(pub1.getModulus()),
+                        "e", unsignedBase64Url(pub1.getPublicExponent())
+                ))
+        ));
+        String jwksKid2 = objectMapper.writeValueAsString(Map.of(
+                "keys", List.of(Map.of(
+                        "kty", "RSA", "kid", "kid-2", "alg", "RS256", "use", "sig",
+                        "n", unsignedBase64Url(pub2.getModulus()),
+                        "e", unsignedBase64Url(pub2.getPublicExponent())
+                ))
+        ));
+
+        AtomicInteger serverStatus = new AtomicInteger(200);
+        AtomicReference<String> serverBody = new AtomicReference<>(jwksKid1);
+        AtomicInteger fetchCount = new AtomicInteger(0);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/auth/jwks", exchange -> {
+            fetchCount.incrementAndGet();
+            int st = serverStatus.get();
+            if (st != 200) {
+                exchange.sendResponseHeaders(st, -1);
+                exchange.close();
+                return;
+            }
+            byte[] body = serverBody.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Instant t0 = Instant.parse("2026-12-16T08:00:00Z");
+            MutableClock clock = new MutableClock(t0);
+
+            ResourceProperties props = new ResourceProperties();
+            props.getAuth().setJwksUri("http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1/auth/jwks");
+            props.getAuth().setIssuer("campus-auth");
+            props.getAuth().setAudience("resource-service");
+            props.getAuth().setJwksCacheSeconds(60L);
+            props.getAuth().setJwksMaxStaleSeconds(30L);
+            props.getAuth().setJwksFailureBackoffSeconds(10L);
+
+            JwtJwksVerifier verifier = new JwtJwksVerifier(props, objectMapper, clock);
+            long expEpoch = t0.plusSeconds(600).getEpochSecond();
+            String jwtKid1 = signRs256(kp1, "kid-1", Map.of(
+                    "sub", "admin-jwks-rot", "role", "RESOURCE_ADMIN",
+                    "iss", "campus-auth", "aud", "resource-service", "exp", expEpoch
+            ));
+            String jwtKid2 = signRs256(kp2, "kid-2", Map.of(
+                    "sub", "admin-jwks-rot", "role", "RESOURCE_ADMIN",
+                    "iss", "campus-auth", "aud", "resource-service", "exp", expEpoch
+            ));
+
+            // 1. t=0s: 首次拉取 kid-1 并验签成功
+            assertThat(verifier.verify(jwtKid1)).isPresent();
+            assertThat(fetchCount.get()).isEqualTo(1);
+
+            // 2. t=65s: TTL(60s) 到期但远端返回 500；仍在 maxStale(30s, 至 90s) 宽限内，允许暂用旧键
+            serverStatus.set(500);
+            clock.setInstant(t0.plusSeconds(65));
+            assertThat(verifier.verify(jwtKid1)).isPresent();
+            assertThat(fetchCount.get()).isEqualTo(2);
+
+            // 3. t=70s: 处于 failureBackoff(10s, 至 75s) 退避冷却内，不重复打远端，仍在宽限内
+            clock.setInstant(t0.plusSeconds(70));
+            assertThat(verifier.verify(jwtKid1)).isPresent();
+            assertThat(fetchCount.get()).isEqualTo(2);
+
+            // 4. t=80s: 退避结束但远端返回空 keys:[]，不得清空现有快照，仍在宽限内
+            serverStatus.set(200);
+            serverBody.set("{\"keys\":[]}");
+            clock.setInstant(t0.plusSeconds(80));
+            assertThat(verifier.verify(jwtKid1)).isPresent();
+            assertThat(fetchCount.get()).isEqualTo(3);
+
+            // 5. t=95s: 超过最长陈旧上限 (60+30=90s) 且远端持续失败，严拒已超期旧公钥 kid-1
+            serverStatus.set(500);
+            clock.setInstant(t0.plusSeconds(95));
+            assertThat(verifier.verify(jwtKid1)).isEmpty();
+            assertThat(fetchCount.get()).isEqualTo(4);
+
+            // 6. t=110s: 退避结束且远端恢复并轮换为 kid-2，原子替换完整缓存：kid-2 通过，旧 kid-1 保持拒绝
+            serverStatus.set(200);
+            serverBody.set(jwksKid2);
+            clock.setInstant(t0.plusSeconds(110));
+            assertThat(verifier.verify(jwtKid2)).isPresent();
+            assertThat(fetchCount.get()).isEqualTo(5);
+            assertThat(verifier.verify(jwtKid1)).isEmpty();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> current;
+
+        private MutableClock(Instant initial) {
+            this.current = new AtomicReference<>(initial);
+        }
+
+        void setInstant(Instant next) {
+            this.current.set(next);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneId.of("UTC");
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current.get();
         }
     }
 
