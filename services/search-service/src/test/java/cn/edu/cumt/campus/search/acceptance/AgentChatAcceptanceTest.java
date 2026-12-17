@@ -413,6 +413,130 @@ class AgentChatAcceptanceTest {
                 second.event("delta").data().get("text").asText());
     }
 
+    /**
+     * TC-C-017：潮汐四项槽位抽离与缺槽一次一问；全槽位齐备后安全回退普通筛选并保留已识别槽位。
+     */
+    @Test
+    void tcC017_tideSlotsClarifiedOnePerRoundAndKeptOnSafeFallback() throws Exception {
+        SseStream first = chat("明天 S3 附近有空教室吗", "sess-tide-clar-1", "tc-017-tide-1");
+        assertEquals(List.of("session", "clarify", "done"), first.names());
+        assertEquals(1, first.event("clarify").data().get("round").asInt());
+        assertEquals(List.of("START_PLACE"),
+                toTextList(first.event("clarify").data().get("missingSlots")));
+
+        SseStream second = chat("我在宿舍1", "sess-tide-clar-1", "tc-017-tide-2");
+        assertEquals(List.of("session", "clarify", "done"), second.names());
+        assertEquals(2, second.event("clarify").data().get("round").asInt());
+        assertEquals(List.of("ARRIVE_AT"),
+                toTextList(second.event("clarify").data().get("missingSlots")));
+
+        SseStream third = chat("明天 10:00到", "sess-tide-clar-1", "tc-017-tide-3");
+        assertEquals(List.of("session", "fallback", "done"), third.names());
+        JsonNode fallback = third.event("fallback").data();
+        assertEquals("LLM_UNAVAILABLE", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"));
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertEquals("D1", keep.get("startPlace").asText());
+        assertTrue(keep.get("arriveAt").asText().startsWith(TOMORROW + "T10:00"),
+                "arriveAt 应为明天 10:00，实际: " + keep.get("arriveAt").asText());
+        assertNull(third.event("delta"));
+        assertNull(third.event("candidates"));
+        assertEquals("LLM_UNAVAILABLE", audits.get(audits.size() - 1).reason());
+    }
+
+    /**
+     * TC-C-017：同一句抽取四项潮汐槽位（起点、到达时刻、限本楼、步行上限）并安全回退，不编造距离/空座数值。
+     */
+    @Test
+    void tcC017_allTideSlotsExtractedWithoutFabricatedNumbers() throws Exception {
+        SseStream stream = chat("明天 S3 我在宿舍1 10:00到 附近 限本楼 步行最多10分钟", null, "tc-017-all-1");
+
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("LLM_UNAVAILABLE", fallback.get("reason").asText());
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertEquals("D1", keep.get("startPlace").asText());
+        assertTrue(keep.get("arriveAt").asText().startsWith(TOMORROW + "T10:00"));
+        assertTrue(keep.get("sameBuildingOnly").asBoolean());
+        assertEquals(10, keep.get("walkLimit").asInt());
+        assertNull(stream.event("delta"), "安全回退不得输出解释文本/编造数值");
+        assertNull(stream.event("candidates"), "无白名单潮汐工具结果时不得输出候选");
+        assertFalse(fallback.get("message").asText().matches(".*\\d.*"), "回退文案不得出现编造数字");
+        assertEquals("LLM_UNAVAILABLE", audits.get(audits.size() - 1).reason());
+    }
+
+    /**
+     * TC-C-017：解释文本数值与确定性候选结果逐项对账，不出现工具结果之外的数字。
+     */
+    @Test
+    void tcC017_deltaNumbersMatchCandidateToolResult() throws Exception {
+        resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
+        List<SeatState> seats = new ArrayList<>();
+        for (int i = 1; i <= 9; i++) {
+            seats.add(new SeatState(String.format("P-%02d", i), SeatState.AVAILABLE, true));
+        }
+        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1, Instant.now().minusSeconds(5), seats));
+        governance.restrictions.put("J1-305", new RestrictionSnapshot("J1-305", 1, 1, List.of(
+                new RestrictionItem("P-01", true, "暂停推荐"),
+                new RestrictionItem("P-02", true, "暂停推荐"))));
+
+        SseStream stream = chat("明天 S3 教1楼 至少3个空座", null, "tc-017-numbers-1");
+        assertEquals(List.of("session", "delta", "candidates", "done"), stream.names());
+        JsonNode candidates = stream.event("candidates").data().get("items");
+        assertEquals(1, candidates.size());
+        JsonNode top = candidates.get(0);
+        assertEquals("J1-305", top.get("roomId").asText());
+        assertEquals(7, top.get("recommendableFree").asInt());
+
+        String deltaText = stream.event("delta").data().get("text").asText();
+        String expected = "为你找到 " + top.get("building").asText() + " " + top.get("roomNo").asText()
+                + "，现在有 " + top.get("recommendableFree").asInt() + " 个可推荐空座。";
+        assertEquals(expected, deltaText, "解释文本只能引用候选结果中的楼栋/房号/可推荐空座数");
+        assertFalse(deltaText.contains("9"), "不得出现源数据裁剪前的 9 个座位");
+        assertFalse(deltaText.contains("2"), "不得出现暂停推荐座位数等工具未返回数字");
+    }
+
+    /**
+     * TC-C-017：3 秒硬超时回退普通筛选并保留已校验的潮汐槽位；8 秒慢解析器不得阻塞响应超过硬超时。
+     *
+     * <p>说明：耗时断言依赖真实系统时钟与调度余量，执行机高负载时可能存在抖动；下限 2.5s 验证确实等待硬超时，
+     * 上限 8s（小于慢解析器 8s 总耗时）验证未等待完整慢响应。测试支架异步等待上限 10s 仅作为超时保护，
+     * 正常请求完成即返回，不会给其他用例增加固定等待。</p>
+     */
+    @Test
+    void tcC017_threeSecondHardTimeoutFallsBackAndKeepsTideSlots() throws Exception {
+        SseStream clarify = chat("明天 S3 我在宿舍1 附近", "sess-tide-timeout-1", "tc-017-to-1");
+        assertEquals(List.of("session", "clarify", "done"), clarify.names());
+        assertEquals(List.of("ARRIVE_AT"),
+                toTextList(clarify.event("clarify").data().get("missingSlots")));
+
+        properties.getAgent().setParseTimeoutMs(3000);
+        parser.mode = ParserMode.SLOW;
+        parser.slowMillis = 8000L;
+
+        long start = System.nanoTime();
+        SseStream stream = chat("明天 10:00到", "sess-tide-timeout-1", "tc-017-to-2");
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("LLM_TIMEOUT", fallback.get("reason").asText());
+        assertTrue(fallback.get("message").asText().contains("普通筛选"));
+        JsonNode keep = fallback.get("keep");
+        assertEquals(TOMORROW.toString(), keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertEquals("D1", keep.get("startPlace").asText());
+        assertNull(stream.event("delta"));
+        assertNull(stream.event("candidates"));
+        assertEquals("LLM_TIMEOUT", audits.get(audits.size() - 1).reason());
+        assertTrue(elapsedMs >= 2500, "应等待 3 秒硬超时后再回退，实际 " + elapsedMs + "ms");
+        assertTrue(elapsedMs < 8000, "8 秒慢解析器必须在硬超时附近被中断、不得等待完整 8 秒，实际 " + elapsedMs + "ms");
+    }
+
     // ---------------------------------------------------------------------------------------------
     // SSE 请求与解析辅助
     // ---------------------------------------------------------------------------------------------
@@ -432,7 +556,8 @@ class AgentChatAcceptanceTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Type", "text/event-stream;charset=UTF-8"))
                 .andReturn();
-        result.getAsyncResult(5000);
+        // 异步完成等待上限（仅保护慢用例，完成即返回；3s 超时用例需留足调度余量）。
+        result.getAsyncResult(10000);
         mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
         String raw = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
         String contentType = result.getResponse().getContentType();
@@ -546,6 +671,7 @@ class AgentChatAcceptanceTest {
         public List<BuildingBrief> listBuildings(String traceId) {
             listBuildingsCalls++;
             return List.of(
+                    new BuildingBrief("D1", "宿舍1", "DORM"),
                     new BuildingBrief("J1", "教1楼", "TEACHING"),
                     new BuildingBrief("J2", "教2楼", "TEACHING"));
         }
