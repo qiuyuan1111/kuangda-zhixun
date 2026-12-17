@@ -481,6 +481,12 @@ public class GovernanceAndRulesUseCase {
 
     private void verifyCorrectedNoticeMatchesHandover(String correctedNoticeVersion, NoticeErrorHandoverEntity ticket) {
         String trimmedVersion = correctedNoticeVersion.trim();
+        if (ticket.getOrigNoticeVersion() != null
+                && !ticket.getOrigNoticeVersion().isBlank()
+                && ticket.getOrigNoticeVersion().trim().equals(trimmedVersion)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "correctedNoticeVersion 不能与被报错的原公告版本(" + trimmedVersion + ")相同，无须更正请使用 CLOSED_NO_CHANGE");
+        }
         NoticeEntity notice = noticeRepository.findByNoticeVersion(trimmedVersion)
                 .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST,
                         "correctedNoticeVersion 对应公告版本不存在: " + trimmedVersion));

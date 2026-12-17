@@ -333,6 +333,24 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
 
+        // 原公告本身虽为 PUBLISHED 且范围匹配，但与 origNoticeVersion 相同 -> 拒绝并返回 40001
+        saveNoticeFixture("NTC-ID-ORIG-1", "NTC-20261216-000001", "B2", "公用多媒体",
+                LocalDate.of(2026, 12, 16), "3-4", "PUBLISHED");
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-same-orig")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 2,
+                                  "status": "CORRECTED",
+                                  "correctedNoticeVersion": "NTC-20261216-000001",
+                                  "conclusion": "误填原报错公告版本"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
         org.assertj.core.api.Assertions.assertThat(
                 handoverRepository.findByTicketNo("TK-20261216-0001").orElseThrow().getStatus()
         ).isEqualTo("RECEIVED");
