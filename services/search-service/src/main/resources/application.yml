@@ -66,3 +66,19 @@ campus:
       request-timeout-ms: ${ASR_REQUEST_TIMEOUT_MS:1500}
       idempotency-ttl-seconds: ${ASR_IDEMPOTENCY_TTL_SECONDS:600}
       confidence-warning-threshold: ${ASR_CONFIDENCE_WARNING_THRESHOLD:0.60}
+    geo:
+      # C-08 高德地理编码与楼栋耗时矩阵离线预计算：密钥仅环境变量注入，在线查询不调用高德
+      enabled: ${GEO_ENABLED:true}
+      api-base-url: ${AMAP_API_BASE_URL:https://restapi.amap.com}
+      api-key: ${AMAP_WEB_KEY:}
+      geocode-path: ${AMAP_GEOCODE_PATH:/v3/geocode/geo}
+      walking-path: ${AMAP_WALKING_PATH:/v3/direction/walking}
+      bicycling-path: ${AMAP_BICYCLING_PATH:/v3/direction/bicycling}
+      connect-timeout-ms: ${AMAP_CONNECT_TIMEOUT_MS:2000}
+      read-timeout-ms: ${AMAP_READ_TIMEOUT_MS:3000}
+      matrix-refresh-cron: "${GEO_MATRIX_REFRESH_CRON:0 30 3 * * *}"
+      precompute-on-startup: ${GEO_PRECOMPUTE_ON_STARTUP:false}
+      walk-speed-meters-per-minute: ${GEO_WALK_SPEED_M_PER_MIN:80}
+      ride-speed-meters-per-minute: ${GEO_RIDE_SPEED_M_PER_MIN:250}
+      # buildingId -> "lng,lat"（GCJ-02）人工校正坐标；建议经外部配置注入，不提交真实业务配置到仓库
+      manual-coordinates: {}

@@ -20,6 +20,7 @@ public class SearchProperties {
     private Cache cache = new Cache();
     private Agent agent = new Agent();
     private Asr asr = new Asr();
+    private Geo geo = new Geo();
 
     public Auth getAuth() {
         return auth;
@@ -91,6 +92,14 @@ public class SearchProperties {
 
     public void setAsr(Asr asr) {
         this.asr = asr;
+    }
+
+    public Geo getGeo() {
+        return geo;
+    }
+
+    public void setGeo(Geo geo) {
+        this.geo = geo;
     }
 
     public static class Auth {
@@ -486,6 +495,132 @@ public class SearchProperties {
 
         public void setServiceVersion(String serviceVersion) {
             this.serviceVersion = serviceVersion;
+        }
+    }
+
+    /**
+     * C-08 就近检索地理配置：C 按 A IF-A-12 楼栋名称调用高德地理编码取得坐标（GCJ-02），
+     * 步行/骑行路径耗时离线预计算为楼栋耗时矩阵并每日夜间重算，在线查询不调用高德；
+     * 密钥仅由环境变量注入，不写入主配置与日志。
+     */
+    public static class Geo {
+        private boolean enabled = true;
+        private String apiBaseUrl = "https://restapi.amap.com";
+        private String apiKey = "";
+        private String geocodePath = "/v3/geocode/geo";
+        private String walkingPath = "/v3/direction/walking";
+        private String bicyclingPath = "/v3/direction/bicycling";
+        private int connectTimeoutMs = 2000;
+        private int readTimeoutMs = 3000;
+        private String matrixRefreshCron = "0 30 3 * * *";
+        private boolean precomputeOnStartup = false;
+        private int walkSpeedMetersPerMinute = 80;
+        private int rideSpeedMetersPerMinute = 250;
+        /** buildingId -> "lng,lat"（GCJ-02），用于地理编码解析不到或明显偏移时的人工校正。 */
+        private Map<String, String> manualCoordinates = new LinkedHashMap<>();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getApiBaseUrl() {
+            return apiBaseUrl;
+        }
+
+        public void setApiBaseUrl(String apiBaseUrl) {
+            this.apiBaseUrl = apiBaseUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getGeocodePath() {
+            return geocodePath;
+        }
+
+        public void setGeocodePath(String geocodePath) {
+            this.geocodePath = geocodePath;
+        }
+
+        public String getWalkingPath() {
+            return walkingPath;
+        }
+
+        public void setWalkingPath(String walkingPath) {
+            this.walkingPath = walkingPath;
+        }
+
+        public String getBicyclingPath() {
+            return bicyclingPath;
+        }
+
+        public void setBicyclingPath(String bicyclingPath) {
+            this.bicyclingPath = bicyclingPath;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
+        }
+
+        public String getMatrixRefreshCron() {
+            return matrixRefreshCron;
+        }
+
+        public void setMatrixRefreshCron(String matrixRefreshCron) {
+            this.matrixRefreshCron = matrixRefreshCron;
+        }
+
+        public boolean isPrecomputeOnStartup() {
+            return precomputeOnStartup;
+        }
+
+        public void setPrecomputeOnStartup(boolean precomputeOnStartup) {
+            this.precomputeOnStartup = precomputeOnStartup;
+        }
+
+        public int getWalkSpeedMetersPerMinute() {
+            return walkSpeedMetersPerMinute;
+        }
+
+        public void setWalkSpeedMetersPerMinute(int walkSpeedMetersPerMinute) {
+            this.walkSpeedMetersPerMinute = walkSpeedMetersPerMinute;
+        }
+
+        public int getRideSpeedMetersPerMinute() {
+            return rideSpeedMetersPerMinute;
+        }
+
+        public void setRideSpeedMetersPerMinute(int rideSpeedMetersPerMinute) {
+            this.rideSpeedMetersPerMinute = rideSpeedMetersPerMinute;
+        }
+
+        public Map<String, String> getManualCoordinates() {
+            return manualCoordinates;
+        }
+
+        public void setManualCoordinates(Map<String, String> manualCoordinates) {
+            this.manualCoordinates = manualCoordinates;
         }
     }
 }

@@ -42,3 +42,11 @@
 - 音频边界：16 kHz、单声道、PCM WAV（8/16/24/32 bit），解码后时长 1~10000 ms；空文件、不可解码、非 WAV/PCM、采样率/声道不符、超过 10 s 统一返回 40001。上传硬上限 `campus.search.asr.max-audio-bytes`（默认 1 MiB，仅防护）。
 - 适配器解耦（NFR-C-012）：业务层依赖 `domain.port.AsrPort`，默认 `HttpAsrAdapter`（`campus.search.asr.provider=http`）以 multipart `audio` 调用配置的 ASR 统一响应服务；替换引擎只需提供新的 `AsrPort` Bean 并切换配置，不改 Controller/Service/IF-C-02。地址为空、超时、非 2xx、响应非法均映射为 50301，前端回退文字输入/普通筛选；`api-key` 仅由环境变量注入，不写入主配置或日志。
 - 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存为进程内 TTL（`campus.search.asr.idempotency-ttl-seconds`，默认 600 s，持久化方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。
+
+## 楼栋地理配置与离线耗时矩阵（C-08 / FR-C-011）
+
+- 楼栋清单：经 `ResourceQueryPort.listBuildings` 调用 A `GET /api/v1/resource/buildings`（IF-A-12，默认仅启用楼栋 `buildingId/buildingName/buildingType`）；C 不自建楼栋、楼层或教室数据。
+- 坐标取得：C 按 A 给出的 `buildingName` 调用高德地理编码（GCJ-02）；`campus.search.geo.manual-coordinates`（`buildingId -> "lng,lat"`）用于解析不到或明显偏移时的人工校正，优先级高于地理编码。地理编码失败/超时/配额耗尽时坐标记为缺失（`GeoSource.MISSING`），不以默认值补齐。
+- 离线耗时矩阵：`TravelTimeMatrixPrecomputer` 每日夜间（默认 `0 30 3 * * *`，`Asia/Shanghai`）重算，按坐标齐全的楼栋两两计算 `WALK`/`RIDE` 路径耗时（秒）；路径未覆盖、配额耗尽或超时时回退直线距离估算（`GeoDistancePolicy`，速度可配 `walk/ride-speed-meters-per-minute`）并标记 `TravelTimeSource.STRAIGHT_LINE`。预计算完成后原子替换内存快照（`TravelTimeMatrixStore`），失败保留上一版；在线查询只读快照，不调用高德。
+- 配置：`campus.search.geo.*`（环境变量 `AMAP_WEB_KEY` 仅外部注入，不写主配置/日志；`AMAP_API_BASE_URL` 可指向测试桩；`GEO_PRECOMPUTE_ON_STARTUP=false` 默认仅定时重算）。高德密钥仅服务端持有，日志不输出密钥、完整请求 URL 或坐标敏感信息。
+- 当前运行时矩阵为进程内快照（未引入数据库/Redis 依赖）；`database/search/migration/V20261215_001__init_search.sql` 中 `building_geo_config` 供后续持久化使用，本轮不直接访问数据库。
