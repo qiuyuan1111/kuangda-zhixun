@@ -49,6 +49,32 @@ class WavAudioPolicyTest {
     }
 
     @Test
+    void incompleteOrTruncatedPcmFramesAndInvalidHeaderAre40001() {
+        // 16-bit 单声道：1 字节不足一个采样；3 字节 = 1 个完整采样 + 末帧截断 1 字节。
+        assertThrows(BizException.class, () -> WavAudioPolicy.parseDurationMs(wav16kMono16Bit(1)));
+        assertThrows(BizException.class, () -> WavAudioPolicy.parseDurationMs(wav16kMono16Bit(3)));
+        // 24-bit 单声道：dataSize=5 不是 3 字节帧的整数倍（末帧截断）。
+        assertThrows(BizException.class, () -> WavAudioPolicy.parseDurationMs(wav(16000, 1, 24, 5)));
+
+        // 恰好 10 秒（16 kHz 单声道 16-bit = 320000 字节）为合法边界，超过 1 个采样即拒绝。
+        assertEquals(10000, WavAudioPolicy.parseDurationMs(wav16kMono16Bit(320_000)));
+
+        byte[] badBlockAlign = wav16kMono16Bit(4);
+        badBlockAlign[32] = 1;
+        badBlockAlign[33] = 0;
+        BizException align = assertThrows(BizException.class,
+                () -> WavAudioPolicy.parseDurationMs(badBlockAlign));
+        assertEquals(40001, align.getErrorCode().getCode());
+
+        byte[] badByteRate = wav16kMono16Bit(4);
+        badByteRate[28] = 0;
+        badByteRate[29] = 0;
+        badByteRate[30] = 0;
+        badByteRate[31] = 0;
+        assertThrows(BizException.class, () -> WavAudioPolicy.parseDurationMs(badByteRate));
+    }
+
+    @Test
     void durationOverTenSecondsIs40001() {
         BizException ex = assertThrows(BizException.class,
                 () -> WavAudioPolicy.parseDurationMs(wav16kMono16Bit(320_002)));
