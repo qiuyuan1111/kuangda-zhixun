@@ -49,6 +49,13 @@
   - 模块 A 提交至立即查询实测耗时（`n=100`）：`min=7.39ms`、`P50=13.45ms`、`P95=40.02ms`、`max=132.65ms`（公告发布 max `132.65ms`、教室临关 max `26.52ms`、楼栋启停 max `18.92ms`），均远低于 3000ms。
 - **未执行项**：跨模块 C/D 查询端真实 Kafka 消费与真实 MySQL 查询端 `<= 3 秒` 同步实测 **未执行**（待公共联调环境 C/D/Kafka 就绪后开展联合验收）。
 
+### TN-A-003（规则正确性验收，关联 `STORY-71287447` / `TASK-71287449`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/RuleCorrectnessAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=RuleCorrectnessAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 执行 **100 组**边界用例，覆盖 `DISABLED > CLOSED > SOURCE_UNAVAILABLE > NO_NOTICE > EXPIRED > NOT_LISTED > AVAILABLE` 短路优先级、`[validFrom, validTo]` 毫秒级边界、4 种 `sourceStatus`、0 间合法空表撤下、`S1~S10`/`s1~s10`/非法时段拦截、同时间复用到期/缺失 `baseVersion`、以及布局 `posId`/坐标唯一性与精度范围校验，**100/100 全部通过（通过率 100%）**。
+
 ### TN-A-004（可靠性容错与恢复验收，关联 `STORY-71287451` / `TASK-71287453`）
 
 - **测试类**：`src/test/java/cn/edu/cumt/campus/resource/ReliabilityAcceptanceTest.java`
