@@ -5,12 +5,17 @@ import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.AcademicCalendarEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeErrorHandoverEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.AcademicCalendarRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeErrorHandoverRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
@@ -68,6 +73,8 @@ public class GovernanceAndRulesUseCase {
     private final ResourceAuditLogRepository auditLogRepository;
     private final NoticeErrorHandoverRepository handoverRepository;
     private final ClassroomRepository classroomRepository;
+    private final BuildingRepository buildingRepository;
+    private final NoticeRepository noticeRepository;
     private final EventPublisher eventPublisher;
     private final IdempotencyStore idempotencyStore;
     private final ObjectMapper objectMapper;
@@ -77,6 +84,8 @@ public class GovernanceAndRulesUseCase {
                                      ResourceAuditLogRepository auditLogRepository,
                                      NoticeErrorHandoverRepository handoverRepository,
                                      ClassroomRepository classroomRepository,
+                                     BuildingRepository buildingRepository,
+                                     NoticeRepository noticeRepository,
                                      EventPublisher eventPublisher,
                                      IdempotencyStore idempotencyStore,
                                      ObjectMapper objectMapper) {
@@ -85,6 +94,8 @@ public class GovernanceAndRulesUseCase {
         this.auditLogRepository = auditLogRepository;
         this.handoverRepository = handoverRepository;
         this.classroomRepository = classroomRepository;
+        this.buildingRepository = buildingRepository;
+        this.noticeRepository = noticeRepository;
         this.eventPublisher = eventPublisher;
         this.idempotencyStore = idempotencyStore;
         this.objectMapper = objectMapper;
@@ -438,6 +449,9 @@ public class GovernanceAndRulesUseCase {
             throw new BizException(ErrorCode.CONFLICT,
                     "移交工单版本冲突，期望 version=" + expectedVersion + "，当前 version=" + entity.getVersion());
         }
+        if ("CORRECTED".equals(status)) {
+            verifyCorrectedNoticeMatchesHandover(correctedNoticeVersion, entity);
+        }
 
         Map<String, Object> before = Map.of("status", entity.getStatus(), "version", entity.getVersion());
         Instant now = Instant.now();
@@ -463,6 +477,32 @@ public class GovernanceAndRulesUseCase {
         writeAudit("HANDOVER", "RESOLVE_NOTICE_HANDOVER", "HANDOVER", ticketNo, ticketNo, before, response, principal);
         idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, response);
         return response;
+    }
+
+    private void verifyCorrectedNoticeMatchesHandover(String correctedNoticeVersion, NoticeErrorHandoverEntity ticket) {
+        String trimmedVersion = correctedNoticeVersion.trim();
+        NoticeEntity notice = noticeRepository.findByNoticeVersion(trimmedVersion)
+                .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST,
+                        "correctedNoticeVersion 对应公告版本不存在: " + trimmedVersion));
+        if (!"PUBLISHED".equals(notice.getStatus())) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "correctedNoticeVersion 必须对应已核验发布(PUBLISHED)的公告，当前状态=" + notice.getStatus());
+        }
+        ClassroomEntity room = classroomRepository.findByRoomId(ticket.getRoomId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "工单关联教室不存在: " + ticket.getRoomId()));
+        BuildingEntity building = buildingRepository.findByBuildingId(room.getBuildingId()).orElse(null);
+
+        boolean campusMatch = (building == null) || building.getCampus().equals(notice.getCampus());
+        boolean scopeMatch = campusMatch
+                && room.getBuildingId().equals(notice.getBuildingId())
+                && room.getVenueCategory().equals(notice.getVenueCategory())
+                && ticket.getTargetDate().equals(notice.getTargetDate())
+                && ticket.getPeriodPair().equals(notice.getPeriodPair());
+        if (!scopeMatch) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "correctedNoticeVersion(" + trimmedVersion + ") 适用范围与工单(" + ticket.getRoomId()
+                            + "/" + ticket.getTargetDate() + "/" + ticket.getPeriodPair() + ")不匹配");
+        }
     }
 
     private Map<String, Object> buildHandoverReceipt(NoticeErrorHandoverEntity entity) {

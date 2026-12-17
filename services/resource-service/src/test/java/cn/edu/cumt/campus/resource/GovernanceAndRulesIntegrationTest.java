@@ -2,12 +2,14 @@ package cn.edu.cumt.campus.resource;
 
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.AcademicCalendarRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.IdempotencyRecordRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeErrorHandoverRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +20,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -36,6 +42,7 @@ class GovernanceAndRulesIntegrationTest {
     @Autowired private OpeningRuleRepository openingRuleRepository;
     @Autowired private AcademicCalendarRepository calendarRepository;
     @Autowired private NoticeErrorHandoverRepository handoverRepository;
+    @Autowired private NoticeRepository noticeRepository;
     @Autowired private ClassroomRepository classroomRepository;
     @Autowired private BuildingRepository buildingRepository;
     @Autowired private ResourceAuditLogRepository auditLogRepository;
@@ -44,6 +51,7 @@ class GovernanceAndRulesIntegrationTest {
     @BeforeEach
     void setUp() {
         handoverRepository.deleteAll();
+        noticeRepository.deleteAll();
         calendarRepository.deleteAll();
         openingRuleRepository.deleteAll();
         classroomRepository.deleteAll();
@@ -274,7 +282,64 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
 
-        // A-API-24: 管理员签收并处置完成（因 expectedTicketVersion 升级过一次，当前 version=2）
+        // A-API-24: CORRECTED 必须对应真实存在、已 PUBLISHED 且匹配教室/日期/节次的公告版本
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-missing-ver")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 2,
+                                  "status": "CORRECTED",
+                                  "correctedNoticeVersion": "NTC-20261216-NOT-EXISTS",
+                                  "conclusion": "不存在的公告版本"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        // 存在但范围不匹配（节次 5-6 != 工单 3-4）与未发布（PENDING_REVIEW）均拒绝且工单仍保持 RECEIVED
+        saveNoticeFixture("NTC-ID-WRONG-SCOPE", "NTC-20261216-WRONG1", "B2", "公用多媒体",
+                LocalDate.of(2026, 12, 16), "5-6", "PUBLISHED");
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-wrong-scope")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 2,
+                                  "status": "CORRECTED",
+                                  "correctedNoticeVersion": "NTC-20261216-WRONG1",
+                                  "conclusion": "范围不匹配的公告版本"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        saveNoticeFixture("NTC-ID-UNPUB", "NTC-20261216-UNPUB1", "B2", "公用多媒体",
+                LocalDate.of(2026, 12, 16), "3-4", "PENDING_REVIEW");
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-unpub")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 2,
+                                  "status": "CORRECTED",
+                                  "correctedNoticeVersion": "NTC-20261216-UNPUB1",
+                                  "conclusion": "尚未核验发布的公告版本"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        org.assertj.core.api.Assertions.assertThat(
+                handoverRepository.findByTicketNo("TK-20261216-0001").orElseThrow().getStatus()
+        ).isEqualTo("RECEIVED");
+
+        // 写入范围匹配且已 PUBLISHED 的公告版本后，管理员可正常签收处置完成（当前 version=2）
+        saveNoticeFixture("NTC-ID-MATCHED-3", "NTC-20261216-000003", "B2", "公用多媒体",
+                LocalDate.of(2026, 12, 16), "3-4", "PUBLISHED");
         mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
                         .header("Authorization", "Bearer admin-token")
                         .header("Idempotency-Key", "idem-ho-resolve-1")
@@ -306,5 +371,29 @@ class GovernanceAndRulesIntegrationTest {
                                 """))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(40901));
+    }
+
+    private void saveNoticeFixture(String noticeId, String noticeVersion, String buildingId,
+                                   String venueCategory, LocalDate date, String periodPair, String status) {
+        Instant now = Instant.now();
+        NoticeEntity n = new NoticeEntity();
+        n.setNoticeId(noticeId);
+        n.setNoticeVersion(noticeVersion);
+        n.setTaskId("TASK-FIXTURE-" + noticeId);
+        n.setRoundId("20261216-1000");
+        n.setSourceType("ACADEMIC_EXCEL");
+        n.setCampus("南湖校区");
+        n.setBuildingId(buildingId);
+        n.setVenueCategory(venueCategory);
+        n.setTargetDate(date);
+        n.setPeriodPair(periodPair);
+        n.setStatus(status);
+        n.setCapturedAt(now.minus(1, ChronoUnit.HOURS));
+        n.setValidFrom(now.minus(2, ChronoUnit.HOURS));
+        n.setValidTo(now.plus(8, ChronoUnit.HOURS));
+        n.setReviewDueAt(now.plus(1, ChronoUnit.HOURS));
+        n.setContentSha256("a".repeat(64));
+        n.setRuleVersion("RULE-2026-V1.0");
+        noticeRepository.saveAndFlush(n);
     }
 }
