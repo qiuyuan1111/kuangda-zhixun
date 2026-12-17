@@ -307,4 +307,88 @@ class EligibilityQueryIntegrationTest {
                 .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.reason").value("EXPIRED"));
     }
+
+    @Test
+    void testSnapshotVersionChangesAcrossValidityBoundaryWithoutDbMutation() throws Exception {
+        Instant base = Instant.now();
+        Instant validFrom = base.minusSeconds(10);
+        Instant validTo = base.plusSeconds(2);
+
+        NoticeScopeStateEntity b1State = new NoticeScopeStateEntity();
+        b1State.setCampus("南湖校区");
+        b1State.setBuildingId("B1");
+        b1State.setVenueCategory("公用多媒体");
+        b1State.setTargetDate(targetDate);
+        b1State.setPeriodPair("9-10");
+        b1State.setActiveNoticeId("NTC-WIN-1");
+        b1State.setActiveNoticeVersion("NTC-20261216-WIN001");
+        b1State.setActiveSourceType("ACADEMIC_EXCEL");
+        b1State.setActiveIsZeroEmpty(false);
+        b1State.setActiveCapturedAt(base.minusSeconds(30));
+        b1State.setActiveValidFrom(validFrom);
+        b1State.setActiveValidTo(validTo);
+        b1State.setSourceStatus("VALID");
+        scopeStateRepository.saveAndFlush(b1State);
+
+        for (String rid : java.util.List.of("B1-A203", "B1-A303")) {
+            RoomSlotEligibilityEntity rse = new RoomSlotEligibilityEntity();
+            rse.setRoomId(rid);
+            rse.setTargetDate(targetDate);
+            rse.setPeriodPair("9-10");
+            rse.setListedAvailable(true);
+            rse.setNoticeId("NTC-WIN-1");
+            rse.setNoticeVersion("NTC-20261216-WIN001");
+            rse.setSourceType("ACADEMIC_EXCEL");
+            rse.setCapturedAt(base.minusSeconds(30));
+            rse.setValidFrom(validFrom);
+            rse.setValidTo(validTo);
+            roomSlotEligibilityRepository.saveAndFlush(rse);
+        }
+
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        String page1Json = mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("buildingId", "B1")
+                        .param("date", "2026-12-16")
+                        .param("slot", "9-10")
+                        .param("page", "1")
+                        .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].roomId").value("B1-A203"))
+                .andExpect(jsonPath("$.data.items[0].eligibility").value("AVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        String snapPage1 = mapper.readTree(page1Json).path("data").path("snapshotVersion").asText();
+
+        String page2InWindowJson = mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("buildingId", "B1")
+                        .param("date", "2026-12-16")
+                        .param("slot", "9-10")
+                        .param("page", "2")
+                        .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].roomId").value("B1-A303"))
+                .andExpect(jsonPath("$.data.items[0].eligibility").value("AVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        String snapPage2InWindow = mapper.readTree(page2InWindowJson).path("data").path("snapshotVersion").asText();
+        // 同一有效窗口内重复分页查询，snapshotVersion 保持稳定
+        org.assertj.core.api.Assertions.assertThat(snapPage2InWindow).isEqualTo(snapPage1);
+
+        // 跨越 validTo 过期边界（不改写任何数据库行），再查第 2 页资格变化且 snapshotVersion 必须变化
+        Thread.sleep(2200L);
+        String page2AfterExpiryJson = mockMvc.perform(get("/api/v1/resource/rooms")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("buildingId", "B1")
+                        .param("date", "2026-12-16")
+                        .param("slot", "9-10")
+                        .param("page", "2")
+                        .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].roomId").value("B1-A303"))
+                .andExpect(jsonPath("$.data.items[0].eligibility").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.data.items[0].reason").value("EXPIRED"))
+                .andReturn().getResponse().getContentAsString();
+        String snapPage2AfterExpiry = mapper.readTree(page2AfterExpiryJson).path("data").path("snapshotVersion").asText();
+        org.assertj.core.api.Assertions.assertThat(snapPage2AfterExpiry).isNotEqualTo(snapPage1);
+    }
 }

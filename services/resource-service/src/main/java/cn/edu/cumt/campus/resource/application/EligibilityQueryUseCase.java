@@ -172,6 +172,9 @@ public class EligibilityQueryUseCase {
                     listedAvailable,
                     now
             );
+            snapshotFingerprints.put("decision:" + room.getRoomId(),
+                    decision.eligibility() + ":" + (decision.reason() == null ? "" : decision.reason())
+                            + ":" + (decision.noticeVersion() == null ? "" : decision.noticeVersion()));
 
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("roomId", room.getRoomId());
@@ -213,8 +216,9 @@ public class EligibilityQueryUseCase {
                 .toList();
 
         int total = allItems.size();
-        int fromIndex = Math.min((page - 1) * pageSize, total);
-        int toIndex = Math.min(fromIndex + pageSize, total);
+        long offset = (long) (page - 1) * pageSize;
+        int fromIndex = offset >= total ? total : (int) offset;
+        int toIndex = (int) Math.min((long) fromIndex + pageSize, total);
         List<Map<String, Object>> pagedItems = allItems.subList(fromIndex, toIndex);
 
         String snapshotVersion = computeSnapshotVersion(date, periodPair, snapshotFingerprints);
