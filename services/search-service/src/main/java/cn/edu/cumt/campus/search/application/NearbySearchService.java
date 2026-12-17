@@ -36,8 +36,10 @@ import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -84,6 +86,7 @@ public class NearbySearchService {
     private final GovernanceQueryPort governanceQueryPort;
     private final TravelTimeMatrixStore matrixStore;
     private final SearchProperties properties;
+    private final Clock clock;
     private final BoundedCallRunner callRunner;
     private final ProjectionCache<String, List<BuildingBrief>> buildingCache;
     private final ProjectionCache<String, OpeningSlotMapping> openingMappingCache;
@@ -91,17 +94,30 @@ public class NearbySearchService {
     private final ProjectionCache<String, Optional<MonitorFrame>> monitorCache;
     private final ProjectionCache<String, RestrictionSnapshot> restrictionCache;
 
+    @Autowired
     public NearbySearchService(ResourceQueryPort resourceQueryPort,
                                MonitorQueryPort monitorQueryPort,
                                GovernanceQueryPort governanceQueryPort,
                                TravelTimeMatrixStore matrixStore,
                                SearchProperties properties,
                                ProjectionCacheFactory cacheFactory) {
+        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, matrixStore, properties, cacheFactory,
+                Clock.systemUTC());
+    }
+
+    NearbySearchService(ResourceQueryPort resourceQueryPort,
+                        MonitorQueryPort monitorQueryPort,
+                        GovernanceQueryPort governanceQueryPort,
+                        TravelTimeMatrixStore matrixStore,
+                        SearchProperties properties,
+                        ProjectionCacheFactory cacheFactory,
+                        Clock clock) {
         this.resourceQueryPort = resourceQueryPort;
         this.monitorQueryPort = monitorQueryPort;
         this.governanceQueryPort = governanceQueryPort;
         this.matrixStore = matrixStore;
         this.properties = properties;
+        this.clock = clock;
         this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
         SearchProperties.Cache cache = properties.getCache();
         int maxEntries = Math.max(16, cache.getMaxEntries());
@@ -118,7 +134,7 @@ public class NearbySearchService {
     }
 
     public NearbyResult query(NearbyQuery query, String traceId) {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         if (query.arriveAt() != null && query.arriveAt().toInstant().isBefore(now)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "arriveAt 早于当前时刻");
         }
@@ -247,7 +263,7 @@ public class NearbySearchService {
             }
 
             List<SeatEvaluation> evaluations =
-                    evaluateSeatsConcurrently(arrivalEligible, now, freshThreshold, traceId);
+                    evaluateSeatsConcurrently(arrivalEligible, freshThreshold, traceId);
             List<NearbyRoomItem> buildingItems = new ArrayList<>();
             for (int i = 0; i < arrivalEligible.size(); i++) {
                 RoomEligibility room = arrivalEligible.get(i);
@@ -559,14 +575,13 @@ public class NearbySearchService {
     }
 
     private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
-                                                           Instant now,
                                                            Duration freshThreshold,
                                                            String traceId) {
         long budgetMs = Math.max(1, properties.getQuery().getTotalBudgetMs());
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
         List<Future<SeatEvaluation>> futures = new ArrayList<>(rooms.size());
         for (RoomEligibility room : rooms) {
-            futures.add(callRunner.submit(() -> evaluateSeat(room.roomId(), now, freshThreshold, traceId)));
+            futures.add(callRunner.submit(() -> evaluateSeat(room.roomId(), freshThreshold, traceId)));
         }
         List<SeatEvaluation> evaluations = new ArrayList<>(rooms.size());
         for (Future<SeatEvaluation> future : futures) {
@@ -592,7 +607,7 @@ public class NearbySearchService {
         return evaluations;
     }
 
-    private SeatEvaluation evaluateSeat(String roomId, Instant now, Duration freshThreshold, String traceId) {
+    private SeatEvaluation evaluateSeat(String roomId, Duration freshThreshold, String traceId) {
         Optional<MonitorFrame> monitor;
         try {
             monitor = cached(monitorCache, roomId, () -> monitorQueryPort.getLatestState(roomId, traceId));
@@ -612,8 +627,12 @@ public class NearbySearchService {
         } catch (UpstreamUnavailableException ex) {
             restrictionsUnavailable = true;
         }
+        // 在 B（监测帧）与 E（限制快照）读取完成后再取判定时间：
+        // 避免读取期间新采集的帧因 captureTime > 请求起始时间被误判为负年龄过期，
+        // 也避免读取期间刚超期的旧帧被继续标为 MEASURED。
+        Instant evaluatedAt = clock.instant();
         return SeatAvailabilityPolicy.evaluate(
-                frame, restrictions, restrictionsUnavailable, now, freshThreshold);
+                frame, restrictions, restrictionsUnavailable, evaluatedAt, freshThreshold);
     }
 
     private String horizon(Instant arrival, Instant now) {
