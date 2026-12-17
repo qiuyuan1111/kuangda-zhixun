@@ -547,7 +547,7 @@ public class NoticeReviewUseCase {
             scopeState.setActiveValidTo(notice.getValidTo());
             scopeState.setSourceStatus("VALID");
             scopeState.setUpdatedAt(now);
-            scopeStateRepository.save(scopeState);
+            scopeState = scopeStateRepository.saveAndFlush(scopeState);
 
             // 4. 全量更新本范围教室物化覆盖表（含 0 间合法空表撤下 BR-A-013 / TC-A-017）
             Set<String> listedRoomIds = detailRepository.findByNoticeIdOrderByRowNoAsc(noticeId).stream()
@@ -575,8 +575,8 @@ public class NoticeReviewUseCase {
                 eligibilityRepository.save(rse);
             }
 
-            // 5. 同事务写 Outbox 事件（IF-A-05 room.eligibility.changed）与审计日志
-            enqueueEligibilityChanged(notice, newVersion, now, traceId);
+            // 5. 同事务写 Outbox 事件（IF-A-05 room.eligibility.changed）与审计日志，使用范围级单调水位 scopeState.version
+            enqueueEligibilityChanged(notice, newVersion, scopeState.getVersion(), now, traceId);
             writeAudit("NOTICE_REVIEW", "NOTICE_CONFIRM", "NOTICE", noticeId, noticeId, notice.getTaskId(),
                     operatorId, operatorRole, traceId,
                     Map.of("noticeVersion", newVersion, "isZeroEmptyList", notice.isZeroEmptyList(),
@@ -669,11 +669,12 @@ public class NoticeReviewUseCase {
         );
     }
 
-    private void enqueueEligibilityChanged(NoticeEntity notice, String newVersion, Instant now, String traceId) {
+    private void enqueueEligibilityChanged(NoticeEntity notice, String newVersion, Long scopeVersion, Instant now, String traceId) {
+        long monotonicVersion = (scopeVersion != null && scopeVersion >= 1L) ? scopeVersion : 1L;
         eventPublisher.publishRoomEligibilityChanged(
                 "NOTICE", notice.getBuildingId(), null, notice.getCampus(), notice.getVenueCategory(),
                 notice.getTargetDate(), notice.getPeriodPair(), null,
-                Math.max(1L, notice.getReviewVersion()), "NOTICE_PUBLISHED:" + newVersion, now, traceId);
+                monotonicVersion, "NOTICE_PUBLISHED:" + newVersion, now, traceId);
     }
 
     private void writeAudit(String category, String actionType, String targetType, String targetId,

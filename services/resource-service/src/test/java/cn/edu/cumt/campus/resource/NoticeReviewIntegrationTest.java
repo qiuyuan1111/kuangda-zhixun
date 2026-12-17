@@ -275,6 +275,26 @@ class NoticeReviewIntegrationTest {
         RoomSlotEligibilityEntity rseAfter = eligibilityRepository
                 .findByRoomIdAndTargetDateAndPeriodPair("B2-A302", TEST_DATE, "3-4").orElseThrow();
         assertThat(rseAfter.isListedAvailable()).isFalse();
+
+        // 跨公告连续发布同一 scope：事件 aggregateVersion/businessVersion 与 payload.version 必须使用范围级单调水位（v2 > v1 >= 1），不得因新公告归 1
+        String expectedScopeKey = "scope:南湖校区:B2:公用多媒体:" + TEST_DATE + ":3-4";
+        List<OutboxEventEntity> scopeEvents = outboxEventRepository.findByEventType("room.eligibility.changed").stream()
+                .filter(e -> expectedScopeKey.equals(e.getBusinessKey()))
+                .sorted(java.util.Comparator.comparing(OutboxEventEntity::getId))
+                .toList();
+        assertThat(scopeEvents).hasSize(2);
+        long v1 = scopeEvents.get(0).getBusinessVersion();
+        long v2 = scopeEvents.get(1).getBusinessVersion();
+        assertThat(v1).isGreaterThanOrEqualTo(1L);
+        assertThat(v2).isGreaterThan(v1);
+        JsonNode env1 = objectMapper.readTree(scopeEvents.get(0).getPayloadJson());
+        JsonNode env2 = objectMapper.readTree(scopeEvents.get(1).getPayloadJson());
+        assertThat(env1.path("aggregateKey").asText()).isEqualTo(expectedScopeKey);
+        assertThat(env1.path("aggregateVersion").asLong()).isEqualTo(v1);
+        assertThat(env1.path("payload").path("version").asLong()).isEqualTo(v1);
+        assertThat(env2.path("aggregateKey").asText()).isEqualTo(expectedScopeKey);
+        assertThat(env2.path("aggregateVersion").asLong()).isEqualTo(v2);
+        assertThat(env2.path("payload").path("version").asLong()).isEqualTo(v2);
     }
 
     private String uploadSample(String capturedAt, List<Integer> periods,
