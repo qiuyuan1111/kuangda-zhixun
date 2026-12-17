@@ -430,8 +430,10 @@ public class ResourceManagementUseCase {
         Integer baseVersion;
         if (rawBase == null) {
             baseVersion = null;
-        } else if (rawBase instanceof Number num && num.intValue() >= 1) {
-            baseVersion = num.intValue();
+        } else if ((rawBase instanceof Integer || rawBase instanceof Long)
+                && ((Number) rawBase).longValue() >= 1L
+                && ((Number) rawBase).longValue() <= Integer.MAX_VALUE) {
+            baseVersion = ((Number) rawBase).intValue();
         } else {
             throw new BizException(ErrorCode.BAD_REQUEST, "baseLayoutVersion 必须为正整数或 null");
         }
