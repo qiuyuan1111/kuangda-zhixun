@@ -11,6 +11,7 @@ import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotState;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
+import cn.edu.cumt.campus.governance.domain.TicketTransferRow;
 import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
@@ -510,6 +511,118 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                     setInstant(ps, 10, createdAt);
                     setNullableInstant(ps, 11, reviewedAt);
                 });
+    }
+
+    @Override
+    public Optional<TicketTransferRow> findTransfer(String ticketNo) {
+        List<TicketTransferRow> rows = jdbcTemplate.query("""
+                        SELECT transfer_id, ticket_no, room_id, target_date, slot, notice_version,
+                               transfer_reason, sender_id, receiver_id, transfer_status, transferred_at,
+                               received_at, result, new_notice_version, completed_at, version,
+                               expected_ticket_version
+                        FROM ticket_transfer
+                        WHERE ticket_no = ?
+                        """,
+                (rs, rowNum) -> mapTransfer(rs),
+                ticketNo);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public void insertTransfer(TicketTransferRow row) {
+        jdbcTemplate.update("""
+                        INSERT INTO ticket_transfer
+                            (ticket_no, room_id, target_date, slot, notice_version, transfer_reason,
+                             sender_id, receiver_id, transfer_status, transferred_at, received_at,
+                             result, new_notice_version, completed_at, version, expected_ticket_version)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, NULL, NULL, ?, ?)
+                        """,
+                ps -> {
+                    ps.setString(1, row.ticketNo());
+                    ps.setString(2, row.roomId());
+                    ps.setDate(3, java.sql.Date.valueOf(row.targetDate()));
+                    ps.setString(4, row.slot());
+                    ps.setString(5, row.noticeVersion());
+                    ps.setString(6, row.transferReason());
+                    ps.setString(7, row.senderId());
+                    ps.setString(8, row.transferStatus());
+                    setInstant(ps, 9, row.transferredAt());
+                    ps.setLong(10, row.version());
+                    ps.setLong(11, row.expectedTicketVersion());
+                });
+    }
+
+    @Override
+    public boolean updateTransfer(TicketTransferRow row) {
+        int rows = jdbcTemplate.update("""
+                        UPDATE ticket_transfer
+                        SET room_id = ?, target_date = ?, slot = ?, notice_version = ?, transfer_reason = ?,
+                            sender_id = ?, transfer_status = ?, transferred_at = ?, version = ?,
+                            expected_ticket_version = ?
+                        WHERE transfer_id = ? AND transfer_status = ?
+                        """,
+                ps -> {
+                    ps.setString(1, row.roomId());
+                    ps.setDate(2, java.sql.Date.valueOf(row.targetDate()));
+                    ps.setString(3, row.slot());
+                    ps.setString(4, row.noticeVersion());
+                    ps.setString(5, row.transferReason());
+                    ps.setString(6, row.senderId());
+                    ps.setString(7, row.transferStatus());
+                    setInstant(ps, 8, row.transferredAt());
+                    ps.setLong(9, row.version());
+                    ps.setLong(10, row.expectedTicketVersion());
+                    ps.setLong(11, row.transferId());
+                    ps.setString(12, "PENDING");
+                });
+        return rows == 1;
+    }
+
+    @Override
+    public boolean completeTransfer(
+            Long transferId,
+            String receiverId,
+            Instant receivedAt,
+            String conclusion,
+            String newNoticeVersion,
+            Instant completedAt
+    ) {
+        int rows = jdbcTemplate.update("""
+                        UPDATE ticket_transfer
+                        SET transfer_status = 'COMPLETED', receiver_id = ?, received_at = ?, result = ?,
+                            new_notice_version = ?, completed_at = ?, version = version + 1
+                        WHERE transfer_id = ? AND transfer_status = 'PENDING'
+                        """,
+                ps -> {
+                    ps.setString(1, receiverId);
+                    setInstant(ps, 2, receivedAt);
+                    ps.setString(3, conclusion);
+                    setNullableString(ps, 4, newNoticeVersion);
+                    setInstant(ps, 5, completedAt);
+                    ps.setLong(6, transferId);
+                });
+        return rows == 1;
+    }
+
+    private static TicketTransferRow mapTransfer(ResultSet rs) throws SQLException {
+        return new TicketTransferRow(
+                rs.getLong("transfer_id"),
+                rs.getString("ticket_no"),
+                rs.getString("room_id"),
+                rs.getDate("target_date").toLocalDate(),
+                rs.getString("slot"),
+                rs.getString("notice_version"),
+                rs.getString("transfer_reason"),
+                rs.getString("sender_id"),
+                rs.getString("receiver_id"),
+                rs.getString("transfer_status"),
+                instant(rs, "transferred_at"),
+                instant(rs, "received_at"),
+                rs.getString("result"),
+                rs.getString("new_notice_version"),
+                instant(rs, "completed_at"),
+                rs.getLong("version"),
+                rs.getLong("expected_ticket_version"));
     }
 
     private static RestrictionRow mapRestriction(ResultSet rs) throws SQLException {

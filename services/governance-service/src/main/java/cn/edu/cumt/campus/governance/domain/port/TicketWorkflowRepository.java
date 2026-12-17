@@ -8,6 +8,7 @@ import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotData;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
+import cn.edu.cumt.campus.governance.domain.TicketTransferRow;
 
 import java.time.Instant;
 import java.util.List;
@@ -103,5 +104,20 @@ public interface TicketWorkflowRepository {
             String reviewerId,
             Instant createdAt,
             Instant reviewedAt
+    );
+
+    Optional<TicketTransferRow> findTransfer(String ticketNo);
+
+    void insertTransfer(TicketTransferRow row);
+
+    boolean updateTransfer(TicketTransferRow row);
+
+    boolean completeTransfer(
+            Long transferId,
+            String receiverId,
+            Instant receivedAt,
+            String conclusion,
+            String newNoticeVersion,
+            Instant completedAt
     );
 }
