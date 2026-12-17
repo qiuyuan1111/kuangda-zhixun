@@ -450,7 +450,7 @@ public class GovernanceAndRulesUseCase {
                     "移交工单版本冲突，期望 version=" + expectedVersion + "，当前 version=" + entity.getVersion());
         }
         if ("CORRECTED".equals(status)) {
-            verifyCorrectedNoticeMatchesHandover(correctedNoticeVersion, entity);
+            correctedNoticeVersion = verifyCorrectedNoticeMatchesHandover(correctedNoticeVersion, entity);
         }
 
         Map<String, Object> before = Map.of("status", entity.getStatus(), "version", entity.getVersion());
@@ -479,17 +479,28 @@ public class GovernanceAndRulesUseCase {
         return response;
     }
 
-    private void verifyCorrectedNoticeMatchesHandover(String correctedNoticeVersion, NoticeErrorHandoverEntity ticket) {
+    private String verifyCorrectedNoticeMatchesHandover(String correctedNoticeVersion, NoticeErrorHandoverEntity ticket) {
         String trimmedVersion = correctedNoticeVersion.trim();
-        if (ticket.getOrigNoticeVersion() != null
-                && !ticket.getOrigNoticeVersion().isBlank()
-                && ticket.getOrigNoticeVersion().trim().equals(trimmedVersion)) {
-            throw new BizException(ErrorCode.BAD_REQUEST,
-                    "correctedNoticeVersion 不能与被报错的原公告版本(" + trimmedVersion + ")相同，无须更正请使用 CLOSED_NO_CHANGE");
-        }
-        NoticeEntity notice = noticeRepository.findByNoticeVersion(trimmedVersion)
+        // 版本列在 MySQL 中为 utf8mb4_0900_ai_ci（不区分大小写）；按忽略大小写解析到公告记录，
+        // 再按记录主键判断是否为同一条公告，避免仅改变大小写绕过“拒绝原版本”的校验。
+        NoticeEntity notice = noticeRepository.findByNoticeVersionIgnoreCase(trimmedVersion)
                 .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST,
                         "correctedNoticeVersion 对应公告版本不存在: " + trimmedVersion));
+        String origNoticeVersion = ticket.getOrigNoticeVersion();
+        if (origNoticeVersion != null && !origNoticeVersion.isBlank()) {
+            String trimmedOrig = origNoticeVersion.trim();
+            Optional<NoticeEntity> origNotice = noticeRepository.findByNoticeVersionIgnoreCase(trimmedOrig);
+            boolean sameNotice = origNotice.isPresent()
+                    && origNotice.get().getId() != null
+                    && origNotice.get().getId().equals(notice.getId());
+            boolean sameVersion = trimmedOrig.equalsIgnoreCase(trimmedVersion)
+                    || trimmedOrig.equalsIgnoreCase(notice.getNoticeVersion());
+            if (sameNotice || sameVersion) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "correctedNoticeVersion 不能与被报错的原公告版本(" + trimmedVersion
+                                + ")相同，无须更正请使用 CLOSED_NO_CHANGE");
+            }
+        }
         if (!"PUBLISHED".equals(notice.getStatus())) {
             throw new BizException(ErrorCode.BAD_REQUEST,
                     "correctedNoticeVersion 必须对应已核验发布(PUBLISHED)的公告，当前状态=" + notice.getStatus());
@@ -509,6 +520,8 @@ public class GovernanceAndRulesUseCase {
                     "correctedNoticeVersion(" + trimmedVersion + ") 适用范围与工单(" + ticket.getRoomId()
                             + "/" + ticket.getTargetDate() + "/" + ticket.getPeriodPair() + ")不匹配");
         }
+        // 落盘并返回数据库记录的正式版本号，避免前端大小写差异导致后续按版本号对账不一致。
+        return notice.getNoticeVersion();
     }
 
     private Map<String, Object> buildHandoverReceipt(NoticeErrorHandoverEntity entity) {

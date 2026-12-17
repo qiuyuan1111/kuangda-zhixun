@@ -9,4 +9,6 @@ public interface NoticeRepository extends JpaRepository<NoticeEntity, Long> {
     Optional<NoticeEntity> findByNoticeId(String noticeId);
 
     Optional<NoticeEntity> findByNoticeVersion(String noticeVersion);
+
+    Optional<NoticeEntity> findByNoticeVersionIgnoreCase(String noticeVersion);
 }

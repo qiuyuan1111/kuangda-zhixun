@@ -351,11 +351,32 @@ class GovernanceAndRulesIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
 
+        // 大小写不同但指向同一条原公告（MySQL 版本列 utf8mb4_0900_ai_ci 不区分大小写）：
+        // 必须按公告记录主键判定为同一记录并拒绝，且工单状态与版本均不变化
+        mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ho-resolve-same-orig-case")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "version": 2,
+                                  "status": "CORRECTED",
+                                  "correctedNoticeVersion": "ntc-20261216-000001",
+                                  "conclusion": "仅改变字母大小写仍指向原报错公告版本"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
         org.assertj.core.api.Assertions.assertThat(
                 handoverRepository.findByTicketNo("TK-20261216-0001").orElseThrow().getStatus()
         ).isEqualTo("RECEIVED");
+        org.assertj.core.api.Assertions.assertThat(
+                handoverRepository.findByTicketNo("TK-20261216-0001").orElseThrow().getVersion()
+        ).isEqualTo(2L);
 
-        // 写入范围匹配且已 PUBLISHED 的公告版本后，管理员可正常签收处置完成（当前 version=2）
+        // 写入范围匹配且已 PUBLISHED 的公告版本后，管理员可正常签收处置完成（当前 version=2）；
+        // 请求传入大小写不同的版本号时，落盘与响应必须统一为数据库记录的正式版本号
         saveNoticeFixture("NTC-ID-MATCHED-3", "NTC-20261216-000003", "B2", "公用多媒体",
                 LocalDate.of(2026, 12, 16), "3-4", "PUBLISHED");
         mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
@@ -366,13 +387,16 @@ class GovernanceAndRulesIntegrationTest {
                                 {
                                   "version": 2,
                                   "status": "CORRECTED",
-                                  "correctedNoticeVersion": "NTC-20261216-000003",
+                                  "correctedNoticeVersion": "ntc-20261216-000003",
                                   "conclusion": "已通过人工补传更正并发布新版公告"
                                 }
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CORRECTED"))
                 .andExpect(jsonPath("$.data.correctedNoticeVersion").value("NTC-20261216-000003"));
+        org.assertj.core.api.Assertions.assertThat(
+                handoverRepository.findByTicketNo("TK-20261216-0001").orElseThrow().getCorrectedNoticeVersion()
+        ).isEqualTo("NTC-20261216-000003");
 
         // A-API-24: 终态工单禁止再次处置 -> 40901
         mockMvc.perform(post("/api/v1/resource/notice-handovers/TK-20261216-0001/resolve")
