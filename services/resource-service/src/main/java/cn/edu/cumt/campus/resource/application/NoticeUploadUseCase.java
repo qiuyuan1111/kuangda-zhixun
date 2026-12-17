@@ -10,6 +10,8 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
 import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdapter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -27,6 +29,7 @@ import java.util.*;
 public class NoticeUploadUseCase {
 
     public static final String ENDPOINT_KEY = "POST:/api/v1/resource/notices";
+    private static final Logger log = LoggerFactory.getLogger(NoticeUploadUseCase.class);
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     /** 正规实体教室命名正则（博1~博5 + 房间号），用于自动识别并忽略“线上教室”等非实体场地 */
     private static final java.util.regex.Pattern PHYSICAL_ROOM_PATTERN =
@@ -430,14 +433,17 @@ public class NoticeUploadUseCase {
         String key = String.format("notices/%s/%s/%s%s", noticeId, fileRole.toLowerCase(Locale.ROOT),
                 UUID.randomUUID(), safeExt);
         cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
-        // 若数据库事务最终回滚，通过事务同步回调补偿删除已落盘对象，防止孤儿文件
+        // 仅在确定事务回滚时补偿删除已落盘对象；状态未知时留待后续对账，避免误删可能已提交的对象
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             String uploadedKey = stored.objectKey();
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
-                    if (status != STATUS_COMMITTED) {
+                    if (status == STATUS_ROLLED_BACK) {
                         storageService.deleteObject(uploadedKey);
+                    } else if (status == STATUS_UNKNOWN) {
+                        log.warn("Notice upload transaction completion status unknown; skipping blind delete key={}",
+                                uploadedKey);
                     }
                 }
             });

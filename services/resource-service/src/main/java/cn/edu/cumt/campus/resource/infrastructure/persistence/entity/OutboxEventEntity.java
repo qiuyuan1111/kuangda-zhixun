@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 @Entity
 @Table(name = "outbox_event")
@@ -49,7 +50,7 @@ public class OutboxEventEntity {
     private int retryCount = 0;
 
     @Column(name = "next_retry_at", nullable = false)
-    private Instant nextRetryAt = Instant.now();
+    private Instant nextRetryAt = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 
     @Column(name = "published_at")
     private Instant publishedAt;
@@ -86,9 +87,13 @@ public class OutboxEventEntity {
     public int getRetryCount() { return retryCount; }
     public void setRetryCount(int retryCount) { this.retryCount = retryCount; }
     public Instant getNextRetryAt() { return nextRetryAt; }
-    public void setNextRetryAt(Instant nextRetryAt) { this.nextRetryAt = nextRetryAt; }
+    public void setNextRetryAt(Instant nextRetryAt) {
+        this.nextRetryAt = nextRetryAt == null ? null : nextRetryAt.truncatedTo(ChronoUnit.MILLIS);
+    }
     public Instant getPublishedAt() { return publishedAt; }
-    public void setPublishedAt(Instant publishedAt) { this.publishedAt = publishedAt; }
+    public void setPublishedAt(Instant publishedAt) {
+        this.publishedAt = publishedAt == null ? null : publishedAt.truncatedTo(ChronoUnit.MILLIS);
+    }
     public String getLastError() { return lastError; }
     public void setLastError(String lastError) { this.lastError = lastError; }
     public Instant getCreatedAt() { return createdAt; }

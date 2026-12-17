@@ -23,12 +23,20 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -183,5 +191,95 @@ class OutboxContractAndIdempotencyTest {
                         .param("scope", "{\"term\":\"2026-2027-1\",\"campus\":\"南湖校区\",\"week\":15,\"weekday\":3,\"buildingId\":\"B1\",\"venueCategory\":\"公用多媒体\",\"periods\":[3,4]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testOutboxAtomicClaimAndStaleFailureCannotOverwriteSent() throws Exception {
+        Instant baseTime = Instant.parse("2026-12-16T08:00:00Z");
+        MutableClock mutableClock = new MutableClock(baseTime);
+
+        outboxPublisher.publishRoomEligibilityChanged(
+                "NOTICE", "B1", null, "南湖校区", "公用多媒体",
+                LocalDate.of(2026, 12, 16), "3-4", null,
+                3L, "原子认领与旧回调防覆盖测试", baseTime, UUID.randomUUID().toString()
+        );
+        OutboxEventEntity initial = outboxEventRepository.findByEventType("room.eligibility.changed").get(0);
+
+        // 实例 A：阻塞在 Kafka 发送回调中，模拟慢发送导致租约超时
+        CountDownLatch sendStarted = new CountDownLatch(1);
+        CompletableFuture<SendResult<String, String>> slowFutureA = new CompletableFuture<>();
+        KafkaTemplate<String, String> kafkaA = Mockito.mock(KafkaTemplate.class);
+        Mockito.when(kafkaA.send(anyString(), anyString(), anyString())).thenAnswer(inv -> {
+            sendStarted.countDown();
+            return slowFutureA;
+        });
+
+        // 实例 B：快速返回成功
+        KafkaTemplate<String, String> kafkaB = Mockito.mock(KafkaTemplate.class);
+        Mockito.when(kafkaB.send(anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(Mockito.mock(SendResult.class)));
+
+        OutboxKafkaRelay relayA = new OutboxKafkaRelay(
+                outboxEventRepository, kafkaA, transactionManager, 10L, mutableClock);
+        OutboxKafkaRelay relayB = new OutboxKafkaRelay(
+                outboxEventRepository, kafkaB, transactionManager, 10L, mutableClock);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> futureA = pool.submit(relayA::pollAndDispatch);
+            assertThat(sendStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // 1. 租约内（推进 3s < 10s）：实例 B 不可重复认领
+            mutableClock.setInstant(baseTime.plusSeconds(3));
+            assertThat(relayB.pollAndDispatch()).isZero();
+
+            // 2. 租约到期后（推进 15s > 10s）：实例 B 成功接管并投递完成（SENT）
+            mutableClock.setInstant(baseTime.plusSeconds(15));
+            assertThat(relayB.pollAndDispatch()).isEqualTo(1);
+            OutboxEventEntity sentByB = outboxEventRepository.findById(initial.getId()).orElseThrow();
+            assertThat(sentByB.getPublishStatus()).isEqualTo("SENT");
+            assertThat(sentByB.getRetryCount()).isZero();
+            assertThat(sentByB.getPublishedAt()).isNotNull();
+
+            // 3. 实例 A 迟到发送失败并尝试写失败回退，必须被 CAS 条件拦住，不能覆盖已 SENT 状态
+            slowFutureA.completeExceptionally(new RuntimeException("late-network-timeout"));
+            assertThat(futureA.get(5, TimeUnit.SECONDS)).isZero();
+
+            OutboxEventEntity afterStaleFailure = outboxEventRepository.findById(initial.getId()).orElseThrow();
+            assertThat(afterStaleFailure.getPublishStatus()).isEqualTo("SENT");
+            assertThat(afterStaleFailure.getRetryCount()).isZero();
+            assertThat(afterStaleFailure.getLastError()).isNull();
+            assertThat(afterStaleFailure.getPublishedAt()).isNotNull();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> current;
+
+        private MutableClock(Instant initial) {
+            this.current = new AtomicReference<>(initial);
+        }
+
+        void setInstant(Instant next) {
+            this.current.set(next);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneId.of("UTC");
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current.get();
+        }
     }
 }
