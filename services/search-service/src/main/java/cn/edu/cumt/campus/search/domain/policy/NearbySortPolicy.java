@@ -18,7 +18,8 @@ public final class NearbySortPolicy {
             Comparator.comparingInt(NearbyRoomItem::floor)
                     .thenComparing(NearbyRoomItem::freeSeatNow,
                             Comparator.nullsLast(Comparator.reverseOrder()))
-                    .thenComparingInt(item -> probabilityRank(item.seatProbability()))
+                    // 到座概率档降序：HIGH(4) > MEDIUM(3) > LOW(2) > INSUFFICIENT(1) > null(0)，取负秩使高概率档排前。
+                    .thenComparingInt(item -> -probabilityRank(item.seatProbability()))
                     .thenComparing(NearbyRoomItem::roomNo, Comparator.nullsLast(String::compareTo))
                     .thenComparing(NearbyRoomItem::roomId);
 

@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.search.application;
 
 import cn.edu.cumt.campus.search.domain.exception.BizException;
 import cn.edu.cumt.campus.search.domain.exception.ErrorCode;
+import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.BuildingGeo;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
@@ -41,11 +42,13 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -240,6 +243,98 @@ class NearbySearchServiceTest {
     }
 
     @Test
+    void unavailableScopeOnlyFiltersMatchingVenueCategoryRooms() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"),
+                new BuildingBrief("J2", "教二", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00),
+                        geo("J2", "教二", "TEACHING", 117.02, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(120, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(60, TravelTimeSource.ROUTE),
+                        key("D1", "J2", TravelMode.WALK), leg(600, TravelTimeSource.ROUTE),
+                        key("D1", "J2", TravelMode.RIDE), leg(300, TravelTimeSource.ROUTE))));
+        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "公用多媒体", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "自习室", "AVAILABLE"),
+                room("J2-101", "J2", 1, "101", "公用多媒体", "AVAILABLE")),
+                List.of(new UnavailableScope("C1", "J1", "公用多媒体",
+                        arriveAt.toLocalDate(), "3-4", "SOURCE_UNAVAILABLE")),
+                "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J2-101", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 9);
+        monitor.freeSeats.put("J1-201", 4);
+        monitor.freeSeats.put("J2-101", 6);
+
+        NearbyResult result = service.query(new NearbyQuery("D1", arriveAt, null, false, "anon-1"), TRACE);
+
+        assertEquals(List.of("J1"),
+                result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
+                "仅部分 venueCategory 来源失败时，不得整楼阻断或顺延");
+        assertEquals(List.of("J1-201"),
+                result.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "只剔除失败范围（公用多媒体）的教室，其他 venueCategory 可用教室照常参与候选");
+        assertTrue(resource.arrivalChecks.stream().map(ArrivalCheck::roomId).noneMatch("J1-101"::equals),
+                "落入失败范围的教室不再调用 IF-A-02");
+        assertEquals(1, result.unavailableScopes().size(), "unavailableScopes 原样透传");
+        assertEquals("公用多媒体", result.unavailableScopes().get(0).venueCategory());
+    }
+
+    @Test
+    void allArrivalEligibilityUpstreamFailuresReturn50301() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(120, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(60, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalFailures.add("J1-101");
+        resource.arrivalFailures.add("J1-201");
+
+        BizException ex = assertThrows(BizException.class, () -> service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE));
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
+                "IF-A-02 对全部候选均不可读时返回 50301，不得伪装成 200 空候选");
+    }
+
+    @Test
+    void partialArrivalEligibilityUpstreamFailureExcludesOnlyFailedRoom() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(120, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(60, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalFailures.add("J1-101");
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-201", 4);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+
+        assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "单间 IF-A-02 失败时保守剔除该教室，其余已复核可用教室照常返回");
+    }
+
+    @Test
     void travelModeControlsBuildingOrderAndSameBuildingOnlySkipsComparison() {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
@@ -395,7 +490,12 @@ class NearbySearchServiceTest {
 
     private static RoomEligibility room(String roomId, String buildingId, int floor, String roomNo,
                                         String eligibility) {
-        return new RoomEligibility(roomId, buildingId, buildingId + "楼", floor, roomNo, "公用多媒体",
+        return room(roomId, buildingId, floor, roomNo, "公用多媒体", eligibility);
+    }
+
+    private static RoomEligibility room(String roomId, String buildingId, int floor, String roomNo,
+                                        String venueCategory, String eligibility) {
+        return new RoomEligibility(roomId, buildingId, buildingId + "楼", floor, roomNo, venueCategory,
                 eligibility, eligibility.equals("AVAILABLE") ? null : "CLOSED", false,
                 "N-V1", "R-V1", null, null);
     }
@@ -407,8 +507,10 @@ class NearbySearchServiceTest {
         List<BuildingBrief> buildings = new ArrayList<>();
         EligibilitySnapshot snapshot = new EligibilitySnapshot(List.of(), List.of(), "SNAP");
         OpeningSlotMapping mapping = OpeningSlotMapping.defaults();
-        final Map<String, String> arrivalEligibility = new HashMap<>();
-        final List<ArrivalCheck> arrivalChecks = new ArrayList<>();
+        // 候选教室的 IF-A-02 复核由并发虚拟线程写入，fake 集合必须线程安全
+        final Map<String, String> arrivalEligibility = new ConcurrentHashMap<>();
+        final List<ArrivalCheck> arrivalChecks = new CopyOnWriteArrayList<>();
+        final Set<String> arrivalFailures = ConcurrentHashMap.newKeySet();
 
         @Override
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
@@ -434,6 +536,9 @@ class NearbySearchServiceTest {
         public Optional<RoomEligibility> getRoomEligibility(String roomId, LocalDate date, String slot,
                                                             String traceId) {
             arrivalChecks.add(new ArrivalCheck(roomId, date, slot));
+            if (arrivalFailures.contains(roomId)) {
+                throw new UpstreamUnavailableException("IF-A-02 unavailable for " + roomId);
+            }
             String status = arrivalEligibility.get(roomId);
             if (status == null) {
                 return Optional.empty();
@@ -444,7 +549,7 @@ class NearbySearchServiceTest {
     }
 
     static class FakeMonitor implements MonitorQueryPort {
-        final Map<String, Integer> freeSeats = new HashMap<>();
+        final Map<String, Integer> freeSeats = new ConcurrentHashMap<>();
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {

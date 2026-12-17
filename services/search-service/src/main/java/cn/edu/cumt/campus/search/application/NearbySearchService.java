@@ -206,21 +206,29 @@ public class NearbySearchService {
             List<UnavailableScope> snapshotScopes = snapshot.unavailableScopes() == null
                     ? List.of() : snapshot.unavailableScopes();
             unavailableScopes.addAll(snapshotScopes);
-            if (buildingCoveredByScope(reach.buildingId(), arrival, snapshotScopes)) {
-                // A 标明来源最终失败的范围不做顺延，直接显示“当前不可用”。
-                break;
-            }
 
-            List<RoomEligibility> eligibleRooms = new ArrayList<>();
+            List<RoomEligibility> buildingRooms = new ArrayList<>();
             if (snapshot.items() != null) {
                 for (RoomEligibility room : snapshot.items()) {
                     if (room == null || room.buildingId() == null
                             || !reach.buildingId().equals(room.buildingId().trim())) {
                         continue;
                     }
-                    if (EligibilityPolicy.isAvailable(room, arrival.date(), arrival.periodPair(), snapshotScopes)) {
-                        eligibleRooms.add(room);
-                    }
+                    buildingRooms.add(room);
+                }
+            }
+            ScopeCoverage coverage = scopeCoverageFor(reach.buildingId(), arrival, snapshotScopes, buildingRooms);
+            // 来源失败范围按 (楼栋, venueCategory, 日期, 双节段) 精确匹配：
+            // 仅当目标楼栋在本快照中的全部 venueCategory 都落入失败范围（或无任何教室记录）时，整楼判定“当前不可用”且不做顺延；
+            // 仅部分 venueCategory 失败时，只剔除该范围教室（EligibilityPolicy 按 venueCategory 过滤），其余教室照常参与候选。
+            if (coverage == ScopeCoverage.FULLY_COVERED) {
+                break;
+            }
+
+            List<RoomEligibility> eligibleRooms = new ArrayList<>();
+            for (RoomEligibility room : buildingRooms) {
+                if (EligibilityPolicy.isAvailable(room, arrival.date(), arrival.periodPair(), snapshotScopes)) {
+                    eligibleRooms.add(room);
                 }
             }
             if (eligibleRooms.isEmpty()) {
@@ -418,21 +426,52 @@ public class NearbySearchService {
         }
     }
 
-    private boolean buildingCoveredByScope(String buildingId, Arrival arrival, List<UnavailableScope> scopes) {
-        if (scopes == null) {
-            return false;
+    private ScopeCoverage scopeCoverageFor(String buildingId,
+                                           Arrival arrival,
+                                           List<UnavailableScope> scopes,
+                                           List<RoomEligibility> buildingRooms) {
+        if (scopes == null || scopes.isEmpty()) {
+            return ScopeCoverage.NONE;
         }
+        Set<String> scopedCategories = new LinkedHashSet<>();
+        boolean anyMatchingScope = false;
         for (UnavailableScope scope : scopes) {
             if (scope == null || scope.buildingId() == null) {
                 continue;
             }
-            if (arrival.date().equals(scope.date())
-                    && arrival.periodPair().equals(scope.periodPair() == null ? null : scope.periodPair().trim())
-                    && buildingId.equals(scope.buildingId().trim())) {
-                return true;
+            if (!buildingId.equals(scope.buildingId().trim())
+                    || !arrival.date().equals(scope.date())
+                    || !arrival.periodPair().equals(scope.periodPair() == null ? null : scope.periodPair().trim())) {
+                continue;
+            }
+            anyMatchingScope = true;
+            if (scope.venueCategory() == null) {
+                // 契约要求 venueCategory 必填；缺失时无法按类别精确放行，保守视为覆盖该楼全部类别。
+                return ScopeCoverage.FULLY_COVERED;
+            }
+            scopedCategories.add(scope.venueCategory().trim());
+        }
+        if (!anyMatchingScope) {
+            return ScopeCoverage.NONE;
+        }
+        if (buildingRooms.isEmpty()) {
+            // 快照中没有该楼栋任何教室记录：存在命中本楼栋的失败范围，按整楼来源失败处理，不做顺延。
+            return ScopeCoverage.FULLY_COVERED;
+        }
+        for (RoomEligibility room : buildingRooms) {
+            String category = room.venueCategory() == null ? null : room.venueCategory().trim();
+            if (category == null || !scopedCategories.contains(category)) {
+                // 仍有未被失败范围覆盖的 venueCategory，需保留其可用教室并允许正常顺延。
+                return ScopeCoverage.PARTIAL;
             }
         }
-        return false;
+        return ScopeCoverage.FULLY_COVERED;
+    }
+
+    private enum ScopeCoverage {
+        NONE,
+        PARTIAL,
+        FULLY_COVERED
     }
 
     private List<RoomEligibility> filterArrivalEligibility(List<RoomEligibility> rooms,
@@ -448,6 +487,7 @@ public class NearbySearchService {
             futures.add(callRunner.submit(() -> checkArrivalEligibility(room.roomId(), arrival, traceId)));
         }
         List<RoomEligibility> result = new ArrayList<>();
+        int upstreamUnavailable = 0;
         for (int i = 0; i < rooms.size(); i++) {
             Future<Boolean> future = futures.get(i);
             long remaining = deadlineNanos - System.nanoTime();
@@ -461,6 +501,9 @@ public class NearbySearchService {
                     Thread.currentThread().interrupt();
                     future.cancel(true);
                 } catch (ExecutionException ex) {
+                    if (ex.getCause() instanceof UpstreamUnavailableException) {
+                        upstreamUnavailable++;
+                    }
                     allowed = false;
                 }
             } else {
@@ -470,21 +513,28 @@ public class NearbySearchService {
                 result.add(rooms.get(i));
             }
         }
+        if (result.isEmpty() && !rooms.isEmpty() && upstreamUnavailable == rooms.size()) {
+            // IF-A-02 对全部候选均不可读：无法确认到达时刻资格，按契约 50301，不得伪装成“无候选”的 200 items=[]。
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "到达时刻资格复核上游不可用");
+        }
         return result;
     }
 
     private boolean checkArrivalEligibility(String roomId, Arrival arrival, String traceId) {
+        Optional<RoomEligibility> check;
         try {
-            Optional<RoomEligibility> check =
-                    resourceQueryPort.getRoomEligibility(roomId, arrival.date(), arrival.slot(), traceId);
-            return check.isPresent()
-                    && RoomEligibility.AVAILABLE.equals(check.get().eligibility())
-                    && !check.get().temporarilyClosed();
+            check = resourceQueryPort.getRoomEligibility(roomId, arrival.date(), arrival.slot(), traceId);
+        } catch (UpstreamUnavailableException ex) {
+            // 交由 filterArrivalEligibility 区分单间失败与 IF-A-02 整体不可用（50301）。
+            throw ex;
         } catch (RuntimeException ex) {
             log.warn("nearby_arrival_eligibility_failed traceId={} roomId={} error={}",
                     traceId, roomId, ex.getClass().getSimpleName());
             return false;
         }
+        return check.isPresent()
+                && RoomEligibility.AVAILABLE.equals(check.get().eligibility())
+                && !check.get().temporarilyClosed();
     }
 
     private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
