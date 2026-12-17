@@ -17,6 +17,7 @@ import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionItem;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
+import cn.edu.cumt.campus.search.domain.model.RoomTideSample;
 import cn.edu.cumt.campus.search.domain.model.SeatState;
 import cn.edu.cumt.campus.search.domain.model.SlotWindow;
 import cn.edu.cumt.campus.search.domain.model.TravelLeg;
@@ -35,6 +36,7 @@ import cn.edu.cumt.campus.search.infrastructure.geo.InMemoryTravelTimeMatrixStor
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -145,6 +147,44 @@ class NearbySearchServiceTest {
         assertTrue(checkedRooms.containsAll(List.of("J1-101", "J1-201", "J1-305")));
         assertFalse(checkedRooms.contains("J1-102"), "A IF-A-01 已判定不可用的教室不再调用 IF-A-02");
         assertFalse(checkedRooms.contains("J2-101"), "未选中的楼栋不做房间级资格复核");
+    }
+
+    @Test
+    void nearbyItemUsesPredictorIntervalProbabilityAndClearsNoSampleWhenHistorySufficient() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        List<RoomTideSample> samples = new ArrayList<>();
+        for (int day = 1; day <= 10; day++) {
+            samples.add(new RoomTideSample(LocalDate.of(2026, 11, day), true, 60, 0, day + 3));
+        }
+        service.close();
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(),
+                (roomId, date, slot, trace) -> samples, Clock.systemUTC());
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-tide"), TRACE);
+
+        assertEquals(1, result.items().size());
+        NearbyRoomItem item = result.items().get(0);
+        assertEquals(5, item.freeSeatNow());
+        assertEquals(6, item.freeSeatLow());
+        assertEquals(11, item.freeSeatHigh());
+        assertEquals("HIGH", item.seatProbability());
+        assertEquals("REALTIME", item.horizon());
+        assertEquals("MEASURED", item.basis());
+        assertFalse(result.degradeReason().contains("NO_SAMPLE"));
     }
 
     @Test
