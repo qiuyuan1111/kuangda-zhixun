@@ -110,20 +110,20 @@ deploy/
 | D 数字孪生 | Ye111ow | yayayay11（C） |
 | E 反馈与治理 | qiuyuan1111 | Ye111ow（D） |
 
-- 轮值审查是默认分工，用于避免重复审查；合并不强制要求批准人必须是轮值表中的指定人，任何非作者的合法 `APPROVED` 均可满足审查要求；
+- 轮值审查是默认分工，用于避免重复审查；合并不强制要求批准人必须是轮值表中的指定人，任何非作者的合法 `APPROVED` 均可满足外部审查要求；
 - 被审查人按评审意见修改后，优先请求指定审查人复审；
-- 作者不得批准或合并自己的 PR。
+- 作者不得批准自己的 PR；Task/Story→本人 Feature 的内部 PR 可在质量门禁通过后由作者/AI 自行合并；Feature→develop / develop→main 须至少 1 个非作者批准后，由作者/组长/合并 AI 执行合并。
 
 ### 合并门禁（AI 合并原则）
 
 AI 被要求合并 PR 时必须逐项检查，全部通过才可合并；任一不通过就拒绝合并并列出阻塞项：
 
 - 分支目标符合 Task→Story/本人 Feature、Story→本人 Feature、个人 Feature→develop、develop→main（里程碑）层级；禁止 Task/Story→develop 和跨成员/跨模块 base；共享规则/模板 PR 可走快速通道，但不得夹带业务代码；契约/迁移/公共库变更需满足质量门禁和兼容性确认。
-- 至少 1 个非作者有效 `APPROVED`，无未处理 `CHANGES_REQUESTED`，所有 review thread resolved，批准绑定当前 head SHA；轮值审查是默认分工，不强制批准人必须是轮值指定人；作者不得批准或合并自己的 PR。
+- Task/Story→本人 Feature 的内部 PR 不强制非作者批准，质量门禁通过且无未解决评审线程后作者/AI 可自行合并；Feature→develop 和 develop→main 至少 1 个非作者有效 `APPROVED`，无未处理 `CHANGES_REQUESTED`，所有 review thread resolved，批准绑定当前 head SHA；轮值审查是默认分工，不强制批准人必须是轮值指定人；作者不得批准自己的 PR，但满足非作者批准与门禁后可执行合并。
 - 当前 SHA 的 PL01/G02 质量门禁通过：代码、契约/生成 SDK 差异、SQL/Flyway 迁移验证、单元测试、静态扫描通过，无严重/致命问题；失败、空报告或冲突报告阻止合并；状态回传未接通时由评审人核对同一 SHA 报告并记录核对人和时间；合并产生新 SHA 后不得复用旧报告，须重新验证；兼容性未确认时停止合并，公共库/契约变更覆盖依赖服务。
 - PR 已同步目标分支最新提交且 mergeable clean；目标分支更新后先 rebase/merge 并重新评审/验证。
 - 业务 PR 的字段（Feature/Story/Task、负责人、Issue、目标分支层级）完整且与 CodeArts 一致；diff 只包含本人模块目录及允许的测试/迁移，不含公共目录、凭据、设计文档或 zip；测试证据真实且对应当前 SHA。公共规则/模板/CI 共享 PR 走独立快速通道，只允许改动对应共享文档/模板/CI 配置，不得夹带业务代码，PR 中须标注“公共变更快速通道”及“不适用（公共变更）”说明；契约/迁移/公共库变更按独立流程满足质量门禁和兼容性确认。
-- Task/Story→Feature/Story 及个人 Feature→develop 用 squash；develop→main 用 merge commit 并打 tag；合并后删除临时分支，个人 Feature 分支保留，Feature→develop 合并后负责人尽快同步最新 develop。
+- Task/Story→Feature/Story 及个人 Feature→develop 用 squash；develop→main 用 merge commit 并打 tag；Task/Story→本人 Feature 的内部 PR 可在门禁通过后由作者/AI 自行合并，Feature→develop 在非作者批准+门禁通过后可由作者/组长/合并 AI 合并；合并后删除临时分支，个人 Feature 分支保留，Feature→develop 合并后负责人尽快同步最新 develop。
 - 集成窗口暂缓，不按时间窗口拦截；执行合并不得使用管理员权限绕过保护或跳过评审，合并后报告新 SHA 和需补跑验证。
 
 开始任务：
@@ -155,7 +155,7 @@ git push -u origin feat/a-任务名
 3. 获得授权后，AI 自行到 CodeArts 读取该成员自己的 Feature → Story → Task，核实层级并取得真实编号、负责人、验收条件和对应契约；不得猜测编号或操作他人工作项。
 4. AI 使用读取到的 Task 编号创建或核对本人的 GitHub Issue：标题带 `TASK-xxx`，正文写明 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`，并按任务编号查重，一个 Task 只对应一个 Issue；不得替他人创建。
 5. 组员把任务交给自己的 AI；AI 按 [`AGENTS.md`](AGENTS.md) 在本人 Feature 分支下创建 Task 分支（必要时建 Story 分支），先向所属 Story 分支或本人 Feature 分支提 PR，再由本人 Feature 分支向 `develop` 提 PR。
-6. 评审人批准后，Task/Story 分支 PR 合入本人 Feature 分支并删除临时分支；个人 Feature 分支向 `develop` 的 PR 批准后 squash 合入；PR 链接、提交 SHA 和测试结果回写到对应 Task。
+6. Task/Story 分支 PR 通过质量门禁后由作者/AI squash 合入本人 Feature 分支并删除临时分支；个人 Feature 分支向 `develop` 的 PR 须至少 1 个非作者批准且门禁通过后由作者/组长/合并 AI squash 合入；PR 链接、提交 SHA 和测试结果回写到对应 Task。
 7. 里程碑由 `develop -> main` PR（使用 merge commit）合并并打 tag；测试、部署和流水线在 CodeArts 中执行。
 8. CodeArts 账号、密码、Token、AK/SK 只配置在成员本机的环境变量或系统凭据管理器中，禁止提交到 GitHub；成员自行在本机授权，AI 不在聊天或仓库中收集凭据。
 
@@ -164,8 +164,8 @@ git push -u origin feat/a-任务名
 ### AI 自动回写 CodeArts
 
 - 每位成员的 AI 在**每次开工前**以及日常定时检查中，先检查作者为本人、且关联本人 Feature/Story/Task 的 PR 状态。
-- 发现新的 `APPROVED` 且已合入目标分支的 PR，立即回写对应 CodeArts Task/Story/Feature；若获得 `APPROVED` 但尚未合入，只在对应 Task 评论记录 PR 链接、commit SHA、评审结果和“待合入”，不提前标记完成；若为 `CHANGES_REQUESTED`，先处理评审意见再开始新任务。
-- PR 已 `APPROVED` 且合入目标分支后，先核验 Feature → Story → Task 层级，再在 Task 评论补充 PR 链接、commit SHA 和测试证据，并推进到项目完成态；Story/Feature 按全部子项完成情况逐级推进。
+- 发现新的已合入目标分支且满足对应层级合并条件的 PR（Task/Story 内部 PR 以质量门禁通过并已合入为准；Feature→develop / develop→main 以非作者批准且已合入为准），立即回写对应 CodeArts Task/Story/Feature；若为已批准但尚未合入，只在对应 Task 评论记录 PR 链接、commit SHA、评审结果和“待合入”，不提前标记完成；若为 `CHANGES_REQUESTED`，先处理评审意见再开始新任务。
+- 满足对应层级合并条件且合入目标分支后，先核验 Feature → Story → Task 层级，再在 Task 评论补充 PR 链接、commit SHA 和测试证据，并推进到项目完成态；Story/Feature 按全部子项完成情况逐级推进。
 - 自动同步必须幂等、仅使用成员本机授权、不得更新他人工作项或记录凭据；字段/层级缺失或错误时不得自动完成，先提醒负责人修正。
 
 ## AI 辅助开发规则
@@ -177,7 +177,7 @@ git push -u origin feat/a-任务名
 3. SRS V4.5 与冻结设计文档禁止修改；工作区设计文档不上传到本仓库。
 4. 不提交 `.env`、密码、token、云密钥、模型权重和数据集。
 5. 未执行的测试不得写成通过。
-6. 编码任务必须关联 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task` 和 GitHub Issue，且层级严格为 Feature → Story → Task；AI 可自动执行分支、提交、推送和创建 PR，但不得代替评审批准或合并自己的 PR。
+6. 编码任务必须关联 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task` 和 GitHub Issue，且层级严格为 Feature → Story → Task；AI 可自动执行分支、提交、推送和创建 PR，不得批准自己的 PR；Task/Story→本人 Feature 内部 PR 满足门禁后可由作者/AI 合并，Feature→develop / develop→main 须满足非作者批准和门禁后合并。
 7. 每个 AI 开工前必须检查并读取组长分发的最新工作区文档中与本模块相关的需求、架构/详细设计、测试验收、质量门禁和运维设计；工作区文档不得上传到本仓库。
 8. 代码 PR 必须包含单元/回归测试；按 PL01/G02 对当前 SHA 执行构建、单元测试、静态检查、契约/生成 SDK 差异和 SQL/Flyway 迁移验证，失败不得合并；PL02 烟测、PL03 夜间回归、PL04 验收按 CodeArts 后续流程执行；未执行不得标通过；覆盖率 80%/70% 当前仅为未确认建议。
 
