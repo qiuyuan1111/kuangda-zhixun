@@ -63,8 +63,8 @@
 
 ## 结果复用、并发一致性与限流降级（C-09 / FR-C-014）
 
-- 结果缓存键：`v1|nearby|from=...|arr=...|mode=...|same=...|tide=...|floor=...|matrix=...|bld=...|elig=...|roomVer=...|scopes=...`，显式 `arriveAt` 按 UTC 瞬时值、缺省按 60 s 桶；潮汐规则版本、楼层代价版本、矩阵版本、楼栋快照摘要、A 资格快照/范围/教室版本任一变化都会换键，旧条目不再命中。
+- 结果缓存键：`v2|nearby|from=...|arr=...|mode=...|same=...|tide=...|floor=...|matrix=...|bld=...|elig=...`，显式 `arriveAt` 按 UTC 瞬时值、缺省按 60 s 桶；潮汐规则版本、楼层代价版本、矩阵版本、楼栋快照摘要任一变化都会换键。`elig` 汇总本次前 `max-target-buildings` 栋目标楼各自到达时刻（可能跨入不同 `date/slot`）的 A 资格快照摘要（`snapshotVersion`、教室版本、`unavailableScopes` 全部纳入，按 `date|slot` 排序后整体取 SHA-256），任一目标楼所用资格投影变化都会换键，旧条目不再命中。
 - 分层 TTL：近实时结果缓存 60 s（`hot-near-ttl-seconds`）、同日远期 15 min（`hot-far-ttl-seconds`）；另保留同键最近结果与同会话响应快照用于过载回退（`stale-ttl-seconds` 默认 1800 s）。缓存只保存检索结果元数据，Redis key/日志不保存原始匿名会话标识或个人轨迹。
-- 并发合并与幂等：同一结果键使用进程内 single-flight，50 并发只重算一次；同匿名会话 + 同请求摘要 + 30 min 窗口 + 当前版本向量有效期内直接重放原 `recommendId`/`generatedAt`/`expiresAt`，不重复计算；不同匿名会话共享基础计算结果但各自签发 `recommendId`。
-- 过载回退：全局令牌桶默认 1000 QPS、突发容量 5000（`global-qps`、`global-burst-capacity`）；令牌耗尽时优先返回同会话最近一次同键结果，否则返回同键最近基础结果，外层 `code=0`、`message=当前高峰，已为你展示最近一次结果`，`generatedAt/expiresAt` 原样保留且不重新计算；无任何同键缓存时返回 50301 友好提示。单用户 20 次/秒 42901 限流保持不变。
-- 当前运行时缓存、single-flight、令牌桶为进程内实现（尚未接入 Redis/MySQL 持久化，多实例共享与配额台账见 C-09 设计 Issue #71 与后续 C-12 任务）；测试已覆盖缓存命中、同会话幂等、50 并发单飞、版本失效与令牌桶回退。
+- 并发合并与幂等：同一结果键使用进程内 single-flight，50 并发只重算一次；同匿名会话 + 同请求摘要 + 当前版本向量命中会话快照时，自首次生成起 30 min 滑动窗口内且 `expiresAt`、实时态监测有效时限（采集时刻 + `fresh-threshold-seconds`）均未过期则直接重放原 `recommendId`/`generatedAt`/`expiresAt`，不重复计算（不再按固定 30 min 分桶，避免跨分桶边界重算换发新 `recommendId`）；不同匿名会话共享基础计算结果但各自签发 `recommendId`。单飞 follower 只复用共享的基础结果/过载信号，绝不返回 leader 自己的会话结果，过载时按各自会话快照或同键基础结果独立回退，防止跨匿名会话泄漏。
+- 过载回退：全局令牌桶默认 1000 QPS、突发容量 5000（`global-qps`、`global-burst-capacity`）；任一配置 ≤ 0 表示禁用全局限流。令牌耗尽时优先返回当前调用方同会话最近一次同键结果，否则返回同键最近基础结果（基础快照保存首次生成时的 `recommendId` 并在回退时原样保留，不重新签发），外层 `code=0`、`message=当前高峰，已为你展示最近一次结果`，`recommendId/generatedAt/expiresAt` 原样保留且不重新计算；无任何同键缓存时返回 50301 友好提示。单用户 20 次/秒 42901 限流保持不变。
+- 当前运行时缓存、single-flight、令牌桶为进程内实现（尚未接入 Redis/MySQL 持久化，多实例共享与配额台账见 C-09 设计 Issue #71 与后续 C-12 任务）；测试已覆盖缓存命中、同会话跨分桶边界幂等、实时态有效时限、目标楼跨时段资格版本失效、同/跨会话 50 并发单飞、过载回退（含不同会话并发不泄漏）与令牌桶 `burst<=0` 禁用。

@@ -25,6 +25,8 @@ import cn.edu.cumt.campus.search.domain.model.TravelTimeMatrixKey;
 import cn.edu.cumt.campus.search.domain.model.TravelTimeSource;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
 import cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
@@ -32,6 +34,8 @@ import cn.edu.cumt.campus.search.infrastructure.geo.InMemoryTravelTimeMatrixStor
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -40,18 +44,25 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -219,6 +230,193 @@ class NearbyCacheAndOverloadTest {
         assertTrue(ex.getMessage().contains("当前高峰"));
     }
 
+    @Test
+    void sameSessionIdempotencySurvivesFixedWindowBoundary() {
+        // 04:29:50Z 处于固定 30 分钟分桶（04:00~04:30）末尾；20 s 后跨入下一分桶但结果仍在有效期内。
+        clock.set(Instant.parse("2026-12-17T04:29:50Z"));
+        arriveAt = OffsetDateTime.ofInstant(clock.instant().plusSeconds(600), CAMPUS);
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-boundary");
+
+        NearbyResult first = service.query(query, TRACE);
+        assertEquals(1, resource.arrivalChecks.get());
+        clock.advance(Duration.ofSeconds(20));
+        NearbyResult replay = service.query(query, TRACE);
+
+        assertEquals(first.recommendId(), replay.recommendId(), "跨固定分桶边界仍须返回原 recommendId");
+        assertEquals(first.generatedAt(), replay.generatedAt());
+        assertEquals(first.expiresAt(), replay.expiresAt());
+        assertEquals(1, resource.arrivalChecks.get(), "结果有效期内不得因分桶边界重算");
+    }
+
+    @Test
+    void sessionReplayRejectedAfterMonitorFreshThresholdExpires() {
+        properties.getNearby().setRealtimeExpiresSeconds(600);
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-validuntil");
+        NearbyResult first = service.query(query, TRACE);
+        assertEquals(1, resource.arrivalChecks.get());
+
+        // FakeMonitor 采集时刻为 clock-1s，freshThreshold=90s：推进 120s 后超过有效时限但仍早于 expiresAt。
+        clock.advance(Duration.ofSeconds(120));
+        NearbyResult second = service.query(query, TRACE);
+
+        assertNotEquals(first.recommendId(), second.recommendId(), "超过监测有效时限不得重放旧实测");
+        assertEquals(2, resource.arrivalChecks.get());
+    }
+
+    @Test
+    void eligibilityVersionOfTargetBuildingArrivalSlotInvalidatesCache() throws Exception {
+        properties.getCache().setEligibilityTtlSeconds(1);
+        clock.set(Instant.parse("2026-12-17T01:58:00Z")); // 09:58 Asia/Shanghai -> 参考到达 S3
+        resource.mapping = twoSlotMapping();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties,
+                new InMemoryProjectionCacheFactory(), clock);
+        resource.snapshotBySlot.put("2026-12-17|S3", new EligibilitySnapshot(
+                List.of(new RoomEligibility("J1-101", "J1", "教一", 1, "101", "公用多媒体",
+                        RoomEligibility.AVAILABLE, null, false, "N-S3", "R-S3", null, null)),
+                List.of(), "SNAP-S3-V1"));
+        EligibilitySnapshot s5First = new EligibilitySnapshot(
+                List.of(new RoomEligibility("J1-101", "J1", "教一", 1, "101", "公用多媒体",
+                        RoomEligibility.AVAILABLE, null, false, "N-V1", "R-V1", null, null)),
+                List.of(), "SNAP-S5-V1");
+        resource.snapshotBySlot.put("2026-12-17|S5", s5First);
+
+        NearbyQuery query = new NearbyQuery("D1", null, null, false, "anon-slot");
+        NearbyResult first = service.query(query, TRACE);
+        assertEquals(List.of("J1-101"),
+                first.items().stream().map(NearbyRoomItem::roomId).toList());
+        assertEquals(1, resource.arrivalChecks.get());
+        assertTrue(resource.requestedEligibilityKeys.contains("2026-12-17|S3"));
+        assertTrue(resource.requestedEligibilityKeys.contains("2026-12-17|S5"),
+                "目标楼 D1->J1 骑行 180s 跨入 S5，应纳入版本依赖");
+
+        // 等待 A 资格投影 1s 短 TTL 过期（TtlCache 基于真实时钟）；S5 投影版本与教室变化，而参考到达时段 S3 未变。
+        resource.snapshotBySlot.put("2026-12-17|S5", new EligibilitySnapshot(
+                List.of(new RoomEligibility("J1-102", "J1", "教一", 1, "102", "公用多媒体",
+                        RoomEligibility.AVAILABLE, null, false, "N-V2", "R-V2", null, null)),
+                List.of(), "SNAP-S5-V2"));
+        monitor.freeSeats.put("J1-102", 7);
+        Thread.sleep(1100);
+
+        NearbyResult second = service.query(query, TRACE);
+        assertEquals(List.of("J1-102"),
+                second.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "目标楼到达时段 A 投影变化必须换键重算，不得命中旧结果");
+        assertNotEquals(first.recommendId(), second.recommendId());
+        assertEquals(2, resource.arrivalChecks.get());
+    }
+
+    @Test
+    void overloadFallbackDoesNotLeakLeaderSessionResultToDifferentSession() throws Exception {
+        properties.getNearby().setGlobalQps(1);
+        properties.getNearby().setGlobalBurstCapacity(1);
+        properties.getNearby().setRealtimeExpiresSeconds(1);
+
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+
+        NearbyQuery leaderQuery = new NearbyQuery("D1", arriveAt, null, false, "anon-1");
+        NearbyQuery followerQuery = new NearbyQuery("D1", arriveAt, null, false, "anon-2");
+        NearbyResult leaderFirst = service.query(leaderQuery, TRACE);
+        NearbyResult followerFirst = service.query(followerQuery, TRACE);
+        assertNotEquals(leaderFirst.recommendId(), followerFirst.recommendId(), "两个会话各自签发 recommendId");
+        assertEquals(1, resource.arrivalChecks.get(), "第二个会话共享基础结果");
+        assertEquals(1, monitor.calls.get());
+
+        clock.advance(Duration.ofSeconds(2)); // 结果与基础缓存均过期，令牌桶已耗尽
+        // 放行 leader 顶层会话查询第一次读取，阻塞其单飞内过载回退时对自己的会话快照读取。
+        factory.armBlock(sha256("anon-1"), 1);
+        factory.watchPrefix("sess|v2|" + sha256("anon-2") + "|");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<NearbyResult> leaderFuture = pool.submit(() -> service.query(leaderQuery, TRACE));
+            assertTrue(factory.blocked.await(5, TimeUnit.SECONDS), "leader 应进入过载回退并阻塞");
+            Future<NearbyResult> followerFuture = pool.submit(() -> service.query(followerQuery, TRACE));
+            assertTrue(factory.followerSeen.await(5, TimeUnit.SECONDS), "follower 应进入同键单飞等待");
+            Thread.sleep(80); // follower 读取会话后迅速进入 single-flight awaitNearby
+
+            factory.release.countDown();
+            NearbyResult leaderFallback = leaderFuture.get(5, TimeUnit.SECONDS);
+            NearbyResult followerFallback = followerFuture.get(5, TimeUnit.SECONDS);
+
+            assertEquals(NearbyResult.OVERLOAD_MESSAGE, leaderFallback.message());
+            assertEquals(NearbyResult.OVERLOAD_MESSAGE, followerFallback.message());
+            assertEquals(leaderFirst.recommendId(), leaderFallback.recommendId(),
+                    "leader 过载回退使用自己的会话结果");
+            assertEquals(followerFirst.recommendId(), followerFallback.recommendId(),
+                    "follower 不得拿到 leader 会话的 recommendId，应使用自己的会话结果");
+            assertEquals(leaderFirst.generatedAt(), leaderFallback.generatedAt());
+            assertEquals(followerFirst.expiresAt(), followerFallback.expiresAt());
+            assertEquals(1, resource.arrivalChecks.get(), "过载回退不触发重算");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentDifferentSessionsShareBaseAndReceiveOwnRecommendIds() throws Exception {
+        int concurrency = 50;
+        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
+        CountDownLatch ready = new CountDownLatch(concurrency);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<NearbyResult>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < concurrency; i++) {
+                String session = "anon-multi-" + i;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return service.query(new NearbyQuery("D1", arriveAt, null, false, session), TRACE);
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            Set<String> recommendIds = ConcurrentHashMap.newKeySet();
+            for (Future<NearbyResult> future : futures) {
+                NearbyResult result = future.get(10, TimeUnit.SECONDS);
+                assertEquals(List.of("J1-101"),
+                        result.items().stream().map(NearbyRoomItem::roomId).toList());
+                recommendIds.add(result.recommendId());
+            }
+            assertEquals(concurrency, recommendIds.size(), "不同匿名会话各自签发独立 recommendId");
+            assertEquals(1, resource.arrivalChecks.get(), "不同会话并发仅重算一次");
+            assertEquals(1, monitor.calls.get());
+            assertEquals(1, resource.listRoomEligibilityCalls.get());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void nonPositiveBurstDisablesGlobalRateLimit() {
+        properties.getNearby().setGlobalQps(1);
+        properties.getNearby().setGlobalBurstCapacity(0);
+        NearbyResult first = service.query(new NearbyQuery("D1", arriveAt, null, false, "anon-burst-1"), TRACE);
+        NearbyResult second = service.query(
+                new NearbyQuery("D1", arriveAt.plusMinutes(1), null, false, "anon-burst-2"), TRACE);
+        assertEquals(NearbyResult.DEFAULT_MESSAGE, first.message());
+        assertEquals(NearbyResult.DEFAULT_MESSAGE, second.message(), "burst<=0 表示禁用限流，不得返回过载回退");
+        assertEquals(2, resource.arrivalChecks.get());
+    }
+
+    private static String sha256(String input) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static OpeningSlotMapping twoSlotMapping() {
+        Map<String, String> map = new LinkedHashMap<>();
+        map.put("S3", "3-4");
+        map.put("S5", "5-6");
+        Map<String, SlotWindow> windows = new LinkedHashMap<>();
+        windows.put("3-4", new SlotWindow(LocalTime.of(8, 0), LocalTime.of(10, 0)));
+        windows.put("5-6", new SlotWindow(LocalTime.of(10, 0), LocalTime.of(12, 0)));
+        return new OpeningSlotMapping(map, windows);
+    }
+
     private static OpeningSlotMapping fullDayMapping() {
         Map<String, String> map = new LinkedHashMap<>();
         map.put("S3", "3-4");
@@ -241,6 +439,10 @@ class NearbyCacheAndOverloadTest {
             instant = instant.plus(duration);
         }
 
+        private void set(Instant value) {
+            instant = value;
+        }
+
         @Override
         public ZoneId getZone() {
             return zone;
@@ -257,6 +459,73 @@ class NearbyCacheAndOverloadTest {
         }
     }
 
+    private static final class BlockingCacheFactory implements ProjectionCacheFactory {
+        final AtomicReference<String> blockPrefix = new AtomicReference<>();
+        final AtomicInteger skipGets = new AtomicInteger(0);
+        final CountDownLatch blocked = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicReference<String> watchPrefix = new AtomicReference<>();
+        final CountDownLatch followerSeen = new CountDownLatch(1);
+
+        private void armBlock(String anonymousHash, int skipsBeforeBlock) {
+            blockPrefix.set("sess|v2|" + anonymousHash + "|");
+            skipGets.set(skipsBeforeBlock);
+        }
+
+        private void watchPrefix(String prefix) {
+            watchPrefix.set(prefix);
+        }
+
+        @Override
+        public <K, V> ProjectionCache<K, V> create(long ttlMillis, int maxEntries) {
+            ProjectionCache<K, V> delegate = new InMemoryProjectionCacheFactory().create(ttlMillis, maxEntries);
+            return new ProjectionCache<>() {
+                @Override
+                public Optional<V> get(K key) {
+                    if (key instanceof String s) {
+                        String watch = watchPrefix.get();
+                        if (watch != null && s.startsWith(watch)) {
+                            followerSeen.countDown();
+                        }
+                        String prefix = blockPrefix.get();
+                        if (prefix != null && s.startsWith(prefix)) {
+                            int remaining = skipGets.getAndUpdate(v -> v > 0 ? v - 1 : 0);
+                            if (remaining <= 0) {
+                                blocked.countDown();
+                                try {
+                                    release.await(5, TimeUnit.SECONDS);
+                                } catch (InterruptedException ex) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            }
+                        }
+                    }
+                    return delegate.get(key);
+                }
+
+                @Override
+                public void put(K key, V value) {
+                    delegate.put(key, value);
+                }
+
+                @Override
+                public void remove(K key) {
+                    delegate.remove(key);
+                }
+
+                @Override
+                public void clear() {
+                    delegate.clear();
+                }
+
+                @Override
+                public int size() {
+                    return delegate.size();
+                }
+            };
+        }
+    }
+
     private static final class FakeResource implements ResourceQueryPort, GovernanceQueryPort {
         final AtomicInteger eligibilityCalls = new AtomicInteger();
         final AtomicInteger listRoomEligibilityCalls = new AtomicInteger();
@@ -264,6 +533,8 @@ class NearbyCacheAndOverloadTest {
         final AtomicInteger listBuildingsCalls = new AtomicInteger();
         List<BuildingBrief> buildings = new ArrayList<>();
         EligibilitySnapshot snapshot = new EligibilitySnapshot(List.of(), List.of(), "SNAP");
+        final Map<String, EligibilitySnapshot> snapshotBySlot = new ConcurrentHashMap<>();
+        final List<String> requestedEligibilityKeys = new CopyOnWriteArrayList<>();
         OpeningSlotMapping mapping = OpeningSlotMapping.defaults();
         final GovernanceQueryPort governance = this;
 
@@ -271,12 +542,15 @@ class NearbyCacheAndOverloadTest {
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
             listRoomEligibilityCalls.incrementAndGet();
             eligibilityCalls.incrementAndGet();
+            String key = date + "|" + slot;
+            requestedEligibilityKeys.add(key);
             try {
                 Thread.sleep(30);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
             }
-            return snapshot;
+            EligibilitySnapshot bySlot = snapshotBySlot.get(key);
+            return bySlot != null ? bySlot : snapshot;
         }
 
         @Override
