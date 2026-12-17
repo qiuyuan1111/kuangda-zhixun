@@ -131,7 +131,7 @@ public class SearchProperties {
         private String monitorBaseUrl = "http://127.0.0.1:8082";
         private String governanceBaseUrl = "http://127.0.0.1:8085";
         private String serviceToken = "";
-        private int connectTimeoutMs = 2000;
+        private int connectTimeoutMs = 200;
         private int readTimeoutMs = 3000;
 
         public String getResourceBaseUrl() {

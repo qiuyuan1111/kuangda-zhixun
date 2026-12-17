@@ -255,7 +255,8 @@ class AgentChatAcceptanceTest {
         JsonNode keep = fallback.get("keep");
         assertEquals(TOMORROW.toString(), keep.get("date").asText());
         assertEquals("S3", keep.get("slot").asText());
-        assertTrue(keep.get("building").isMissingNode() || keep.get("building").isNull());
+        assertTrue(keep.get("building") == null
+                || keep.get("building").isMissingNode() || keep.get("building").isNull());
         assertNull(third.event("candidates"));
         assertNull(third.event("delta"));
 

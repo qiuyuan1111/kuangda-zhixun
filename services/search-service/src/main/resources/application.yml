@@ -21,7 +21,7 @@ campus:
       monitor-base-url: ${UPSTREAM_MONITOR_URL:http://127.0.0.1:8082}
       governance-base-url: ${UPSTREAM_GOVERNANCE_URL:http://127.0.0.1:8085}
       service-token: ${UPSTREAM_SERVICE_TOKEN:}
-      connect-timeout-ms: ${UPSTREAM_CONNECT_TIMEOUT_MS:2000}
+      connect-timeout-ms: ${UPSTREAM_CONNECT_TIMEOUT_MS:200}
       read-timeout-ms: ${UPSTREAM_READ_TIMEOUT_MS:3000}
     monitor:
       # 与 FR-C-003 默认 T=90 秒对齐（R10，可由外部配置覆盖）

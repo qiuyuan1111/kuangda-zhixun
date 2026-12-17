@@ -141,7 +141,9 @@ public class DeterministicIntentParser implements IntentParserPort {
         }
         Matcher range = SLOT_RANGE.matcher(text);
         while (range.find()) {
+            // “第3-4节/3-4节”表示跨两个时段，单个 SLOT 无法唯一表达 → 记为歧义澄清，不静默只取起始节。
             addSlot(slots, range.group(1), invalid);
+            addSlot(slots, range.group(2), invalid);
         }
         if (slots.size() > 1) {
             ambiguous.add(SlotName.SLOT);
@@ -337,7 +339,7 @@ public class DeterministicIntentParser implements IntentParserPort {
         Matcher m = TIME_PATTERN.matcher(text);
         Set<LocalTime> times = new LinkedHashSet<>();
         while (m.find()) {
-            LocalTime time = toLocalTime(m);
+            LocalTime time = toLocalTime(m, text);
             if (time == null) {
                 invalid.add(SlotName.ARRIVE_AT);
             } else {
@@ -364,7 +366,7 @@ public class DeterministicIntentParser implements IntentParserPort {
         return null;
     }
 
-    private LocalTime toLocalTime(Matcher m) {
+    private LocalTime toLocalTime(Matcher m, String text) {
         try {
             int hour;
             int minute;
@@ -382,6 +384,7 @@ public class DeterministicIntentParser implements IntentParserPort {
                     minute = Integer.parseInt(tail);
                 }
             }
+            hour = applyDayPeriod(text, m.start(), hour);
             if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
                 return null;
             }
@@ -389,6 +392,22 @@ public class DeterministicIntentParser implements IntentParserPort {
         } catch (NumberFormatException | DateTimeException ex) {
             return null;
         }
+    }
+
+    /**
+     * 处理“下午3点/晚上7点半/傍晚6点”等 12 小时制时段词：小时 1~11 时加 12。
+     */
+    private int applyDayPeriod(String text, int matchStart, int hour) {
+        if (hour < 1 || hour > 11) {
+            return hour;
+        }
+        int from = Math.max(0, matchStart - 3);
+        String prefix = text.substring(from, matchStart);
+        if (prefix.contains("下午") || prefix.contains("晚上") || prefix.contains("傍晚")
+                || prefix.contains("夜里") || prefix.contains("晚间")) {
+            return hour + 12;
+        }
+        return hour;
     }
 
     private Integer parseWalkLimit(String text, Set<SlotName> ambiguous, Set<SlotName> invalid) {

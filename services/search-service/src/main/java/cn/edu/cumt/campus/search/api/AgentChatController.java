@@ -100,6 +100,9 @@ public class AgentChatController {
             if (s.length() > MAX_KEY_LENGTH) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "anonymousSessionId 长度非法（1~128）");
             }
+            if (containsControlChar(s)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "anonymousSessionId 包含非法控制字符");
+            }
             sessionId = s;
         }
 
@@ -120,6 +123,10 @@ public class AgentChatController {
                 .header("X-Accel-Buffering", "no")
                 .header("X-Trace-Id", traceId)
                 .body(stream);
+    }
+
+    private static boolean containsControlChar(String value) {
+        return value.codePoints().anyMatch(cp -> Character.isISOControl(cp) || cp == 0x2028 || cp == 0x2029);
     }
 
     private String encodeFrame(AgentStreamEvent event) {
