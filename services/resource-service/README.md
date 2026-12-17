@@ -43,3 +43,14 @@
   - 重复执行 **100 次**闭环（34 次 `IF-A-07a/b` 公告上传与发布 + 33 次 `IF-A-09` 教室临关/恢复 + 33 次 `IF-A-08` 教学楼停用/启用），提交后立即调用 `IF-A-02`（`GET /api/v1/resource/rooms/{roomId}/eligibility`）**100/100 实时生效**，且同事务写入 100 条 `room.eligibility.changed` Outbox 事件（范围水位单调递增）。
   - 模块 A 提交至立即查询实测耗时（`n=100`）：`min=7.39ms`、`P50=13.45ms`、`P95=40.02ms`、`max=132.65ms`（公告发布 max `132.65ms`、教室临关 max `26.52ms`、楼栋启停 max `18.92ms`），均远低于 3000ms。
 - **未执行项**：跨模块 C/D 查询端真实 Kafka 消费与真实 MySQL 查询端 `<= 3 秒` 同步实测 **未执行**（待公共联调环境 C/D/Kafka 就绪后开展联合验收）。
+
+### TN-A-004（可靠性容错与恢复验收，关联 `STORY-71287451` / `TASK-71287453`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/ReliabilityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=ReliabilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - **教务查询/导出失败**：复查 1 次（共 2 次调用）后进入 `FETCH_FAILED`，生成 `campus.health.notice.v1` 健康告警，既有 `3-4` 节基线已发布公告零受损、零误发布。
+  - **上传中断与回执丢失**：上传中断进入 `UPLOAD_FAILED`（不误标 `SOURCE_UNAVAILABLE`），恢复后按阶段就地续传推进至 `PARSED` 且未重查教务；完整原件回执丢失按同一 `Idempotency-Key` 重复上传返回完全一致的 `noticeId`，无重复建单/归档。
+  - **Excel 明细解析失败与损坏文件**：含未匹配实体教室/非法座位数明细行时 `IF-A-07b CONFIRM` 返回 `40001` 严禁发布，损坏 `.xlsx` 字节直接返回 `40001` 拒绝入库，基线公告 `100%` 完好。
+  - **健康探针与持久化台账**：`/actuator/health` 响应 `UP`（实测 `22.26ms << 60000ms`），已核验发布公告、`notice_scope_state`、`room_slot_eligibility` 与采集任务记录零丢失。
+- **未执行项**：独立 OS 进程强杀重启连接真实 MySQL 8.0 实例的 60 秒恢复实测 **未执行**（待公共部署环境就绪后验证）。
