@@ -51,3 +51,12 @@
 - 离线耗时矩阵：`TravelTimeMatrixPrecomputer` 每日夜间（默认 `0 30 3 * * *`，`Asia/Shanghai`）重算，按坐标齐全的楼栋两两计算 `WALK`/`RIDE` 路径耗时（秒）；路径未覆盖、配额耗尽或超时时回退直线距离估算（`GeoDistancePolicy`，速度可配 `walk/ride-speed-meters-per-minute`）并标记 `TravelTimeSource.STRAIGHT_LINE`。预计算完成后原子替换内存快照（`TravelTimeMatrixStore`）；上游楼栋失败/空清单/地理禁用保留上一版，若上一版存在有效 `ROUTE` 跨楼耗时而本轮所有跨楼路径均降级为 `STRAIGHT_LINE`，保留上一版矩阵不覆盖。
 - 配置：`campus.search.geo.*`（环境变量 `AMAP_WEB_KEY` 仅外部注入，不写主配置/日志；`AMAP_API_BASE_URL` 可指向测试桩；`GEO_PRECOMPUTE_ON_STARTUP=false` 默认仅定时重算）。高德密钥仅服务端持有，日志不输出密钥、完整请求 URL 或坐标敏感信息。
 - 当前运行时矩阵为进程内快照（未引入数据库/Redis 依赖）；`database/search/migration/V20261215_001__init_search.sql` 中 `building_geo_config` 供后续持久化使用，本轮不直接访问数据库。
+
+## 两级就近检索（C-08 / IF-C-04）
+
+- 接口：`GET /api/v1/search/nearby`，仅 `STUDENT`；参数 `fromBuilding`、`arriveAt`（可选，ISO 8601 带时区，早于当前时刻返回 40001）、`travelMode`（可选 `WALK`/`RIDE`）、`sameBuildingOnly`（默认 `false`）、`anonymousSessionId`。`fromBuilding` 经 A IF-A-12 楼栋清单校验，不存在返回 40401。
+- 楼级定楼（S1）：起点须在 A 楼栋清单；目标仅比较 A 类型为 `TEACHING` 的启用楼栋。可达代价优先读本地耗时矩阵（矩阵须在 `campus.search.nearby.matrix-max-age-hours` 默认 24h 内），未超时标记 `pathSource=MATRIX`；矩阵缺失/超龄按直线距离×1.25（`detour-factor`）估算并标记 `FALLBACK`，缺坐标时 `degradeReason` 含 `NO_COORD`。`travelMode` 缺省取步行/骑行较短耗时参与比较并同时返回两项；指定单一方式时只按该方式排序。在线查询只读快照，绝不调用高德。
+- 两级与顺延：默认只尝试最近 1 栋；该楼经 A IF-A-01 与到达时刻 A IF-A-02 双重复核均无 `AVAILABLE` 教室时，按可达代价顺延，最多尝试 `campus.search.nearby.max-target-buildings`（默认 2）栋；第二栋仍无候选返回 `items=[]`、`targetBuildings` 为已尝试楼栋。`sameBuildingOnly=true` 时跳过楼级比较，`targetBuildings` 仅含起点楼。A IF-A-01 的 `unavailableScopes` 命中目标楼栋时不顺延、不进入统计，原样透传。
+- 到达时刻与楼内排序（S2）：`arriveAt` 缺省为当前时刻 + 该目标楼路径耗时；按 A IF-A-11a `doubleSlots` 起止时刻匹配到达时刻所属双节段（取该双节段首个小节作为 IF-A-02 `slot`），逐间调用 IF-A-02 复核到达时刻资格，仅 `AVAILABLE` 且未临时关闭的教室进入候选。楼内按楼层代价升序 → 可推荐空座数降序（未知置末）→ 到座概率档降序 → `roomNo`/`roomId` 升序排序，最多返回 5 间（`max-candidates`），绝不跨楼混排。
+- 预测期与降级：`horizon` 按到达时刻与当前时刻差标注 `REALTIME`（≤30 min）/`SAME_DAY`（同日 30 min~4 h）/`OUT_OF_RANGE`（>4 h 或跨日）；`basis` 在近实时且 B 有效实测时标 `MEASURED`，否则因历史样本/预测（C-10）未接入如实标 `HISTORICAL`。当前未接入历史样本与推荐消耗台账（C-10/C-12），因此 `seatProbability=INSUFFICIENT`、`freeSeatLow/High=null`、`degradeReason` 含 `NO_SAMPLE`、`selectedCount=0`，不以默认值补空；无有效实时监测时 `freeSeatNow=null` 并标注 `NO_LIVE_STATE`。`recommendId` 为本次推荐临时标识，`expiresAt` 近实时 60 s、其他 900 s。
+- 配置：`campus.search.nearby.*`（`max-candidates`、`max-target-buildings`、`matrix-max-age-hours`、`tide-rule-version` 默认 `tide-1.0`、`floor-cost-version` 默认 `floor-1.0`、`detour-factor`、`realtime-expires-seconds`、`fresh-day-expires-seconds`）。

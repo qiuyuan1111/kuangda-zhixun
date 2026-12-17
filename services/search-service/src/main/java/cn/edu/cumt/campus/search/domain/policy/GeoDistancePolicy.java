@@ -31,10 +31,21 @@ public final class GeoDistancePolicy {
     public static int estimateSeconds(GeoCoordinate from,
                                       GeoCoordinate to,
                                       int speedMetersPerMinute) {
+        return estimateSeconds(from, to, speedMetersPerMinute, 1.0);
+    }
+
+    /**
+     * 按直线距离 × 绕行系数（IF-C-04 契约缺省 1.25）与速度估算耗时（秒，向上取整，最小 1 秒）。
+     */
+    public static int estimateSeconds(GeoCoordinate from,
+                                      GeoCoordinate to,
+                                      int speedMetersPerMinute,
+                                      double detourFactor) {
         if (speedMetersPerMinute <= 0) {
             throw new IllegalArgumentException("估算速度必须大于 0");
         }
-        double meters = haversineMeters(from, to);
+        double factor = Double.isFinite(detourFactor) && detourFactor > 0 ? detourFactor : 1.0;
+        double meters = haversineMeters(from, to) * factor;
         return (int) Math.max(1L, (long) Math.ceil(meters / speedMetersPerMinute * 60.0));
     }
 

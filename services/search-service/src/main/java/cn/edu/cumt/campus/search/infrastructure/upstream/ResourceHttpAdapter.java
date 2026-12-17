@@ -6,6 +6,7 @@ import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
+import cn.edu.cumt.campus.search.domain.model.SlotWindow;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
@@ -137,11 +138,13 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
         String base = properties.getUpstream().getResourceBaseUrl();
         JsonNode data = http.get(base, "/api/v1/resource/opening-rules", null, traceId);
         Map<String, String> slotToPair = new LinkedHashMap<>();
+        Map<String, SlotWindow> windows = new LinkedHashMap<>();
         JsonNode doubleSlots = data == null ? null : data.path("slotMapping").path("doubleSlots");
         if (doubleSlots != null && doubleSlots.isObject()) {
             doubleSlots.fields().forEachRemaining(entry -> {
                 String pair = entry.getKey();
-                JsonNode slots = entry.getValue().path("slots");
+                JsonNode pairNode = entry.getValue();
+                JsonNode slots = pairNode.path("slots");
                 if (pair == null || pair.isBlank() || slots == null || !slots.isArray()) {
                     return;
                 }
@@ -150,9 +153,39 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
                         slotToPair.put(slotNode.asText(), pair);
                     }
                 }
+                SlotWindow window = SlotWindow.parse(text(pairNode, "start"), text(pairNode, "end"));
+                if (window != null) {
+                    windows.put(pair, window);
+                }
             });
         }
-        return new OpeningSlotMapping(slotToPair);
+        return new OpeningSlotMapping(slotToPair, windows);
+    }
+
+    @Override
+    public Optional<RoomEligibility> getRoomEligibility(String roomId, LocalDate date, String slot, String traceId) {
+        String base = properties.getUpstream().getResourceBaseUrl();
+        String path = "/api/v1/resource/rooms/" + encPath(roomId) + "/eligibility";
+        String query = "date=" + date + "&slot=" + enc(slot);
+        JsonNode data = http.get(base, path, query, traceId);
+        if (data == null || !data.isObject()) {
+            throw new UpstreamUnavailableException("IF-A-02 响应缺少 data");
+        }
+        return Optional.of(new RoomEligibility(
+                text(data, "roomId"),
+                null,
+                null,
+                0,
+                null,
+                null,
+                text(data, "eligibility"),
+                text(data, "reason"),
+                false,
+                text(data, "noticeVersion"),
+                text(data, "ruleVersion"),
+                text(data, "validFrom"),
+                text(data, "validTo")
+        ));
     }
 
     private static RoomEligibility toRoom(JsonNode node) {
@@ -199,5 +232,9 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
 
     private static String enc(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static String encPath(String value) {
+        return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 }

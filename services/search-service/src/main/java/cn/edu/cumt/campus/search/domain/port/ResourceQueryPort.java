@@ -4,6 +4,7 @@ import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
+import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -34,4 +35,15 @@ public interface ResourceQueryPort {
      * 规则未定义任何双节段时返回空映射，由应用层使用 A 冻结的默认口径。
      */
     OpeningSlotMapping getOpeningSlotMapping(String traceId);
+
+    /**
+     * IF-A-02：按到达时刻的日期与教学时段校验单间教室自习资格；无数据返回 Optional.empty()。
+     * 默认实现抛出 UnsupportedOperationException，供仅实现既有接口的测试替身保持兼容。
+     */
+    default Optional<RoomEligibility> getRoomEligibility(String roomId,
+                                                        LocalDate date,
+                                                        String slot,
+                                                        String traceId) {
+        throw new UnsupportedOperationException("IF-A-02 getRoomEligibility 未实现");
+    }
 }

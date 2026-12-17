@@ -87,3 +87,13 @@ campus:
       ride-speed-meters-per-minute: ${GEO_RIDE_SPEED_M_PER_MIN:250}
       # buildingId -> "lng,lat"（GCJ-02）人工校正坐标；建议经外部配置注入，不提交真实业务配置到仓库
       manual-coordinates: {}
+    nearby:
+      # IF-C-04 两级就近检索：楼内最多 5 间候选、最近楼无候选时最多顺延至 2 栋、矩阵 24h 有效
+      max-candidates: ${NEARBY_MAX_CANDIDATES:5}
+      max-target-buildings: ${NEARBY_MAX_TARGET_BUILDINGS:2}
+      matrix-max-age-hours: ${NEARBY_MATRIX_MAX_AGE_HOURS:24}
+      tide-rule-version: ${NEARBY_TIDE_RULE_VERSION:tide-1.0}
+      floor-cost-version: ${NEARBY_FLOOR_COST_VERSION:floor-1.0}
+      detour-factor: ${NEARBY_DETOUR_FACTOR:1.25}
+      realtime-expires-seconds: ${NEARBY_REALTIME_EXPIRES_SECONDS:60}
+      fresh-day-expires-seconds: ${NEARBY_FRESH_DAY_EXPIRES_SECONDS:900}

@@ -21,6 +21,7 @@ public class SearchProperties {
     private Agent agent = new Agent();
     private Asr asr = new Asr();
     private Geo geo = new Geo();
+    private Nearby nearby = new Nearby();
 
     public Auth getAuth() {
         return auth;
@@ -100,6 +101,14 @@ public class SearchProperties {
 
     public void setGeo(Geo geo) {
         this.geo = geo;
+    }
+
+    public Nearby getNearby() {
+        return nearby;
+    }
+
+    public void setNearby(Nearby nearby) {
+        this.nearby = nearby;
     }
 
     public static class Auth {
@@ -658,6 +667,84 @@ public class SearchProperties {
 
         public void setManualCoordinates(Map<String, String> manualCoordinates) {
             this.manualCoordinates = manualCoordinates;
+        }
+    }
+
+    /**
+     * IF-C-04 两级就近检索配置（FR-C-011 / C-08）：楼级顺延上限、楼内候选上限、矩阵 24h 有效口径与版本标识。
+     */
+    public static class Nearby {
+        private int maxCandidates = 5;
+        private int maxTargetBuildings = 2;
+        private int matrixMaxAgeHours = 24;
+        private String tideRuleVersion = "tide-1.0";
+        private String floorCostVersion = "floor-1.0";
+        private double detourFactor = 1.25;
+        private int realtimeExpiresSeconds = 60;
+        private int freshDayExpiresSeconds = 900;
+
+        public int getMaxCandidates() {
+            return maxCandidates;
+        }
+
+        public void setMaxCandidates(int maxCandidates) {
+            this.maxCandidates = maxCandidates;
+        }
+
+        public int getMaxTargetBuildings() {
+            return maxTargetBuildings;
+        }
+
+        public void setMaxTargetBuildings(int maxTargetBuildings) {
+            this.maxTargetBuildings = maxTargetBuildings;
+        }
+
+        public int getMatrixMaxAgeHours() {
+            return matrixMaxAgeHours;
+        }
+
+        public void setMatrixMaxAgeHours(int matrixMaxAgeHours) {
+            this.matrixMaxAgeHours = matrixMaxAgeHours;
+        }
+
+        public String getTideRuleVersion() {
+            return tideRuleVersion;
+        }
+
+        public void setTideRuleVersion(String tideRuleVersion) {
+            this.tideRuleVersion = tideRuleVersion;
+        }
+
+        public String getFloorCostVersion() {
+            return floorCostVersion;
+        }
+
+        public void setFloorCostVersion(String floorCostVersion) {
+            this.floorCostVersion = floorCostVersion;
+        }
+
+        public double getDetourFactor() {
+            return detourFactor;
+        }
+
+        public void setDetourFactor(double detourFactor) {
+            this.detourFactor = detourFactor;
+        }
+
+        public int getRealtimeExpiresSeconds() {
+            return realtimeExpiresSeconds;
+        }
+
+        public void setRealtimeExpiresSeconds(int realtimeExpiresSeconds) {
+            this.realtimeExpiresSeconds = realtimeExpiresSeconds;
+        }
+
+        public int getFreshDayExpiresSeconds() {
+            return freshDayExpiresSeconds;
+        }
+
+        public void setFreshDayExpiresSeconds(int freshDayExpiresSeconds) {
+            this.freshDayExpiresSeconds = freshDayExpiresSeconds;
         }
     }
 }
