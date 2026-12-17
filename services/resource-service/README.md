@@ -81,3 +81,11 @@
 - **实测结果**：
   - 在不修改任何核心业务代码的前提下，通过配置与管理接口动态新增教学楼 `B6`（`博6`）与新宿舍 `DORM-NEW`、新增教室 `B6-A101`（发布 `5x6=30` 座新布局）与 `B2-C999`，并将开放规则从 `RULE-2026-V1.0` 动态升级扩展晚间 `11-12` 节（`S11`/`S12` -> `11-12`，升级前查 `B6-A101` 的 `S11` 返回 `40001`，升级至 `RULE-2026-V1.1` 后查 `S11` 返回 `200`（`periodPair=11-12`、`reason=NO_NOTICE`）；随后导入并确认 `B2-C999` 的 `3-4` 节公告后查 `S3` 返回 `AVAILABLE`，校历写入亦正常生效），**1/1 通过**。
   - 已知边界说明：`NoticeUploadUseCase` 内教务明细物理教室号正则目前匹配 `^博[1-5]-`，因此当前自动导入教务 Excel 扩展适用 `B1~B5` 下新增教室（如 `B2-C999`）；若未来扩建 `博6` 并需教务自动采集入表，需同步将正则扩展为可配置或放宽为 `^博[1-9]\\d*-`。
+
+### TN-A-007（可追溯性与审计日志完整率验收，关联 `STORY-71287463` / `TASK-71287465`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/TraceabilityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=TraceabilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 连续执行 **100 次**核心变更写操作（楼栋建档 1 次 + 教室建档 1 次 + 楼栋启停 24 次 + 教室临关/恢复 24 次 + 布局迭代发布 10 次 + 校历配置 10 次 + 开放规则升级 10 次 + 公告核验确认发布 20 次；连同前置 20 次公告录入共生成 **120 条**审计日志）。
+  - 数据库全表与 `A-API-22`（`GET /api/v1/resource/audit-logs` 分页拉取）逐条校验一致，每条日志的 `auditId`、`eventCategory`、`actionType`、`targetType`、`targetId`、`resultCode`、`operatorId`、`operatorRole`、`traceId`、`afterSnapshot`、`createdAt` 关键字段**完整率 100%**，**1/1 通过**。
