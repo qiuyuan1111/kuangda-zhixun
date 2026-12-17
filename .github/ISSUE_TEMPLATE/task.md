@@ -9,6 +9,7 @@ assignees: ""
 ## 任务来源
 
 - 开工前规则同步：已执行 `git fetch origin develop`，查看上次同步点以来所有成员的变更，将最新 `origin/develop` 合入本人 Feature 分支，并阅读最新 `AGENTS.md`、`README.md`、`.github` 模板和相关契约/迁移
+- 开工前 PR 状态检查：已检查本人 PR 的 `APPROVED`/已合入/`CHANGES_REQUESTED` 状态，并完成对应 CodeArts Task 回写或“待合入”记录
 - 负责人：
 - 个人 Feature 分支：`feature/<模块>-<负责人>`
 - CodeArts Feature：`FEATURE-xxx`

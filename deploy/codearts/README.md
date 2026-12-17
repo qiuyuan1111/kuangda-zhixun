@@ -31,7 +31,7 @@
 - CodeArts 账号、密码、Token、AK/SK 只放在成员本机环境变量或系统凭据管理器中，仓库只允许出现变量名和说明，不允许出现真实值；不要在执行日志中打印凭据。
 - 需要接入的变量按实际 CodeArts API 方式在本地配置，例如 `CODEARTS_BASE_URL`、`CODEARTS_PROJECT_ID`、`CODEARTS_REGION`、`CODEARTS_TOKEN` 或 AK/SK；具体以 CodeArts 控制台授权方式和接口文档为准。若只能用账号密码登录，同样只允许放在本机凭据配置中，且 MFA/验证码需人工完成一次。
 - PR 合并后由对应 Task 负责人（或同步入口）回写 CodeArts：PR 链接、提交 SHA、测试/流水线 `run_id` 与真实结果。
-- 成员本人的 AI 自动回写规则：PR 获 `APPROVED` 但未合入时在 Task 记录“待合入”与 PR/commit 信息；合入目标分支并核验 Feature → Story → Task 层级后，补充 PR 链接、commit SHA、测试证据并推进 Task 到完成态，Story/Feature 按全部子项完成情况逐级推进。同步必须幂等、只使用成员本机授权、不得操作他人工作项或记录凭据。
+- 成员本人的 AI 自动回写规则：**每次开工前**及日常检查中查看本人 PR 状态；PR 获 `APPROVED` 但未合入时在 Task 记录“待合入”与 PR/commit 信息；合入目标分支并核验 Feature → Story → Task 层级后，补充 PR 链接、commit SHA、测试证据并推进 Task 到完成态，Story/Feature 按全部子项完成情况逐级推进；`CHANGES_REQUESTED` 先处理评审意见。同步必须幂等、只使用成员本机授权、不得操作他人工作项或记录凭据。
 
 ## 测试与结果留痕
 

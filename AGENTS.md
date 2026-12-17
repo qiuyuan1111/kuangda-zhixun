@@ -10,6 +10,7 @@
 4. 重新阅读 `AGENTS.md`、根目录 `README.md`、`.github` 模板、所负责模块的 `services/<service>/README.md`、`contracts/`、`database/` 及本次所有变更文件后再编码；同步成功后更新检查点，不得提交检查点文件，也不得只依据本地旧规则、个人分支或聊天记忆。
 
 - 所有需要其他成员知晓的规则、模板、契约、迁移或公共说明变更必须先经 PR 合入 `develop`；个人 Feature 分支上的未合并提交只属于本人，其他人无法据此同步，不得假设他人可见。
+- 完成上述同步后、开始新任务前，AI 还必须先检查本人 PR 状态：查询作者为本人、已关联本人 Feature/Story/Task 的 PR；若发现新的 `APPROVED` 且已合入目标分支的 PR，立即按 §7 的 AI 回写规则更新对应 CodeArts Task/Story/Feature；若为 `APPROVED` 未合入，只记录“待合入”；若为 `CHANGES_REQUESTED`，先处理评审意见再开始新任务；已按 PR/commit 回写过的跳过，避免重复。
 
 > 需求、架构、详细设计文档由组长在组内分发，不在本仓库。仓库只保留开发必要的代码、契约、数据库迁移和规则；禁止将工作区设计文档、docx、原型图或 zip 交付包提交到本仓库。
 
@@ -93,8 +94,8 @@
 - CodeArts 的账号、密码、Token、AK/SK 和项目凭据只能由负责人在本机环境变量或系统凭据管理器中配置，严禁写入仓库、`AGENTS.md`、Issue、PR、脚本、日志或任何提交文件；AI 不得输出、回显或提交这些凭据。
 - 合并 PR 后，由该 Task 负责人（或同步入口）把 PR 链接、提交 SHA 和真实测试结果回写到对应 CodeArts Task；未实际运行的测试或流水线不得标记为通过。
 - AI 自动回写 CodeArts（仅操作本人工作项）：
-  - 每位成员的 AI 定期检查作者为本人、且关联本人 Feature/Story/Task 的 PR；
-  - PR 获得 `APPROVED` 但尚未合入时，在对应 Task 评论记录 PR 链接、提交 SHA、评审结果和“待合入”，不得提前标记完成；
+  - 每位成员的 AI 在每次开工前和日常定时检查中，检查作者为本人、且关联本人 Feature/Story/Task 的 PR；
+  - 开工检查发现 PR 已 `APPROVED` 但尚未合入时，只在对应 Task 评论记录 PR 链接、提交 SHA、评审结果和“待合入”，不得提前标记完成；发现 `APPROVED` 且已合入目标分支时立即回写并推进完成态；
   - PR 已 `APPROVED` 且已合入目标分支后，先在 CodeArts 核验 Task 属于 Story、Story 属于本人 Feature，再在 Task 评论补充 PR 链接、commit SHA 和测试证据，并将 Task 推进到项目完成态；Story 下全部 Task 完成后再推进 Story；Feature 下全部 Story 完成且个人 Feature 分支已合入 `develop` 后再推进 Feature；
   - 自动同步必须幂等（按 PR/commit 去重），只使用成员本机授权，不得更新他人工作项，不得在日志、PR、仓库或脚本中写入凭据；
   - PR 缺少或写错 Feature/Story/Task 编号、层级不匹配时不得自动完成，应记录提醒并由负责人修正。
