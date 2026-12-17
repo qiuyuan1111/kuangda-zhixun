@@ -21,8 +21,11 @@ import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -125,6 +128,64 @@ class CandidateQueryServiceTest {
         assertEquals(old, c.latestCaptureTime().toInstant());
 
         assertEquals(0, service.query(query(null, 1, null, 1, 20), TRACE).total());
+    }
+
+    @Test
+    void monitorUpdatedDuringReadUsesPostReadEvaluationTime() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-17T10:00:00Z"));
+        service.useClock(clock);
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.parse("2026-12-17T10:00:02Z");
+        monitor.frames.put("J1-306", frameAt("J1-306", capture, 12));
+        // B 读取期间发布新帧（采集时刻晚于查询开始），读取完成后时钟已到 10:00:03。
+        monitor.onGet = () -> clock.advanceSeconds(3);
+
+        RoomCandidate candidate = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.FRESH, candidate.stale());
+        assertEquals(12, candidate.recommendableFree());
+        assertEquals(capture, candidate.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void monitorFrameExpiringDuringReadUsesPostReadEvaluationTime() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-17T10:00:00Z"));
+        service.useClock(clock);
+        properties.getMonitor().setFreshThresholdSeconds(90);
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.parse("2026-12-17T09:58:31Z"); // 开始读取时 89s，读取完成后 94s
+        monitor.frames.put("J1-306", frameAt("J1-306", capture, 12));
+        monitor.onGet = () -> clock.advanceSeconds(5);
+
+        RoomCandidate candidate = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.EXPIRED, candidate.stale());
+        assertNull(candidate.recommendableFree());
+        assertEquals(capture, candidate.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void cachedProjectionAndSeatEvaluationUseSameCurrentTimeRule() {
+        properties.getCache().setMonitorTtlSeconds(300);
+        properties.getMonitor().setFreshThresholdSeconds(90);
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-17T10:00:00Z"));
+        service = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
+        service.useClock(clock);
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.parse("2026-12-17T09:59:55Z");
+        monitor.frames.put("J1-306", frameAt("J1-306", capture, 12));
+
+        RoomCandidate first = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.FRESH, first.stale());
+        assertEquals(12, first.recommendableFree());
+        int monitorCalls = monitor.calls.get();
+
+        // B 投影缓存 TTL 仍有效，但当前时刻已使采集帧超过 90s：复用投影后仍须按当前时刻判为过期。
+        clock.advanceSeconds(100);
+        RoomCandidate second = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.EXPIRED, second.stale());
+        assertNull(second.recommendableFree());
+        assertEquals(capture, second.latestCaptureTime().toInstant());
+        assertEquals(monitorCalls, monitor.calls.get(), "应复用未过期的 B 投影并按当前时刻重新判定时效");
     }
 
     @Test
@@ -418,12 +479,44 @@ class CandidateQueryServiceTest {
     }
 
     private static MonitorFrame freshFrame(String roomId, int available) {
+        return frameAt(roomId, Instant.now().minusSeconds(5), available);
+    }
+
+    private static MonitorFrame frameAt(String roomId, Instant captureTime, int available) {
         List<SeatState> seats = new java.util.ArrayList<>();
         for (int i = 0; i < available; i++) {
             seats.add(new SeatState("POS-" + i, SeatState.AVAILABLE, true));
         }
         seats.add(new SeatState("POS-OCC", SeatState.OCCUPIED, true));
-        return new MonitorFrame(roomId, 1, Instant.now().minusSeconds(5), seats);
+        return new MonitorFrame(roomId, 1, captureTime, seats);
+    }
+
+    private static class MutableClock extends Clock {
+        private volatile Instant instant;
+        private final ZoneId zone = ZoneId.of("Asia/Shanghai");
+
+        MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        void advanceSeconds(long seconds) {
+            instant = instant.plus(Duration.ofSeconds(seconds));
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 
     private static class FakeResource implements ResourceQueryPort {
@@ -469,6 +562,7 @@ class CandidateQueryServiceTest {
         final AtomicInteger calls = new AtomicInteger();
         long delayMs;
         boolean fail;
+        Runnable onGet;
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
@@ -482,6 +576,9 @@ class CandidateQueryServiceTest {
             }
             if (fail) {
                 throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("B down");
+            }
+            if (onGet != null) {
+                onGet.run();
             }
             return Optional.ofNullable(frames.get(roomId));
         }

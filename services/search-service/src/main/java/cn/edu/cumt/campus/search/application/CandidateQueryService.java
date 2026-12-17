@@ -29,6 +29,7 @@ import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -71,6 +72,13 @@ public class CandidateQueryService {
     /** single-flight：同一缓存键的并发未命中只向上游发起一次读取。 */
     private final ConcurrentHashMap<ProjectionCache<?, ?>, ConcurrentHashMap<Object, CompletableFuture<Object>>> inFlight =
             new ConcurrentHashMap<>();
+    /** 业务时钟：座位时效统一在读取 B/E 数据后按当前时刻判定，测试可注入可控时钟。 */
+    private Clock clock = Clock.systemUTC();
+
+    /** 测试用可控时钟入口（仅同包测试可调用，不改变生产装配）。 */
+    void useClock(Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+    }
 
     public CandidateQueryService(ResourceQueryPort resourceQueryPort,
                                  MonitorQueryPort monitorQueryPort,
@@ -123,7 +131,6 @@ public class CandidateQueryService {
         List<UnavailableScope> scopes = snapshot.unavailableScopes() == null
                 ? List.of() : snapshot.unavailableScopes();
 
-        Instant now = Instant.now();
         Duration freshThreshold = Duration.ofSeconds(
                 Math.max(1, properties.getMonitor().getFreshThresholdSeconds()));
 
@@ -134,7 +141,7 @@ public class CandidateQueryService {
             }
         }
 
-        List<SeatEvaluation> evaluations = evaluateSeatsConcurrently(eligibleRooms, now, freshThreshold, traceId);
+        List<SeatEvaluation> evaluations = evaluateSeatsConcurrently(eligibleRooms, freshThreshold, traceId);
 
         List<RoomCandidate> candidates = new ArrayList<>();
         for (int i = 0; i < eligibleRooms.size(); i++) {
@@ -179,7 +186,6 @@ public class CandidateQueryService {
     }
 
     private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
-                                                           Instant now,
                                                            Duration freshThreshold,
                                                            String traceId) {
         if (rooms.isEmpty()) {
@@ -189,7 +195,7 @@ public class CandidateQueryService {
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
         List<Future<SeatEvaluation>> futures = new ArrayList<>(rooms.size());
         for (RoomEligibility room : rooms) {
-            futures.add(callRunner.submit(() -> evaluateSeats(room.roomId(), now, freshThreshold, traceId)));
+            futures.add(callRunner.submit(() -> evaluateSeats(room.roomId(), freshThreshold, traceId)));
         }
         List<SeatEvaluation> evaluations = new ArrayList<>(rooms.size());
         for (Future<SeatEvaluation> future : futures) {
@@ -217,7 +223,7 @@ public class CandidateQueryService {
         return evaluations;
     }
 
-    private SeatEvaluation evaluateSeats(String roomId, Instant now, Duration freshThreshold, String traceId) {
+    private SeatEvaluation evaluateSeats(String roomId, Duration freshThreshold, String traceId) {
         Optional<MonitorFrame> monitor;
         try {
             monitor = loadMonitor(roomId, traceId);
@@ -237,7 +243,8 @@ public class CandidateQueryService {
             // E 单侧不可读：限制未知则无法确认未被暂停推荐 → 空座未知，保留 stale 标注。
             restrictionsUnavailable = true;
         }
-        return SeatAvailabilityPolicy.evaluate(frame, restrictions, restrictionsUnavailable, now, freshThreshold);
+        return SeatAvailabilityPolicy.evaluate(frame, restrictions, restrictionsUnavailable,
+                Instant.now(clock), freshThreshold);
     }
 
     private String resolvePeriodPair(String slot, String traceId) {
