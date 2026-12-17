@@ -16,6 +16,7 @@ import cn.edu.cumt.campus.search.infrastructure.security.SimpleBearerAuthFilter;
 import cn.edu.cumt.campus.search.infrastructure.security.UserRateLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -67,7 +68,8 @@ class AgentChatControllerTest {
         properties.getAuth().getTokens().put(STUDENT_TOKEN, student);
         properties.getAuth().getTokens().put(ADMIN_TOKEN, admin);
 
-        objectMapper = new ObjectMapper().findAndRegisterModules();
+        objectMapper = new ObjectMapper().findAndRegisterModules()
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         service = mock(AgentChatService.class);
         AgentChatController controller = new AgentChatController(
                 service, new UserRateLimiter(properties), objectMapper);
@@ -242,5 +244,28 @@ class AgentChatControllerTest {
         }
         assertFalse(body.contains("candidates"));
         assertTrue(body.contains("\"reason\":\"NO_VALID_DATA\""));
+        JsonNode fallbackData = objectMapper.readTree(frames[1].substring(frames[1].indexOf("data: ") + 6));
+        JsonNode keep = fallbackData.get("keep");
+        assertTrue(keep.isObject());
+        assertEquals("2026-12-18", keep.get("date").asText());
+        assertEquals("S3", keep.get("slot").asText());
+        assertEquals(5, keep.get("minFree").asInt());
+        assertFalse(keep.has("building"), "未识别字段不得输出 null，应省略");
+        assertFalse(keep.has("startPlace"));
+        assertFalse(keep.has("arriveAt"));
+        assertFalse(keep.has("sameBuildingOnly"));
+        assertFalse(keep.has("walkLimit"));
+    }
+
+    @Test
+    void anonymousSessionIdWithControlCharactersIs400() throws Exception {
+        mockMvc.perform(post("/api/v1/search/agent/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"明天S3教1楼有空座吗\",\"anonymousSessionId\":\"sess-1\\nINFO forged\"}")
+                        .header("Authorization", "Bearer " + STUDENT_TOKEN)
+                        .header("Idempotency-Key", "k-9"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+        verify(service, never()).chat(any(), anyString(), anyString());
     }
 }
