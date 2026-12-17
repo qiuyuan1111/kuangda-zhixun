@@ -48,11 +48,12 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -71,7 +72,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>已覆盖（C 侧）：给定起点与到达时刻只返回最近教学楼（或顺延至多 2 栋）内 3—5 间
  * A IF-A-01 判定 AVAILABLE 且到达时刻经 IF-A-02 复查仍 AVAILABLE 的教室，items 均归属
  * targetBuildings 且绝不跨楼混排；查询时可用但到达时刻不可用的教室不进入 items 且不触发跨楼回退；
- * 最近楼无候选时顺延至次近楼、两栋均耗尽时 items=[] 且不触碰第三栋；同输入同版本候选/排序/版本一致。
+ * 最近楼无候选时顺延至次近楼、两栋均耗尽时 items=[] 且不触碰第三栋；同一输入与同一数据版本下
+ * 候选集合、排序与字段确定（不覆盖“同参数重复 GET 返回原推荐结果”的幂等复用口径，见该用例说明）。
  * 响应字段对齐 IF-C-04：recommendId、targetBuildings[]、items[]（含显式 null 区间/概率档）、
  * degradeReason、tideRuleVersion、floorCostVersion、generatedAt、expiresAt、unavailableScopes。</p>
  *
@@ -216,8 +218,10 @@ class NearbySearchAcceptanceTest {
         assertTrue(data.get("unavailableScopes").isArray());
         assertFalse(data.has("error"));
 
-        // 到达时刻资格复核使用到达日期与推导 slot，且最近楼有候选时不再检查 J2。
-        assertFalse(resource.arrivalChecks.isEmpty());
+        // 到达时刻资格复核对 A IF-A-01 判定 AVAILABLE 的 6 间 J1 教室逐间发起（不仅是最终入选的 5 间），
+        // 使用到达日期与推导 slot=S3；最近楼有候选时不再检查 J2。
+        assertEquals(6, resource.arrivalChecks.size(),
+                "应对 J1 全部 6 间 AVAILABLE 教室发起 IF-A-02 复核，且不触碰 J2");
         for (ArrivalCheck check : resource.arrivalChecks) {
             assertEquals("AVAILABLE", check.status());
             assertEquals(arrivalDate, check.date());
@@ -228,7 +232,7 @@ class NearbySearchAcceptanceTest {
 
     /**
      * TC-C-012 顺延场景：最近楼 J1 无可用候选时按可达代价顺延至 J2，targetBuildings 含已尝试 [J1, J2]，
-     * items 只来自 J2（3 间），不触碰更远 J3，不跨楼混排。
+     * items 只来自 J2（4 间），不触碰更远 J3，不跨楼混排。
      */
     @Test
     void tcC012_fallsBackToSecondBuildingOnlyAndNeverMixesThirdBuilding() throws Exception {
@@ -352,11 +356,16 @@ class NearbySearchAcceptanceTest {
     }
 
     /**
-     * TC-C-012 一致性：同输入、同数据版本连续两次查询，targetBuildings 楼级结论与 items 列表/顺序/字段
+     * TC-C-012 确定性：同输入、同数据版本下连续两次查询，targetBuildings 楼级结论与 items 列表/顺序/字段
      * 完全一致，degradeReason/tideRuleVersion/floorCostVersion 一致；不因第二次请求改变排序或混楼。
+     *
+     * <p><b>本用例不验证也不暗示“同参数重复 GET 返回原推荐结果”的幂等复用（module-c.yaml:588）</b>：
+     * 该口径要求返回原 recommendId/生成时间且不重复扣减配额，属于 C-12 推荐台账与结果缓存范围，
+     * 由后续任务（TASK-71319778 结果缓存/单飞合并）接入后再补充 recommendId/expiresAt 一致断言；
+     * 本用例只断言同一数据版本下候选集合与排序输出的确定性，故刻意不比较 recommendId/generatedAt/expiresAt。</p>
      */
     @Test
-    void tcC012_sameInputSameVersionProducesConsistentResults() throws Exception {
+    void tcC012_sameInputSameVersionProducesDeterministicCandidatesWithinSameBuilding() throws Exception {
         resource.snapshot = new EligibilitySnapshot(List.of(
                 room("J1-101", "J1", 1, "101", RoomEligibility.AVAILABLE),
                 room("J1-102", "J1", 1, "102", RoomEligibility.AVAILABLE),
@@ -376,14 +385,16 @@ class NearbySearchAcceptanceTest {
         JsonNode second = perform(params()).get("data");
 
         assertEquals(first.get("targetBuildings"), second.get("targetBuildings"),
-                "同输入同版本 targetBuildings 楼级结论应一致");
+                "同输入同数据版本 targetBuildings 楼级结论应一致");
         assertEquals(first.get("items"), second.get("items"),
-                "同输入同版本 items 列表、顺序与字段应一致");
+                "同输入同数据版本 items 列表、顺序与字段应一致");
         assertEquals(first.get("degradeReason"), second.get("degradeReason"));
         assertEquals(first.get("tideRuleVersion"), second.get("tideRuleVersion"));
         assertEquals(first.get("floorCostVersion"), second.get("floorCostVersion"));
         assertEquals(4, first.get("items").size());
         assertEquals("J1", first.get("targetBuildings").get(0).get("buildingId").asText());
+        // 推荐结果复用（recommendId/generatedAt/expiresAt 一致、不重复扣减）属 C-12 与后续结果缓存任务，
+        // 本用例不做幂等断言，仅断言上述候选集合与排序输出确定。
         for (JsonNode item : first.get("items")) {
             assertEquals("J1", item.get("building").asText(), "同输入下不得出现跨楼混排");
         }
@@ -464,8 +475,9 @@ class NearbySearchAcceptanceTest {
         List<BuildingBrief> buildings = new ArrayList<>();
         EligibilitySnapshot snapshot = new EligibilitySnapshot(List.of(), List.of(), "SNAP");
         OpeningSlotMapping mapping = OpeningSlotMapping.defaults();
-        final Map<String, String> arrivalEligibility = new HashMap<>();
-        final List<ArrivalCheck> arrivalChecks = new ArrayList<>();
+        // 并发虚拟线程写入/主线程读取：fake 集合使用线程安全实现，避免丢记录或 ConcurrentModificationException
+        final Map<String, String> arrivalEligibility = new ConcurrentHashMap<>();
+        final List<ArrivalCheck> arrivalChecks = new CopyOnWriteArrayList<>();
 
         @Override
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
@@ -501,7 +513,7 @@ class NearbySearchAcceptanceTest {
     }
 
     static class FakeMonitor implements MonitorQueryPort {
-        final Map<String, Integer> freeSeats = new HashMap<>();
+        final Map<String, Integer> freeSeats = new ConcurrentHashMap<>();
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
