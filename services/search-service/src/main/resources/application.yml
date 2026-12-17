@@ -65,4 +65,5 @@ campus:
       connect-timeout-ms: ${ASR_CONNECT_TIMEOUT_MS:200}
       request-timeout-ms: ${ASR_REQUEST_TIMEOUT_MS:1500}
       idempotency-ttl-seconds: ${ASR_IDEMPOTENCY_TTL_SECONDS:600}
+      idempotency-max-entries: ${ASR_IDEMPOTENCY_MAX_ENTRIES:1024}
       confidence-warning-threshold: ${ASR_CONFIDENCE_WARNING_THRESHOLD:0.60}

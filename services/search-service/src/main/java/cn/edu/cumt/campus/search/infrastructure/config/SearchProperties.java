@@ -332,6 +332,7 @@ public class SearchProperties {
         private int connectTimeoutMs = 200;
         private int requestTimeoutMs = 1_500;
         private int idempotencyTtlSeconds = 600;
+        private int idempotencyMaxEntries = 1024;
         private double confidenceWarningThreshold = 0.60;
 
         public String getProvider() {
@@ -412,6 +413,14 @@ public class SearchProperties {
 
         public void setIdempotencyTtlSeconds(int idempotencyTtlSeconds) {
             this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public int getIdempotencyMaxEntries() {
+            return idempotencyMaxEntries;
+        }
+
+        public void setIdempotencyMaxEntries(int idempotencyMaxEntries) {
+            this.idempotencyMaxEntries = idempotencyMaxEntries;
         }
 
         public double getConfidenceWarningThreshold() {
