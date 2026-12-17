@@ -72,4 +72,4 @@
 - **测试类**：`src/test/java/cn/edu/cumt/campus/resource/SecurityAcceptanceTest.java`
 - **执行命令**：`mvn test -Dtest=SecurityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
 - **实测结果**：
-  - 构造 **25 组**未授权与越权请求（无令牌 / 伪造令牌 `40101`、`STUDENT` 越权访问资格/布局/上传/审核/规则/审计、`COLLECTOR_SVC` 越权审核/改行/停楼、`SERVICE_C` 越权查 `posId` 布局及停用楼栋、`SERVICE_B` 越权读规则、`RESOURCE_ADMIN` 越权登记移交、`SERVICE_E` 越权处置工单 `40301`），**25/25 100% 拦截**，全库各业务表数量与实体版本号**零变更**。
+  - 构造 **25 组**未授权与越权请求（无令牌 / 伪造令牌 `40101`、`STUDENT` 越权访问资格/布局/上传/审核/规则/审计、`COLLECTOR_SVC` 越权审核/改行/停楼、`SERVICE_C` 越权查 `posId` 布局及停用楼栋、`SERVICE_B` 越权读规则、`RESOURCE_ADMIN` 越权登记移交、`SERVICE_E` 越权处置工单 `40301`），**25/25 100% 拦截**，全库 15 张业务表行数、`seat_position`/`notice_scope_state`/`room_slot_eligibility` 等受保护字段与实体版本号**零变更**（401/403 不写业务审计；若后续记录安全审计仅允许 `SECURITY` 类别）。

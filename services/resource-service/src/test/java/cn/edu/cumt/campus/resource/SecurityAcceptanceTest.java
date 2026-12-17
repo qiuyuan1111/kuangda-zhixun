@@ -8,8 +8,11 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEn
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeDetailEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeErrorHandoverEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScopeStateEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.RoomSlotEligibilityEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.SeatLayoutEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.SeatPositionEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.AcademicCalendarRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
@@ -40,10 +43,13 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -56,8 +62,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * TN-A-005（NFR-A-005）安全性验收测试（关联 STORY-71287455 / TASK-71287457）：
- * 构造 24 组未授权/越权请求（无令牌/伪造令牌/STUDENT/COLLECTOR_SVC/SERVICE_B~E/RESOURCE_ADMIN 越权），
- * 验证 100% 返回 40101 / 40301 拦截，且所有业务表数量与实体版本号零变更。
+ * 构造 25 组未授权/越权请求（无令牌/伪造令牌/STUDENT/COLLECTOR_SVC/SERVICE_B~E/RESOURCE_ADMIN 越权），
+ * 验证 100% 返回 40101 / 40301 拦截，且全库业务表行数、受保护字段与实体版本号零变更。
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -196,25 +202,52 @@ class SecurityAcceptanceTest {
         handover.setHandedOverBy("gov_admin");
         handover.setHandedOverAt(now);
         handoverRepository.saveAndFlush(handover);
+
+        SeatPositionEntity position = new SeatPositionEntity();
+        position.setRoomId("B2-A302");
+        position.setLayoutVersion(1);
+        position.setPosId("P-B2A302-V1-0101");
+        position.setRowNo(1);
+        position.setColNo(1);
+        position.setCoordX(new BigDecimal("0.0800"));
+        position.setCoordY(new BigDecimal("0.1200"));
+        position.setCreatedAt(now);
+        seatPositionRepository.saveAndFlush(position);
+
+        NoticeScopeStateEntity scopeState = new NoticeScopeStateEntity();
+        scopeState.setCampus("南湖校区");
+        scopeState.setBuildingId("B2");
+        scopeState.setVenueCategory("公用多媒体");
+        scopeState.setTargetDate(targetDate);
+        scopeState.setPeriodPair("3-4");
+        scopeState.setActiveNoticeId("NTC-SEC-1");
+        scopeState.setActiveNoticeVersion("NTC-20261217-0001");
+        scopeState.setActiveSourceType("ACADEMIC_EXCEL");
+        scopeState.setActiveCapturedAt(now.minus(1, ChronoUnit.HOURS));
+        scopeState.setActiveValidFrom(now.minus(2, ChronoUnit.HOURS));
+        scopeState.setActiveValidTo(now.plus(8, ChronoUnit.HOURS));
+        scopeState.setSourceStatus("VALID");
+        scopeState.setUpdatedAt(now);
+        scopeStateRepository.saveAndFlush(scopeState);
+
+        RoomSlotEligibilityEntity eligibility = new RoomSlotEligibilityEntity();
+        eligibility.setRoomId("B2-A302");
+        eligibility.setTargetDate(targetDate);
+        eligibility.setPeriodPair("3-4");
+        eligibility.setListedAvailable(true);
+        eligibility.setNoticeId("NTC-SEC-1");
+        eligibility.setNoticeVersion("NTC-20261217-0001");
+        eligibility.setSourceType("ACADEMIC_EXCEL");
+        eligibility.setCapturedAt(now.minus(1, ChronoUnit.HOURS));
+        eligibility.setValidFrom(now.minus(2, ChronoUnit.HOURS));
+        eligibility.setValidTo(now.plus(8, ChronoUnit.HOURS));
+        eligibility.setUpdatedAt(now);
+        eligibilityRepository.saveAndFlush(eligibility);
     }
 
     @Test
-    void shouldInterceptAll24UnauthorizedAndPrivilegeEscalationRequestsWithZeroMutation_TN_A_005() throws Exception {
-        long bldgCount = buildingRepository.count();
-        long roomCount = classroomRepository.count();
-        long layoutCount = seatLayoutRepository.count();
-        long ruleCount = openingRuleRepository.count();
-        long calCount = calendarRepository.count();
-        long noticeCount = noticeRepository.count();
-        long detailCount = detailRepository.count();
-        long taskCount = taskRepository.count();
-        long handoverCount = handoverRepository.count();
-        long outboxCount = outboxEventRepository.count();
-        long idemCount = idempotencyRecordRepository.count();
-        long bldgVerBefore = buildingRepository.findByBuildingId("B2").orElseThrow().getVersion();
-        long roomVerBefore = classroomRepository.findByRoomId("B2-A302").orElseThrow().getVersion();
-        int noticeReviewVerBefore = noticeRepository.findByNoticeId("NTC-SEC-1").orElseThrow().getReviewVersion();
-        long handoverVerBefore = handoverRepository.findByTicketNo("TK-SEC-0001").orElseThrow().getVersion();
+    void shouldInterceptAll25UnauthorizedAndPrivilegeEscalationRequestsWithZeroMutation_TN_A_005() throws Exception {
+        Map<String, Object> stateBefore = captureProtectedState();
 
         byte[] sampleXlsx = excelProcessor.buildStandardSampleWorkbook(
                 "南湖校区", "博2", "公用多媒体",
@@ -341,25 +374,159 @@ class SecurityAcceptanceTest {
                 .andExpect(jsonPath("$.code").value(40301));
         intercepted++;
 
-        assertThat(intercepted).isGreaterThanOrEqualTo(20);
+        assertThat(intercepted).isEqualTo(25);
 
-        // 校验全部业务表数量与关键实体版本号零变更
-        assertThat(buildingRepository.count()).isEqualTo(bldgCount);
-        assertThat(classroomRepository.count()).isEqualTo(roomCount);
-        assertThat(seatLayoutRepository.count()).isEqualTo(layoutCount);
-        assertThat(openingRuleRepository.count()).isEqualTo(ruleCount);
-        assertThat(calendarRepository.count()).isEqualTo(calCount);
-        assertThat(noticeRepository.count()).isEqualTo(noticeCount);
-        assertThat(detailRepository.count()).isEqualTo(detailCount);
-        assertThat(taskRepository.count()).isEqualTo(taskCount);
-        assertThat(handoverRepository.count()).isEqualTo(handoverCount);
-        assertThat(outboxEventRepository.count()).isEqualTo(outboxCount);
-        assertThat(idempotencyRecordRepository.count()).isEqualTo(idemCount);
-        assertThat(buildingRepository.findByBuildingId("B2").orElseThrow().getVersion()).isEqualTo(bldgVerBefore);
-        assertThat(classroomRepository.findByRoomId("B2-A302").orElseThrow().getVersion()).isEqualTo(roomVerBefore);
-        assertThat(noticeRepository.findByNoticeId("NTC-SEC-1").orElseThrow().getReviewVersion()).isEqualTo(noticeReviewVerBefore);
-        assertThat(handoverRepository.findByTicketNo("TK-SEC-0001").orElseThrow().getVersion()).isEqualTo(handoverVerBefore);
+        // 全库业务表行数与受保护字段前后快照必须完全一致
+        Map<String, Object> stateAfter = captureProtectedState();
+        assertThat(stateAfter).isEqualTo(stateBefore);
+
+        // 401/403 拦截不写业务写入审计；若后续实现记录安全审计，仅允许 SECURITY 类别，业务表仍须零变更
+        assertThat(auditLogRepository.findAll())
+                .allSatisfy(audit -> assertThat(audit.getEventCategory()).isEqualTo("SECURITY"));
 
         log.info("TN-A-005 安全性验收完成: {}/{} 组未授权/越权请求 100% 拦截，数据与版本号零变更", intercepted, intercepted);
+    }
+
+    /**
+     * 采集全库业务表行数与受保护字段快照：覆盖 seat_position、notice_scope_state、room_slot_eligibility 等
+     * 此前未参与比较的表，确保越权请求不会改写任何业务数据。
+     */
+    private Map<String, Object> captureProtectedState() {
+        Map<String, Object> state = new LinkedHashMap<>();
+
+        state.put("count.building", buildingRepository.count());
+        state.put("count.classroom", classroomRepository.count());
+        state.put("count.seat_layout", seatLayoutRepository.count());
+        state.put("count.seat_position", seatPositionRepository.count());
+        state.put("count.opening_rule", openingRuleRepository.count());
+        state.put("count.academic_calendar", calendarRepository.count());
+        state.put("count.notice", noticeRepository.count());
+        state.put("count.notice_detail", detailRepository.count());
+        state.put("count.source_file", sourceFileRepository.count());
+        state.put("count.notice_scope_state", scopeStateRepository.count());
+        state.put("count.room_slot_eligibility", eligibilityRepository.count());
+        state.put("count.collection_task", taskRepository.count());
+        state.put("count.notice_error_handover", handoverRepository.count());
+        state.put("count.outbox_event", outboxEventRepository.count());
+        state.put("count.idempotency_record", idempotencyRecordRepository.count());
+
+        BuildingEntity building = buildingRepository.findByBuildingId("B2").orElseThrow();
+        state.put("row.building.B2", row(
+                "buildingName", building.getBuildingName(),
+                "buildingType", building.getBuildingType(),
+                "campus", building.getCampus(),
+                "enabled", building.isEnabled(),
+                "version", building.getVersion()));
+
+        ClassroomEntity room = classroomRepository.findByRoomId("B2-A302").orElseThrow();
+        state.put("row.classroom.B2-A302", row(
+                "buildingId", room.getBuildingId(),
+                "floorNo", room.getFloorNo(),
+                "roomNo", room.getRoomNo(),
+                "academicVenueName", room.getAcademicVenueName(),
+                "venueCategory", room.getVenueCategory(),
+                "enabled", room.isEnabled(),
+                "temporarilyClosed", room.isTemporarilyClosed(),
+                "currentLayoutVersion", room.getCurrentLayoutVersion(),
+                "version", room.getVersion()));
+
+        SeatLayoutEntity layout = seatLayoutRepository.findByRoomIdAndLayoutVersion("B2-A302", 1).orElseThrow();
+        state.put("row.seat_layout.B2-A302.v1", row(
+                "capacity", layout.getCapacity(),
+                "gridRows", layout.getGridRows(),
+                "gridCols", layout.getGridCols(),
+                "status", layout.getStatus(),
+                "changeSummary", layout.getChangeSummary()));
+
+        List<Map<String, Object>> seatPositions = seatPositionRepository
+                .findByRoomIdAndLayoutVersionOrderByRowNoAscColNoAsc("B2-A302", 1).stream()
+                .map(p -> row(
+                        "roomId", p.getRoomId(),
+                        "layoutVersion", p.getLayoutVersion(),
+                        "posId", p.getPosId(),
+                        "rowNo", p.getRowNo(),
+                        "colNo", p.getColNo(),
+                        "coordX", p.getCoordX() == null ? null : p.getCoordX().toPlainString(),
+                        "coordY", p.getCoordY() == null ? null : p.getCoordY().toPlainString(),
+                        "prevPosId", p.getPrevPosId()))
+                .toList();
+        state.put("rows.seat_position.B2-A302.v1", seatPositions);
+
+        OpeningRuleEntity rule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElseThrow();
+        state.put("row.opening_rule.current", row(
+                "ruleVersion", rule.getRuleVersion(),
+                "versionSeq", rule.getVersionSeq(),
+                "current", rule.isCurrent(),
+                "reviewTimeoutMinutes", rule.getReviewTimeoutMinutes(),
+                "slotMappingJson", rule.getSlotMappingJson()));
+
+        AcademicCalendarEntity calendar = calendarRepository.findByCalendarDate(targetDate).orElseThrow();
+        state.put("row.academic_calendar." + targetDate, row(
+                "termCode", calendar.getTermCode(),
+                "academicWeek", calendar.getAcademicWeek(),
+                "weekday", calendar.getWeekday(),
+                "dayType", calendar.getDayType(),
+                "collectionEnabled", calendar.isCollectionEnabled(),
+                "remark", calendar.getRemark()));
+
+        NoticeEntity notice = noticeRepository.findByNoticeId("NTC-SEC-1").orElseThrow();
+        state.put("row.notice.NTC-SEC-1", row(
+                "status", notice.getStatus(),
+                "reviewVersion", notice.getReviewVersion(),
+                "overdueNotified", notice.isOverdueNotified(),
+                "noticeVersion", notice.getNoticeVersion(),
+                "comparedNoticeVersion", notice.getComparedNoticeVersion(),
+                "reviewedBy", notice.getReviewedBy(),
+                "reviewRemark", notice.getReviewRemark(),
+                "reviewDueAt", notice.getReviewDueAt()));
+
+        NoticeDetailEntity detail = detailRepository.findByNoticeIdAndRowId("NTC-SEC-1", "ROW-SEC-1").orElseThrow();
+        state.put("row.notice_detail.ROW-SEC-1", row(
+                "noticeId", detail.getNoticeId(),
+                "rowNo", detail.getRowNo(),
+                "rawVenueName", detail.getRawVenueName(),
+                "rawSeatCountText", detail.getRawSeatCountText(),
+                "draftVenueName", detail.getDraftVenueName(),
+                "matchedRoomId", detail.getMatchedRoomId(),
+                "academicSeatCount", detail.getAcademicSeatCount(),
+                "rowStatus", detail.getRowStatus()));
+
+        NoticeScopeStateEntity scopeState = scopeStateRepository
+                .findByCampusAndBuildingIdAndVenueCategoryAndTargetDateAndPeriodPair(
+                        "南湖校区", "B2", "公用多媒体", targetDate, "3-4").orElseThrow();
+        state.put("row.notice_scope_state.B2." + targetDate + ".3-4", row(
+                "sourceStatus", scopeState.getSourceStatus(),
+                "version", scopeState.getVersion(),
+                "activeNoticeId", scopeState.getActiveNoticeId(),
+                "activeNoticeVersion", scopeState.getActiveNoticeVersion(),
+                "activeSourceType", scopeState.getActiveSourceType(),
+                "activeIsZeroEmpty", scopeState.isActiveIsZeroEmpty()));
+
+        RoomSlotEligibilityEntity eligibility = eligibilityRepository
+                .findByRoomIdAndTargetDateAndPeriodPair("B2-A302", targetDate, "3-4").orElseThrow();
+        state.put("row.room_slot_eligibility.B2-A302." + targetDate + ".3-4", row(
+                "listedAvailable", eligibility.isListedAvailable(),
+                "noticeId", eligibility.getNoticeId(),
+                "noticeVersion", eligibility.getNoticeVersion(),
+                "sourceType", eligibility.getSourceType()));
+
+        NoticeErrorHandoverEntity handover = handoverRepository.findByTicketNo("TK-SEC-0001").orElseThrow();
+        state.put("row.notice_error_handover.TK-SEC-0001", row(
+                "status", handover.getStatus(),
+                "version", handover.getVersion(),
+                "expectedTicketVersion", handover.getExpectedTicketVersion(),
+                "receiverId", handover.getReceiverId(),
+                "correctedNoticeVersion", handover.getCorrectedNoticeVersion(),
+                "resolutionConclusion", handover.getResolutionConclusion()));
+
+        return state;
+    }
+
+    private static Map<String, Object> row(Object... keyValues) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < keyValues.length; i += 2) {
+            row.put((String) keyValues[i], keyValues[i + 1]);
+        }
+        return row;
     }
 }
