@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -40,7 +41,8 @@ public class ResourceManagementUseCase {
 
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int MAX_SMALLINT_UNSIGNED = 65535;
-    private static final BigDecimal DECIMAL_8_4_LIMIT = new BigDecimal("10000");
+    private static final int DECIMAL_8_4_SCALE = 4;
+    private static final BigDecimal MAX_DECIMAL_8_4 = new BigDecimal("9999.9999");
     private static final Set<String> VALID_BUILDING_TYPES = Set.of("DORM", "CANTEEN", "TEACHING");
     private static final Set<String> BUILDING_LIST_ALLOWED_ROLES = Set.of("SERVICE_C", "RESOURCE_ADMIN");
     private static final Set<String> LAYOUT_READ_ALLOWED_ROLES = Set.of(
@@ -622,13 +624,17 @@ public class ResourceManagementUseCase {
             throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为有限数值: " + key);
         }
         try {
-            BigDecimal bd = new BigDecimal(n.toString());
-            if (bd.abs().compareTo(DECIMAL_8_4_LIMIT) >= 0) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "字段数值超出范围(-10000, 10000): " + key);
+            BigDecimal bd = new BigDecimal(n.toString()).stripTrailingZeros();
+            if (bd.scale() > DECIMAL_8_4_SCALE) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "字段小数位超过 4 位限制(DECIMAL(8,4)): " + key);
             }
-            return bd;
-        } catch (NumberFormatException ex) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "字段数值格式非法: " + key);
+            if (bd.abs().compareTo(MAX_DECIMAL_8_4) > 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "字段数值超出范围 [-9999.9999, 9999.9999]: " + key);
+            }
+            return bd.setScale(DECIMAL_8_4_SCALE, RoundingMode.UNNECESSARY);
+        } catch (NumberFormatException | ArithmeticException ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段数值格式或精度非法: " + key);
         }
     }
 

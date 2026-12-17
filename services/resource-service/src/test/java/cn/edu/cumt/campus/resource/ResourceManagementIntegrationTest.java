@@ -347,6 +347,33 @@ class ResourceManagementIntegrationTest {
                   "changeSummary": "非法零行号",
                   "seats": [{"posId": "P-BAD-4", "row": 0, "col": 1, "x": 0.1, "y": 0.1, "prevPosId": null}]
                 }
+                """,
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 2,
+                  "gridCols": 2,
+                  "changeSummary": "坐标超过4位小数",
+                  "seats": [{"posId": "P-BAD-5", "row": 1, "col": 1, "x": 0.12345, "y": 0.1, "prevPosId": null}]
+                }
+                """,
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 2,
+                  "gridCols": 2,
+                  "changeSummary": "坐标超界舍入风险",
+                  "seats": [{"posId": "P-BAD-6", "row": 1, "col": 1, "x": 0.1, "y": 9999.99999, "prevPosId": null}]
+                }
+                """,
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 2,
+                  "gridCols": 2,
+                  "changeSummary": "坐标超 DECIMAL(8,4) 范围",
+                  "seats": [{"posId": "P-BAD-7", "row": 1, "col": 1, "x": 10000, "y": 0.1, "prevPosId": null}]
+                }
                 """
         )) {
             mockMvc.perform(post("/api/v1/resource/rooms/B1-A203/layouts")
@@ -362,8 +389,8 @@ class ResourceManagementIntegrationTest {
         assertThat(seatPositionRepository.count()).isEqualTo(positionsBeforeReject);
         assertThat(outboxEventRepository.count()).isEqualTo(outboxBeforeReject);
 
-        // 边界值 32768 / 65535（SMALLINT UNSIGNED 合法范围，不可因 short 强转成负数）
-        mockMvc.perform(post("/api/v1/resource/rooms/B1-A203/layouts")
+        // 边界值 32768 / 65535（SMALLINT UNSIGNED）与 9999.9999 / -9999.9999（DECIMAL(8,4)），且发布响应与回读完全一致
+        String postJson = mockMvc.perform(post("/api/v1/resource/rooms/B1-A203/layouts")
                         .header("Authorization", "Bearer admin-token")
                         .header("Idempotency-Key", "idem-layout-v3-boundary")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -372,9 +399,9 @@ class ResourceManagementIntegrationTest {
                                   "baseLayoutVersion": 2,
                                   "gridRows": 65535,
                                   "gridCols": 65535,
-                                  "changeSummary": "大尺寸无符号边界验证",
+                                  "changeSummary": "大尺寸无符号与坐标精度边界验证",
                                   "seats": [
-                                    {"posId": "P-B1A203-V3-32768", "row": 32768, "col": 65535, "x": 0.9, "y": 0.9, "prevPosId": null}
+                                    {"posId": "P-B1A203-V3-32768", "row": 32768, "col": 65535, "x": 9999.9999, "y": -9999.9999, "prevPosId": null}
                                   ]
                                 }
                                 """))
@@ -382,13 +409,22 @@ class ResourceManagementIntegrationTest {
                 .andExpect(jsonPath("$.data.layoutVersion").value(3))
                 .andExpect(jsonPath("$.data.gridRows").value(65535))
                 .andExpect(jsonPath("$.data.seats[0].row").value(32768))
-                .andExpect(jsonPath("$.data.seats[0].col").value(65535));
+                .andExpect(jsonPath("$.data.seats[0].col").value(65535))
+                .andReturn().getResponse().getContentAsString();
 
-        mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/layout")
+        String getJson = mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/layout")
                         .header("Authorization", "Bearer service-d-token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.layoutVersion").value(3))
                 .andExpect(jsonPath("$.data.seats[0].row").value(32768))
-                .andExpect(jsonPath("$.data.seats[0].col").value(65535));
+                .andExpect(jsonPath("$.data.seats[0].col").value(65535))
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode postSeat = objectMapper.readTree(postJson).path("data").path("seats").get(0);
+        JsonNode getSeat = objectMapper.readTree(getJson).path("data").path("seats").get(0);
+        assertThat(postSeat.path("x").decimalValue()).isEqualByComparingTo("9999.9999");
+        assertThat(postSeat.path("y").decimalValue()).isEqualByComparingTo("-9999.9999");
+        assertThat(getSeat.path("x").decimalValue()).isEqualTo(postSeat.path("x").decimalValue());
+        assertThat(getSeat.path("y").decimalValue()).isEqualTo(postSeat.path("y").decimalValue());
     }
 }
