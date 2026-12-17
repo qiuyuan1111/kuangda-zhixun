@@ -1,11 +1,15 @@
 package cn.edu.cumt.campus.search.domain.model.agent;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
 /**
- * IF-C-02 SseFallbackEvent.keep：已输入或已识别且校验通过的条件（未校验/未识别字段为 null，不序列化）。
+ * IF-C-02 SseFallbackEvent.keep：已输入或已识别且校验通过的条件。
+ * 契约要求未识别/未校验字段应省略，不得输出 null（module-c.yaml SseFallbackEvent.keep）。
  */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public record AgentKeep(
         LocalDate date,
         String slot,

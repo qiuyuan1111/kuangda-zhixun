@@ -9,6 +9,8 @@ import cn.edu.cumt.campus.search.domain.model.AsrAudio;
 import cn.edu.cumt.campus.search.domain.model.AsrTranscript;
 import cn.edu.cumt.campus.search.domain.policy.WavAudioPolicy;
 import cn.edu.cumt.campus.search.domain.port.AsrPort;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
+import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,12 +35,16 @@ public class AsrTranscriptionService {
 
     private final AsrPort asrPort;
     private final SearchProperties properties;
-    private final ConcurrentMap<String, IdempotencyEntry> idempotencyCache = new ConcurrentHashMap<>();
+    private final ProjectionCache<String, IdempotencyEntry> idempotencyCache;
     private final ConcurrentMap<String, Object> idempotencyLocks = new ConcurrentHashMap<>();
 
-    public AsrTranscriptionService(AsrPort asrPort, SearchProperties properties) {
+    public AsrTranscriptionService(AsrPort asrPort,
+                                   SearchProperties properties,
+                                   ProjectionCacheFactory cacheFactory) {
         this.asrPort = asrPort;
         this.properties = properties;
+        long ttlMillis = Math.max(0, properties.getAsr().getIdempotencyTtlSeconds()) * 1000L;
+        this.idempotencyCache = cacheFactory.create(ttlMillis, properties.getAsr().getIdempotencyMaxEntries());
     }
 
     public AsrTranscript transcribe(byte[] audioBytes,
@@ -68,21 +74,16 @@ public class AsrTranscriptionService {
                     continue;
                 }
                 try {
-                    IdempotencyEntry existing = idempotencyCache.get(key);
+                    IdempotencyEntry existing = idempotencyCache.get(key).orElse(null);
                     if (existing != null) {
-                        if (existing.expiresAtMillis() > System.currentTimeMillis()) {
-                            if (!existing.digest().equals(digest)) {
-                                throw new BizException(ErrorCode.CONFLICT, "幂等键已用于不同音频内容");
-                            }
-                            return existing.transcript();
+                        if (!existing.digest().equals(digest)) {
+                            throw new BizException(ErrorCode.CONFLICT, "幂等键已用于不同音频内容");
                         }
-                        idempotencyCache.remove(key, existing);
+                        return existing.transcript();
                     }
                     AsrTranscript transcript = callAdapter(audio, durationMs, traceId);
                     if (properties.getAsr().getIdempotencyTtlSeconds() > 0) {
-                        idempotencyCache.put(key, new IdempotencyEntry(
-                                digest, transcript,
-                                System.currentTimeMillis() + properties.getAsr().getIdempotencyTtlSeconds() * 1000L));
+                        idempotencyCache.put(key, new IdempotencyEntry(digest, transcript));
                     }
                     return transcript;
                 } finally {
@@ -146,6 +147,6 @@ public class AsrTranscriptionService {
         }
     }
 
-    private record IdempotencyEntry(String digest, AsrTranscript transcript, long expiresAtMillis) {
+    private record IdempotencyEntry(String digest, AsrTranscript transcript) {
     }
 }

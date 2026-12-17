@@ -13,9 +13,10 @@
 ## 查询缓存（US-C-002 / IF-C-01）
 
 - 热点查询缓存：以（日期、时段、教学楼）为键，缓存资格过滤与逐座评估后的候选基线；`minFree` / `sort` / `page` / `pageSize` 在基线上每次重新派生，筛选、排序、翻页联动刷新不重复访问 A/B/E。
-- 分层有效期：查询日期为当日的近实时缓存 60 秒（`campus.search.cache.hot-near-ttl-seconds`），未来日期的同日远期缓存 900 秒（`campus.search.cache.hot-far-ttl-seconds`）。
-- 仅当全部候选为 `FRESH` 且可推荐空座已知时才写入热点缓存；降级、未知、监测过期结果不缓存，并在命中时按监测有效时限（`monitor.fresh-threshold-seconds`）校验过期条目的即时失效。
-- 缓存是进程内事件，不落库、不延长 A 资格或 B 监测的有效期；多实例各自独立。
+- 分层有效期：查询日期为当日的近实时缓存 60 秒（`campus.search.cache.hot-near-ttl-seconds`），未来日期的同日远期缓存 900 秒（`campus.search.cache.hot-far-ttl-seconds`）；“当日”按校园时区 `Asia/Shanghai` 判定。
+- 仅当候选基线非空、全部候选为 `FRESH` 且可推荐空座已知时才写入热点缓存；空结果、降级、未知、监测过期结果不缓存，空候选即使命中也不作为有效热点基线。
+- 热点缓存不得放大 A/B/E 只读投影有效期：命中时校验基线中 A 资格快照、B 监测帧、E 限制快照的实际获取时间分别仍在 `eligibility-ttl-seconds`（默认 5s）、`monitor-ttl-seconds`（默认 2s）、`restriction-ttl-seconds`（默认 2s）内，并继续按监测有效时限（`monitor.fresh-threshold-seconds`）校验候选采集时间；任一超期即失效重算，A 资格/临时关闭/unavailableScopes 与 E 暂停推荐变更在对应投影 TTL 内生效。
+- 缓存是进程内事件，不落库、不延长 A 资格、E 限制或 B 监测的有效期；多实例各自独立。
 
 ## 可推荐空座与监测时效（US-C-003 / IF-C-01）
 
@@ -41,4 +42,4 @@
 - 接口：`POST /api/v1/search/asr`（`multipart/form-data`，`audio` 分片，`Idempotency-Key` 必填，仅 `STUDENT`），按 `module-c.yaml` 返回 `{text, confidence, durationMs}`；**只做转写与回显，不自动发起寻座、不调用槽位解析**。学生确认/修改后的文本再以 `message` 调用 IF-C-02，与直接文字输入走同一链路。
 - 音频边界：16 kHz、单声道、PCM WAV（8/16/24/32 bit），解码后时长 1~10000 ms；空文件、不可解码、非 WAV/PCM、采样率/声道不符、超过 10 s 统一返回 40001。上传硬上限 `campus.search.asr.max-audio-bytes`（默认 1 MiB，仅防护）。
 - 适配器解耦（NFR-C-012）：业务层依赖 `domain.port.AsrPort`，默认 `HttpAsrAdapter`（`campus.search.asr.provider=http`）以 multipart `audio` 调用配置的 ASR 统一响应服务；替换引擎只需提供新的 `AsrPort` Bean 并切换配置，不改 Controller/Service/IF-C-02。地址为空、超时、非 2xx、响应非法均映射为 50301，前端回退文字输入/普通筛选；`api-key` 仅由环境变量注入，不写入主配置或日志。
-- 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存为进程内 TTL（`campus.search.asr.idempotency-ttl-seconds`，默认 600 s，持久化方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。
+- 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存复用有界 TTL 缓存 `ProjectionCacheFactory/TtlCache`（`campus.search.asr.idempotency-ttl-seconds` 默认 600 s，`campus.search.asr.idempotency-max-entries` 默认 1024，超限时清理过期条目/整体淘汰保证内存有界；当前为进程内单实例缓存，持久化与多实例一致性方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。

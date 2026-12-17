@@ -39,6 +39,11 @@ public class GovernanceHttpAdapter implements GovernanceQueryPort {
         if (data == null || !data.isObject()) {
             throw new UpstreamUnavailableException("IF-E-03 响应缺少 data");
         }
+        String responseRoomId = text(data, "roomId");
+        if (roomId == null || !roomId.equals(responseRoomId)) {
+            throw new UpstreamUnavailableException(
+                    "IF-E-03 响应 roomId 与请求不一致: expected=" + roomId + " actual=" + responseRoomId);
+        }
         List<RestrictionItem> items = new ArrayList<>();
         JsonNode itemNodes = data.get("items");
         if (itemNodes != null && itemNodes.isArray()) {

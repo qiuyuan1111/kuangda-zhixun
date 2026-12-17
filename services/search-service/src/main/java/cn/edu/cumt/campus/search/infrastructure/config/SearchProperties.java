@@ -131,7 +131,7 @@ public class SearchProperties {
         private String monitorBaseUrl = "http://127.0.0.1:8082";
         private String governanceBaseUrl = "http://127.0.0.1:8085";
         private String serviceToken = "";
-        private int connectTimeoutMs = 2000;
+        private int connectTimeoutMs = 200;
         private int readTimeoutMs = 3000;
 
         public String getResourceBaseUrl() {
@@ -332,6 +332,7 @@ public class SearchProperties {
         private int connectTimeoutMs = 200;
         private int requestTimeoutMs = 1_500;
         private int idempotencyTtlSeconds = 600;
+        private int idempotencyMaxEntries = 1024;
         private double confidenceWarningThreshold = 0.60;
 
         public String getProvider() {
@@ -412,6 +413,14 @@ public class SearchProperties {
 
         public void setIdempotencyTtlSeconds(int idempotencyTtlSeconds) {
             this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public int getIdempotencyMaxEntries() {
+            return idempotencyMaxEntries;
+        }
+
+        public void setIdempotencyMaxEntries(int idempotencyMaxEntries) {
+            this.idempotencyMaxEntries = idempotencyMaxEntries;
         }
 
         public double getConfidenceWarningThreshold() {

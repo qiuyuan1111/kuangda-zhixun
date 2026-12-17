@@ -183,6 +183,34 @@ class UpstreamAdaptersTest {
         assertEquals(7, snapshot.snapshotVersion());
     }
 
+    @Test
+    void monitorAdapterRejectsRoomIdMismatch() {
+        StubHttp http = new StubHttp();
+        MonitorHttpAdapter adapter = new MonitorHttpAdapter(http, new SearchProperties());
+        http.next = json("{\"roomId\":\"J1-306\",\"layoutVersion\":3,"
+                + "\"captureTime\":\"2026-12-17T09:58:30+08:00\","
+                + "\"seats\":[{\"posId\":\"P1\",\"state\":\"AVAILABLE\",\"valid\":true}]}");
+        assertThrows(UpstreamUnavailableException.class,
+                () -> adapter.getLatestState("J1-305", "trace"));
+
+        http.next = json("{\"layoutVersion\":3,\"captureTime\":\"2026-12-17T09:58:30+08:00\",\"seats\":[]}");
+        assertThrows(UpstreamUnavailableException.class,
+                () -> adapter.getLatestState("J1-305", "trace"));
+    }
+
+    @Test
+    void governanceAdapterRejectsRoomIdMismatch() {
+        StubHttp http = new StubHttp();
+        GovernanceHttpAdapter adapter = new GovernanceHttpAdapter(http, new SearchProperties());
+        http.next = json("{\"roomId\":\"J2-201\",\"layoutVersion\":3,\"snapshotVersion\":7,\"items\":[]}");
+        assertThrows(UpstreamUnavailableException.class,
+                () -> adapter.getRestrictionSnapshot("J1-305", 3, "trace"));
+
+        http.next = json("{\"layoutVersion\":3,\"snapshotVersion\":7,\"items\":[]}");
+        assertThrows(UpstreamUnavailableException.class,
+                () -> adapter.getRestrictionSnapshot("J1-305", 3, "trace"));
+    }
+
     /**
      * 按调用顺序返回不同页数据的 StubHttp。
      */

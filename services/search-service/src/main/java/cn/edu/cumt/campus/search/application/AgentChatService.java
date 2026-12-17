@@ -7,6 +7,7 @@ import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.SortOption;
@@ -28,6 +29,7 @@ import cn.edu.cumt.campus.search.domain.model.agent.FallbackReason;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
 import cn.edu.cumt.campus.search.domain.policy.AgentSafetyPolicy;
+import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
 import cn.edu.cumt.campus.search.domain.port.AgentAuditPort;
 import cn.edu.cumt.campus.search.domain.port.IntentParserPort;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
@@ -73,8 +75,6 @@ public class AgentChatService {
     private static final String ACTION_AGENT_SEARCH = "AGENT_SEARCH";
     private static final String ACTION_AGENT_FALLBACK = "AGENT_FALLBACK";
     private static final int GLOBAL_QPS_WINDOW_MS = 1000;
-    private static final int MAX_IDEMPOTENCY_LOCKS = 10_000;
-    private static final int MAX_SESSION_LOCKS = 10_000;
 
     private final IntentParserPort intentParser;
     private final ResourceQueryPort resourceQueryPort;
@@ -123,25 +123,29 @@ public class AgentChatService {
         String idemKey = operatorId + "|" + command.idempotencyKey();
         String digest = digest(command.message() + "\u0000"
                 + (command.anonymousSessionId() == null ? "" : command.anonymousSessionId()));
-        if (idempotencyLocks.size() > MAX_IDEMPOTENCY_LOCKS) {
-            idempotencyLocks.clear();
-        }
-        Object lock = idempotencyLocks.computeIfAbsent(idemKey, k -> new Object());
-        try {
+        // 幂等串行化：锁对象须在持有监视器期间仍是当前映射值，且仅在持有监视器时移除；
+        // 若首个 doChat 抛异常，等待旧锁的线程重新获取新锁并重试，避免与新锁持有者并发执行 doChat。
+        while (true) {
+            Object lock = idempotencyLocks.computeIfAbsent(idemKey, k -> new Object());
             synchronized (lock) {
-                Optional<IdempotentResult> existing = idempotencyCache.get(idemKey);
-                if (existing.isPresent()) {
-                    if (!existing.get().digest().equals(digest)) {
-                        throw new BizException(ErrorCode.CONFLICT, "幂等键已用于不同请求内容");
-                    }
-                    return existing.get().events();
+                if (idempotencyLocks.get(idemKey) != lock) {
+                    continue;
                 }
-                List<AgentStreamEvent> events = doChat(command, operatorId, traceId);
-                idempotencyCache.put(idemKey, new IdempotentResult(digest, List.copyOf(events)));
-                return events;
+                try {
+                    Optional<IdempotentResult> existing = idempotencyCache.get(idemKey);
+                    if (existing.isPresent()) {
+                        if (!existing.get().digest().equals(digest)) {
+                            throw new BizException(ErrorCode.CONFLICT, "幂等键已用于不同请求内容");
+                        }
+                        return existing.get().events();
+                    }
+                    List<AgentStreamEvent> events = doChat(command, operatorId, traceId);
+                    idempotencyCache.put(idemKey, new IdempotentResult(digest, List.copyOf(events)));
+                    return events;
+                } finally {
+                    idempotencyLocks.remove(idemKey, lock);
+                }
             }
-        } finally {
-            idempotencyLocks.remove(idemKey, lock);
         }
     }
 
@@ -162,9 +166,6 @@ public class AgentChatService {
         }
 
         String sessionKey = operatorId + "|" + sessionId;
-        if (sessionLocks.size() > MAX_SESSION_LOCKS) {
-            sessionLocks.clear();
-        }
         Object sessionLock = sessionLocks.computeIfAbsent(sessionKey, k -> new Object());
         try {
             synchronized (sessionLock) {
@@ -374,6 +375,28 @@ public class AgentChatService {
                 }
             } catch (UpstreamUnavailableException ex) {
                 return ValidationError.UPSTREAM_UNAVAILABLE;
+            }
+        }
+        if (slots.has(SlotName.SLOT)) {
+            String slot = slots.stringValue(SlotName.SLOT);
+            if (SlotPolicy.parseSlotNo(slot) == null) {
+                slots.remove(SlotName.SLOT);
+                return ValidationError.PARSE_FAILED;
+            }
+            OpeningSlotMapping mapping;
+            try {
+                mapping = resourceQueryPort.getOpeningSlotMapping(traceId);
+            } catch (UpstreamUnavailableException ex) {
+                slots.remove(SlotName.SLOT);
+                return ValidationError.UPSTREAM_UNAVAILABLE;
+            }
+            if (mapping == null || mapping.isEmpty()) {
+                mapping = OpeningSlotMapping.defaults();
+            }
+            if (mapping.periodPairFor(slot) == null) {
+                // 时段不在 A 规则映射内（如默认口径未定义的 S11/S12）：移除后再回退，不进入 keep。
+                slots.remove(SlotName.SLOT);
+                return ValidationError.PARSE_FAILED;
             }
         }
         for (SlotName name : List.of(SlotName.BUILDING, SlotName.START_PLACE)) {

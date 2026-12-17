@@ -6,9 +6,11 @@ import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableExcepti
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentAuditRecord;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentCandidatesPayload;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentClarifyPayload;
@@ -35,10 +37,19 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -382,6 +393,124 @@ class AgentChatServiceTest {
         assertEquals("J1", fallback.keep().startPlace());
         assertEquals(Integer.valueOf(10), fallback.keep().walkLimit());
         verify(candidateQueryService, never()).query(any(), anyString());
+    }
+
+    @Test
+    void slotOutsideOpeningRuleMappingFallsBackAndDropsSlotFromKeep() {
+        when(resourceQuery.getOpeningSlotMapping(TRACE)).thenReturn(OpeningSlotMapping.defaults());
+        when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S11", "J1", 5));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("明天 S11 教1楼 至少5个空座", null, "k-20"), OPERATOR, TRACE);
+
+        AgentFallbackPayload fallback = (AgentFallbackPayload) events.get(1).payload();
+        assertEquals(FallbackReason.PARSE_FAILED, fallback.reason());
+        assertNull(fallback.keep().slot(), "映射外的时段不得残留到 keep");
+        assertEquals(TOMORROW, fallback.keep().date());
+        assertEquals("J1", fallback.keep().building());
+        assertEquals(Integer.valueOf(5), fallback.keep().minFree());
+        verify(candidateQueryService, never()).query(any(), anyString());
+    }
+
+    @Test
+    void slotDefinedByOpeningRuleMappingPassesValidation() {
+        when(resourceQuery.getOpeningSlotMapping(TRACE))
+                .thenReturn(new OpeningSlotMapping(Map.of("S11", "11-12")));
+        when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S11", "J1", 5));
+        when(candidateQueryService.query(any(), eq(TRACE))).thenReturn(new RoomListResult(
+                List.of(candidate("r-305", "305", 6, StaleState.FRESH)),
+                1, 20, 1, "FREE_DESC", List.of()));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("明天 S11 教1楼 至少5个空座", null, "k-21"), OPERATOR, TRACE);
+
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.CANDIDATES, AgentEventName.DONE), names(events));
+        verify(candidateQueryService).query(
+                new CandidateQuery(TOMORROW, "S11", "J1", 5, "FREE_DESC", 1, 20), TRACE);
+    }
+
+    @Test
+    void slotMappingUnavailableFallsBackWithoutKeepingUnvalidatedSlot() {
+        when(resourceQuery.getOpeningSlotMapping(TRACE))
+                .thenThrow(new UpstreamUnavailableException("opening rules down"));
+        when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S3", "J1", 5));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少5个空座", null, "k-22"), OPERATOR, TRACE);
+
+        AgentFallbackPayload fallback = (AgentFallbackPayload) events.get(1).payload();
+        assertEquals(FallbackReason.LLM_UNAVAILABLE, fallback.reason());
+        assertNull(fallback.keep().slot());
+        assertEquals(TOMORROW, fallback.keep().date());
+        verifyNoInteractions(candidateQueryService);
+    }
+
+    @Test
+    void idempotencyLockRetryAfterFailureDoesNotRunConcurrentDoChat() throws Exception {
+        when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S3", "J1", 5));
+        when(candidateQueryService.query(any(), eq(TRACE))).thenReturn(new RoomListResult(
+                List.of(candidate("r-305", "305", 6, StaleState.FRESH)),
+                1, 20, 1, "FREE_DESC", List.of()));
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        CountDownLatch releaseSecond = new CountDownLatch(1);
+        CountDownLatch thirdEntered = new CountDownLatch(1);
+        when(resourceQuery.listBuildings(TRACE)).thenAnswer(invocation -> {
+            int n = calls.incrementAndGet();
+            if (n == 1) {
+                firstEntered.countDown();
+                releaseFirst.await(2, TimeUnit.SECONDS);
+                throw new IllegalStateException("simulated first doChat failure");
+            }
+            if (n == 2) {
+                secondEntered.countDown();
+                releaseSecond.await(2, TimeUnit.SECONDS);
+                return BUILDINGS;
+            }
+            thirdEntered.countDown();
+            return BUILDINGS;
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<List<AgentStreamEvent>> first = pool.submit(() -> service.chat(
+                    new AgentChatCommand("明天 S3 教1楼 至少5个空座", null, "k-race"), OPERATOR, TRACE));
+            assertTrue(firstEntered.await(2, TimeUnit.SECONDS));
+
+            Thread[] waiterThread = new Thread[1];
+            Future<List<AgentStreamEvent>> second = pool.submit(() -> {
+                waiterThread[0] = Thread.currentThread();
+                return service.chat(
+                        new AgentChatCommand("明天 S3 教1楼 至少5个空座", null, "k-race"), OPERATOR, TRACE);
+            });
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (waiterThread[0] == null || waiterThread[0].getState() != Thread.State.BLOCKED) {
+                if (System.nanoTime() > deadline) {
+                    break;
+                }
+                Thread.sleep(10);
+            }
+            releaseFirst.countDown();
+            ExecutionException firstFailure = assertThrows(ExecutionException.class,
+                    () -> first.get(2, TimeUnit.SECONDS));
+            assertTrue(firstFailure.getCause() instanceof IllegalStateException);
+
+            assertTrue(secondEntered.await(2, TimeUnit.SECONDS), "等待旧锁的调用方应重新获取新锁并执行");
+            Future<List<AgentStreamEvent>> third = pool.submit(() -> service.chat(
+                    new AgentChatCommand("明天 S3 教1楼 至少5个空座", null, "k-race"), OPERATOR, TRACE));
+            assertFalse(thirdEntered.await(300, TimeUnit.MILLISECONDS),
+                    "首个 doChat 异常后，新请求不得与等待重试的请求并发执行 doChat");
+            releaseSecond.countDown();
+            List<AgentStreamEvent> secondEvents = second.get(2, TimeUnit.SECONDS);
+            List<AgentStreamEvent> thirdEvents = third.get(2, TimeUnit.SECONDS);
+            assertEquals(secondEvents, thirdEvents);
+            assertEquals(2, calls.get(), "失败请求 + 一次成功执行，第三次应幂等重放");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static List<AgentEventName> names(List<AgentStreamEvent> events) {
