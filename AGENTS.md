@@ -83,6 +83,7 @@
 - Commit 信息：`feat(a): ...`、`fix(c): ...`、`docs(contract): ...`、`test(b): ...`。
 - 禁止直接推送 `main` 或 `develop`；所有改动通过 Pull Request 合入。
 - PR 必须填写 `.github/pull_request_template.md`，写明 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`、负责人、关联 Issue 和目标分支层级，并说明验证方式与影响范围；缺失或层级不匹配不得合并。
+- 审查轮值：`A → B → C → D → E → A`（箭头表示“审查人 → 被审查人”）。A(W1shBottle) 只审查 B(kangjia3483394779-code) 的 PR；B 只审查 C(yayayay11)；C 只审查 D(Ye111ow)；D 只审查 E(qiuyuan1111)；E 只审查 A(W1shBottle)。每人只审查轮值给自己的一个模块，不重复审查其他模块 PR；作者不得批准或合并自己的 PR，被审查人按意见修改后只请求对应审查人复审。
 - 可以使用 AI 或命令行自动执行 clone、建分支、提交、推送和创建 PR；不得自动绕过评审，不得批准或合并自己的 PR，不得直接推送 `main`/`develop`。
 
 ## 7. CodeArts 任务与自动化边界
