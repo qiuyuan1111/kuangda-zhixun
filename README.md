@@ -84,7 +84,7 @@ deploy/
 1. PR 只能向上一级分支提交：Task → Story/本人 Feature，Story → 本人 Feature，个人 Feature → `develop`；不得跨成员、跨模块把他人 Feature 分支作为 base。
 2. 个人 Feature 分支向 `develop` 提 PR 前必须同步最新 `develop`，PR 只包含本人模块目录及对应测试/迁移，并通过本模块验证；合并后立即把 `origin/develop` 合并回个人 Feature 分支。
 3. `develop` 是唯一跨模块集成点；需要其他模块改动时，等待对方合入 `develop` 后再同步，不得把对方的 Feature 分支合入自己的分支。
-4. PR 模板必须填写 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`、负责人和目标分支层级；缺失或层级不匹配时评审应要求修改。
+4. PR 模板必须填写 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`、负责人和目标分支层级；业务 PR 缺失或层级不匹配时评审应要求修改；公共规则/模板/CI 变更无对应 CodeArts 工作项时可填“不适用（公共变更）”并注明快速通道依据，禁止虚构编号。
 5. 每个成员的 AI 开工前必须同步整个 `develop` 并通过本地未跟踪检查点查看上次同步以来所有成员（不只组长）的提交和改动，再将最新 `origin/develop` 合入本人 Feature 分支并重新读取规则、模板、契约和迁移；需要他人知晓的变更必须先经 PR 合入 `develop`，个人 Feature 分支的未合并提交不能作为他人的同步来源。
 
 ### 集成窗口与共享变更（集成窗口暂缓执行）
@@ -96,13 +96,13 @@ deploy/
 - 窗口前至少 1 小时截止：PR 必须已同步最新 `develop`、本模块构建/测试通过、评审通过且所有评审线程已解决；未就绪的顺延至下一窗口，不阻塞其他已就绪 PR。
 - 窗口内按依赖顺序（上游模块优先）逐个 squash 合入 `develop`；若后一个 PR 与已合入变更冲突，由负责人先 rebase/merge 最新 `develop` 后再合入。
 - 窗口结束后 30 分钟内，5 位负责人必须把最新 `origin/develop` 合并回本人 Feature 分支，并同步更新活动中的 Story/Task 分支。
-- 规则、模板、契约、迁移或公共说明等需全员知晓的共享变更走快速通道：单独小 PR，评审通过后尽快合入 `develop`，不等待半天窗口；合入后立即通知各成员同步。
+- 规则、模板、公共说明等文档类共享变更走独立 PR 快速通道（可使用 `docs/` 或 `chore/` 分支直接向 `develop` 提 PR），仍须经审查和质量门禁；契约、迁移、公共库变更不属普通快速通道，须走独立变更 PR 并满足质量门禁、兼容性确认及相关依赖核验；合入后立即通知各成员同步。
 
 ### 审查轮值
 
 审查闭环：`A → B → C → D → E → A`，箭头表示“审查人 → 被审查人”。
 
-| 被审查模块 | 被审查人 | 唯一审查人 |
+| 被审查模块 | 被审查人 | 默认审查人 |
 |---|---|---|
 | A 资源与公告 | W1shBottle | qiuyuan1111（E） |
 | B 智能识别 | kangjia3483394779-code | W1shBottle（A） |
@@ -122,7 +122,7 @@ AI 被要求合并 PR 时必须逐项检查，全部通过才可合并；任一�
 - 至少 1 个非作者有效 `APPROVED`，无未处理 `CHANGES_REQUESTED`，所有 review thread resolved，批准绑定当前 head SHA；轮值审查是默认分工，不强制批准人必须是轮值指定人；作者不得批准或合并自己的 PR。
 - 当前 SHA 的 PL01/G02 质量门禁通过：代码、契约/生成 SDK 差异、SQL/Flyway 迁移验证、单元测试、静态扫描通过，无严重/致命问题；失败、空报告或冲突报告阻止合并；状态回传未接通时由评审人核对同一 SHA 报告并记录核对人和时间；合并产生新 SHA 后不得复用旧报告，须重新验证；兼容性未确认时停止合并，公共库/契约变更覆盖依赖服务。
 - PR 已同步目标分支最新提交且 mergeable clean；目标分支更新后先 rebase/merge 并重新评审/验证。
-- PR 字段（Feature/Story/Task、负责人、Issue、目标分支层级）完整且与 CodeArts 一致；diff 只包含本人模块目录及允许的测试/迁移，不含公共目录、凭据、设计文档或 zip；测试证据真实且对应当前 SHA。
+- 业务 PR 的字段（Feature/Story/Task、负责人、Issue、目标分支层级）完整且与 CodeArts 一致；diff 只包含本人模块目录及允许的测试/迁移，不含公共目录、凭据、设计文档或 zip；测试证据真实且对应当前 SHA。公共规则/模板/CI 共享 PR 走独立快速通道，只允许改动对应共享文档/模板/CI 配置，不得夹带业务代码，PR 中须标注“公共变更快速通道”及“不适用（公共变更）”说明；契约/迁移/公共库变更按独立流程满足质量门禁和兼容性确认。
 - Task/Story→Feature/Story 及个人 Feature→develop 用 squash；develop→main 用 merge commit 并打 tag；合并后删除临时分支，个人 Feature 分支保留，Feature→develop 合并后负责人尽快同步最新 develop。
 - 集成窗口暂缓，不按时间窗口拦截；执行合并不得使用管理员权限绕过保护或跳过评审，合并后报告新 SHA 和需补跑验证。
 
