@@ -375,6 +375,38 @@ class NearbySearchServiceTest {
     }
 
     @Test
+    void mismatchedArrivalEligibilityRoomIsExcludedAndAllMismatchesReturn50301() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
+        resource.arrivalRoomIdOverrides.put("J1-101", "J1-999");
+        monitor.freeSeats.put("J1-201", 4);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+
+        assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "IF-A-02 错配教室的 AVAILABLE 结论不得放行 J1-101，只保留复核一致的候选");
+
+        resource.arrivalRoomIdOverrides.put("J1-201", "J1-999");
+        BizException ex = assertThrows(BizException.class, () -> service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE));
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
+                "全部候选均因 IF-A-02 响应错配被剔除时按上游异常返回 50301");
+    }
+
+    @Test
     void travelModeControlsBuildingOrderAndSameBuildingOnlySkipsComparison() {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
@@ -609,6 +641,7 @@ class NearbySearchServiceTest {
         final Map<String, String> arrivalEligibility = new ConcurrentHashMap<>();
         final List<ArrivalCheck> arrivalChecks = new CopyOnWriteArrayList<>();
         final Set<String> arrivalFailures = ConcurrentHashMap.newKeySet();
+        final Map<String, String> arrivalRoomIdOverrides = new ConcurrentHashMap<>();
 
         @Override
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
@@ -641,7 +674,8 @@ class NearbySearchServiceTest {
             if (status == null) {
                 return Optional.empty();
             }
-            return Optional.of(new RoomEligibility(roomId, null, null, 0, null, null,
+            String responseRoomId = arrivalRoomIdOverrides.getOrDefault(roomId, roomId);
+            return Optional.of(new RoomEligibility(responseRoomId, null, null, 0, null, null,
                     status, null, false, "N-V1", "R-V1", null, null));
         }
     }

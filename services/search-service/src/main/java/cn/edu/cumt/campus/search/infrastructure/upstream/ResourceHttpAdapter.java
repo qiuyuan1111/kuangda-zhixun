@@ -180,8 +180,23 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
         if (data == null || !data.isObject()) {
             throw new UpstreamUnavailableException("IF-A-02 响应缺少 data");
         }
+        String responseRoomId = text(data, "roomId");
+        String responseDate = text(data, "date");
+        String responseSlot = text(data, "slot");
+        if (!java.util.Objects.equals(roomId, responseRoomId)) {
+            throw new UpstreamUnavailableException("IF-A-02 响应 roomId 与请求不一致: requested="
+                    + roomId + ", actual=" + responseRoomId);
+        }
+        if (!date.toString().equals(responseDate)) {
+            throw new UpstreamUnavailableException("IF-A-02 响应 date 与请求不一致: requested="
+                    + date + ", actual=" + responseDate);
+        }
+        if (!java.util.Objects.equals(slot, responseSlot)) {
+            throw new UpstreamUnavailableException("IF-A-02 响应 slot 与请求不一致: requested="
+                    + slot + ", actual=" + responseSlot);
+        }
         return Optional.of(new RoomEligibility(
-                text(data, "roomId"),
+                responseRoomId,
                 null,
                 null,
                 0,

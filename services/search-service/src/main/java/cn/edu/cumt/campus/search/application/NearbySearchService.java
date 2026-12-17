@@ -980,6 +980,8 @@ public class NearbySearchService {
                 } catch (ExecutionException ex) {
                     if (ex.getCause() instanceof UpstreamUnavailableException) {
                         upstreamUnavailable++;
+                        log.warn("nearby_arrival_eligibility_upstream_error traceId={} roomId={} error={}",
+                                traceId, rooms.get(i).roomId(), ex.getCause().getClass().getSimpleName());
                     }
                     allowed = false;
                 }
@@ -1009,9 +1011,17 @@ public class NearbySearchService {
                     traceId, roomId, ex.getClass().getSimpleName());
             return false;
         }
-        return check.isPresent()
-                && RoomEligibility.AVAILABLE.equals(check.get().eligibility())
-                && !check.get().temporarilyClosed();
+        if (check.isEmpty()) {
+            return false;
+        }
+        RoomEligibility detail = check.get();
+        if (!roomId.equals(detail.roomId())) {
+            log.warn("nearby_arrival_eligibility_room_mismatch traceId={} requestedRoomId={} responseRoomId={}",
+                    traceId, roomId, detail.roomId());
+            throw new UpstreamUnavailableException("IF-A-02 响应 roomId 与请求不一致");
+        }
+        return RoomEligibility.AVAILABLE.equals(detail.eligibility())
+                && !detail.temporarilyClosed();
     }
 
     private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
