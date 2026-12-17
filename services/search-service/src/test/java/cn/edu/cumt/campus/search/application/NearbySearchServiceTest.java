@@ -561,7 +561,7 @@ class NearbySearchServiceTest {
             for (int i = 0; i < count; i++) {
                 seats.add(new SeatState("P" + i, SeatState.AVAILABLE, true));
             }
-            return Optional.of(new MonitorFrame(roomId, 1, Instant.now(), seats));
+            return Optional.of(new MonitorFrame(roomId, 1, Instant.now().minusSeconds(1), seats));
         }
     }
 

@@ -60,3 +60,11 @@
 - 到达时刻与楼内排序（S2）：`arriveAt` 缺省为当前时刻 + 该目标楼路径耗时；按 A IF-A-11a `doubleSlots` 起止时刻匹配到达时刻所属双节段（取该双节段首个小节作为 IF-A-02 `slot`），逐间调用 IF-A-02 复核到达时刻资格，仅 `AVAILABLE` 且未临时关闭的教室进入候选；单间 IF-A-02 读取失败时保守剔除该教室，若全部候选均因 IF-A-02 上游不可读而无法复核则返回 50301（不伪装成 200 空候选）。楼内按楼层代价升序 → 可推荐空座数降序（未知置末）→ 到座概率档降序（`HIGH > MEDIUM > LOW > INSUFFICIENT > 未知/null`）→ `roomNo`/`roomId` 升序排序，最多返回 5 间（`max-candidates`），绝不跨楼混排。
 - 预测期与降级：`horizon` 按到达时刻与当前时刻差标注 `REALTIME`（≤30 min）/`SAME_DAY`（同日 30 min~4 h）/`OUT_OF_RANGE`（>4 h 或跨日）；`basis` 在近实时且 B 有效实测时标 `MEASURED`，否则因历史样本/预测（C-10）未接入如实标 `HISTORICAL`。当前未接入历史样本与推荐消耗台账（C-10/C-12），因此 `seatProbability=INSUFFICIENT`、`freeSeatLow/High=null`、`degradeReason` 含 `NO_SAMPLE`、`selectedCount=0`，不以默认值补空；无有效实时监测时 `freeSeatNow=null` 并标注 `NO_LIVE_STATE`。`recommendId` 为本次推荐临时标识，`expiresAt` 近实时 60 s、其他 900 s。
 - 配置：`campus.search.nearby.*`（`max-candidates`、`max-target-buildings`、`matrix-max-age-hours`、`tide-rule-version` 默认 `tide-1.0`、`floor-cost-version` 默认 `floor-1.0`、`detour-factor`、`realtime-expires-seconds`、`fresh-day-expires-seconds`）。
+
+## 结果复用、并发一致性与限流降级（C-09 / FR-C-014）
+
+- 结果缓存键：`v1|nearby|from=...|arr=...|mode=...|same=...|tide=...|floor=...|matrix=...|bld=...|elig=...|roomVer=...|scopes=...`，显式 `arriveAt` 按 UTC 瞬时值、缺省按 60 s 桶；潮汐规则版本、楼层代价版本、矩阵版本、楼栋快照摘要、A 资格快照/范围/教室版本任一变化都会换键，旧条目不再命中。
+- 分层 TTL：近实时结果缓存 60 s（`hot-near-ttl-seconds`）、同日远期 15 min（`hot-far-ttl-seconds`）；另保留同键最近结果与同会话响应快照用于过载回退（`stale-ttl-seconds` 默认 1800 s）。缓存只保存检索结果元数据，Redis key/日志不保存原始匿名会话标识或个人轨迹。
+- 并发合并与幂等：同一结果键使用进程内 single-flight，50 并发只重算一次；同匿名会话 + 同请求摘要 + 30 min 窗口 + 当前版本向量有效期内直接重放原 `recommendId`/`generatedAt`/`expiresAt`，不重复计算；不同匿名会话共享基础计算结果但各自签发 `recommendId`。
+- 过载回退：全局令牌桶默认 1000 QPS、突发容量 5000（`global-qps`、`global-burst-capacity`）；令牌耗尽时优先返回同会话最近一次同键结果，否则返回同键最近基础结果，外层 `code=0`、`message=当前高峰，已为你展示最近一次结果`，`generatedAt/expiresAt` 原样保留且不重新计算；无任何同键缓存时返回 50301 友好提示。单用户 20 次/秒 42901 限流保持不变。
+- 当前运行时缓存、single-flight、令牌桶为进程内实现（尚未接入 Redis/MySQL 持久化，多实例共享与配额台账见 C-09 设计 Issue #71 与后续 C-12 任务）；测试已覆盖缓存命中、同会话幂等、50 并发单飞、版本失效与令牌桶回退。

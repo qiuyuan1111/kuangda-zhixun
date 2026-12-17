@@ -97,3 +97,7 @@ campus:
       detour-factor: ${NEARBY_DETOUR_FACTOR:1.25}
       realtime-expires-seconds: ${NEARBY_REALTIME_EXPIRES_SECONDS:60}
       fresh-day-expires-seconds: ${NEARBY_FRESH_DAY_EXPIRES_SECONDS:900}
+      # C-09 全局令牌桶与过载回退（缓存结果保留 30 分钟；仅结果元数据，不存个人轨迹）
+      global-qps: ${NEARBY_GLOBAL_QPS:1000}
+      global-burst-capacity: ${NEARBY_GLOBAL_BURST_CAPACITY:5000}
+      stale-ttl-seconds: ${NEARBY_STALE_TTL_SECONDS:1800}

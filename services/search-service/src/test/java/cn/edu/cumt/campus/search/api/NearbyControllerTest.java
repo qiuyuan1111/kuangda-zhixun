@@ -172,6 +172,30 @@ class NearbyControllerTest {
     }
 
     @Test
+    void overloadFallbackMessageIsPassedInEnvelopeWithCodeZero() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneId.of("Asia/Shanghai"));
+        NearbyResult result = new NearbyResult(
+                "r-overload",
+                List.of(new NearbyBuilding("J1", "教一", 8, 4, "MATRIX")),
+                List.of(new NearbyRoomItem("J1-305", "J1", 3, "305", "AVAILABLE",
+                        null, null, null, "INSUFFICIENT", "REALTIME", "HISTORICAL",
+                        0, "楼内按楼层代价升序")),
+                List.of("NO_SAMPLE"),
+                "tide-1.0", "floor-1.0", now, now.plusSeconds(60), List.of(),
+                NearbyResult.OVERLOAD_MESSAGE);
+        when(service.query(any(), anyString())).thenReturn(result);
+
+        mockMvc.perform(get("/api/v1/search/nearby")
+                        .param("fromBuilding", "D1").param("anonymousSessionId", "anon-1")
+                        .header("Authorization", "Bearer " + STUDENT_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.message").value(NearbyResult.OVERLOAD_MESSAGE))
+                .andExpect(jsonPath("$.data.generatedAt").exists())
+                .andExpect(jsonPath("$.data.expiresAt").exists());
+    }
+
+    @Test
     void overRateLimitIs429() throws Exception {
         properties.getRateLimit().setPerSecond(1);
         when(service.query(any(), anyString())).thenReturn(new NearbyResult(

@@ -682,6 +682,11 @@ public class SearchProperties {
         private double detourFactor = 1.25;
         private int realtimeExpiresSeconds = 60;
         private int freshDayExpiresSeconds = 900;
+        /** C-09 全局令牌桶：默认 1000 QPS、5 倍突发容量；超载优先回退缓存并返回固定文案。 */
+        private int globalQps = 1000;
+        private int globalBurstCapacity = 5000;
+        /** C-09 过载回退与同会话响应快照保留时长（秒），仅缓存检索结果元数据，不存个人轨迹。 */
+        private int staleTtlSeconds = 1800;
 
         public int getMaxCandidates() {
             return maxCandidates;
@@ -745,6 +750,30 @@ public class SearchProperties {
 
         public void setFreshDayExpiresSeconds(int freshDayExpiresSeconds) {
             this.freshDayExpiresSeconds = freshDayExpiresSeconds;
+        }
+
+        public int getGlobalQps() {
+            return globalQps;
+        }
+
+        public void setGlobalQps(int globalQps) {
+            this.globalQps = globalQps;
+        }
+
+        public int getGlobalBurstCapacity() {
+            return globalBurstCapacity;
+        }
+
+        public void setGlobalBurstCapacity(int globalBurstCapacity) {
+            this.globalBurstCapacity = globalBurstCapacity;
+        }
+
+        public int getStaleTtlSeconds() {
+            return staleTtlSeconds;
+        }
+
+        public void setStaleTtlSeconds(int staleTtlSeconds) {
+            this.staleTtlSeconds = staleTtlSeconds;
         }
     }
 }
