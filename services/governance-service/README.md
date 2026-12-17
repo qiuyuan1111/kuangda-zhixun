@@ -21,6 +21,15 @@
 - 落库：同一事务写入 `idempotency_record`、`feedback_ticket`、`ticket_audit_log`；工单号规则 `FB-YYYYMMDD-<16位大写十六进制>`（UTC 日期）；不触发座位限制。
 - 契约对齐说明：D 签发的上下文需包含 `date`、`slot` 供 A 资格核验；`observedAt/source` 可为空依赖新迁移 `V20261217_009__allow_null_feedback_observation.sql`，该迁移已由组长于 2026-12-16 确认（记录见 PR #13），尚未在真实 MySQL 执行。
 
+## 已实现切片（US-E-006 / TASK-71279129）
+
+健康事件落库、去重合并与查询追踪（Issue #340）：
+
+- `HealthDiagnosisService.recordSignal(HealthSignal)`：接收 A `health.notice` / B `monitor.invalid` 语义的异常与恢复信号（来源、类型、作用域键、JSON 作用域、房间、严重度、发生/最后有效/恢复时间校验）；同一 `sourceModule + healthType + scopeKey` 的 `OPEN` 事件再次上报时合并更新原事件并追加 `DEDUP_MERGE` 日志（不新增事件）；恢复信号（`healthType=RECOVERED` 或带 `recoveredAt`）将匹配的 `OPEN` 事件置为 `RECOVERED` 并写 `RECOVER` 日志；恢复后再次异常上报创建新事件。
+- `GET /api/v1/governance/health-events`（E-API-20）：`GOVERNANCE_ADMIN` 分页筛选（`page/pageSize/roomId/status`），返回 `items[eventId,sourceModule,healthType,status,occurredAt,detectedAt]`、`page`、`pageSize`、`total`。
+- `GET /api/v1/governance/health-events/{eventId}`（E-API-21）：返回事件 `eventId/healthType/status` 与日志 `logs[action,occurredAt,evidence]`，证据为 JSON 对象。
+- `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；Kafka 消费/定时巡检调度器与 A/B 实际信号接入待联调配置。
+
 ## 配置与验证
 
 本地需配置数据库、测试/运行令牌与上下文密钥，密钥与口令仅放在本机环境变量或系统凭据管理器中，不提交仓库：
