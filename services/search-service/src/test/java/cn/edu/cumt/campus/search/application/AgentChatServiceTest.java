@@ -358,6 +358,128 @@ class AgentChatServiceTest {
     }
 
     @Test
+    void circuitOpensOnlyAfterConsecutiveTimeoutsReachThreshold() {
+        properties.getAgent().setParseTimeoutMs(60);
+        properties.getAgent().setParseCircuitFailureThreshold(2);
+        properties.getAgent().setParseCircuitOpenMs(30_000);
+        rebuildService();
+        AtomicInteger calls = new AtomicInteger();
+        when(intentParser.parse(anyString(), any())).thenAnswer(invocation -> {
+            calls.incrementAndGet();
+            try {
+                Thread.sleep(2500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return ParsedIntent.empty();
+        });
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少1个空座", null, "k-cbt-1"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) first.get(1).payload()).reason());
+        assertEquals(1, calls.get(), "第 1 次超时未达阈值 2 时不得提前熔断");
+
+        List<AgentStreamEvent> second = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少2个空座", null, "k-cbt-2"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) second.get(1).payload()).reason());
+        assertEquals(2, calls.get(), "第 2 次连续超时达到阈值，触发熔断");
+
+        long start = System.nanoTime();
+        List<AgentStreamEvent> third = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少3个空座", null, "k-cbt-3"), OPERATOR, TRACE);
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) third.get(1).payload()).reason());
+        assertEquals(2, calls.get(), "熔断打开后不再调用解析器");
+        assertTrue(elapsedMs < 500, "熔断打开后应立即快速回退，实际耗时 " + elapsedMs + "ms");
+    }
+
+    @Test
+    void halfOpenProbeOrdinaryParseFailureReopensCircuit() throws Exception {
+        properties.getAgent().setParseTimeoutMs(60);
+        properties.getAgent().setParseCircuitFailureThreshold(1);
+        properties.getAgent().setParseCircuitOpenMs(500);
+        rebuildService();
+        AtomicInteger calls = new AtomicInteger();
+        when(intentParser.parse(anyString(), any())).thenAnswer(invocation -> {
+            int n = calls.incrementAndGet();
+            if (n == 1) {
+                try {
+                    Thread.sleep(2500);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return ParsedIntent.empty();
+            }
+            throw new IllegalStateException("ordinary parse error");
+        });
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少1个空座", null, "k-cbo-1"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) first.get(1).payload()).reason());
+
+        Thread.sleep(550L); // 越过冷却窗口，放行半开探测
+        List<AgentStreamEvent> probe = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少2个空座", null, "k-cbo-2"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.PARSE_FAILED,
+                ((AgentFallbackPayload) probe.get(1).payload()).reason());
+        assertEquals(2, calls.get());
+
+        long start = System.nanoTime();
+        List<AgentStreamEvent> afterProbeFailure = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少3个空座", null, "k-cbo-3"), OPERATOR, TRACE);
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) afterProbeFailure.get(1).payload()).reason(),
+                "半开探测普通异常后应重新打开熔断而非关闭");
+        assertEquals(2, calls.get(), "重新冷却窗口内不得再次调用解析器");
+        assertTrue(elapsedMs < 400, "重新打开后应快速回退，实际耗时 " + elapsedMs + "ms");
+    }
+
+    @Test
+    void rejectedSubmitDuringHalfOpenProbeReleasesProbeSlotAndKeepsCircuitOpen() throws Exception {
+        properties.getAgent().setParseTimeoutMs(60);
+        properties.getAgent().setParseCircuitFailureThreshold(1);
+        properties.getAgent().setParseCircuitOpenMs(500);
+        rebuildService();
+        when(intentParser.parse(anyString(), any())).thenAnswer(invocation -> {
+            try {
+                Thread.sleep(2500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return ParsedIntent.empty();
+        });
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少1个空座", null, "k-cbs-1"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) first.get(1).payload()).reason());
+
+        Thread.sleep(550L); // 放行半开探测
+        service.close(); // 解析线程池已关闭：submit 将抛 RejectedExecutionException
+
+        List<AgentStreamEvent> probe = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少2个空座", null, "k-cbs-2"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_UNAVAILABLE,
+                ((AgentFallbackPayload) probe.get(1).payload()).reason(),
+                "提交被拒绝不得让半开探测槽位泄漏，应按解析器不可用回退");
+
+        long start = System.nanoTime();
+        List<AgentStreamEvent> next = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少3个空座", null, "k-cbs-3"), OPERATOR, TRACE);
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        assertEquals(FallbackReason.LLM_UNAVAILABLE,
+                ((AgentFallbackPayload) next.get(1).payload()).reason(),
+                "提交失败后熔断保持打开并快速拒绝，不得再次卡在半开探测");
+        assertTrue(elapsedMs < 400, "应快速回退，实际耗时 " + elapsedMs + "ms");
+        verify(intentParser, times(1)).parse(anyString(), any());
+    }
+
+    @Test
     void allExpiredOrEmptyItemsFallBackWithNoValidData() {
         when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S3", "J1", 5));
         when(candidateQueryService.query(any(), eq(TRACE))).thenReturn(new RoomListResult(
