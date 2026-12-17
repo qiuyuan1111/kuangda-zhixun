@@ -22,6 +22,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Self-test change classification
+        shell: bash
+        run: bash .github/scripts/test_classify_changes.sh
+
       - name: Detect changes and validate migration immutability
         id: changes
         shell: bash
@@ -44,23 +48,9 @@ jobs:
             exit 1
           fi
 
-          grep -Ev '\.(md|markdown|rst|txt)$' /tmp/changed_files.txt > /tmp/code_changed_files.txt || true
-
-          if grep -Eq '^services/(governance|resource|search|seatmap)-service/' /tmp/code_changed_files.txt; then
-            echo "java=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "java=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -q '^services/monitor-service/' /tmp/code_changed_files.txt; then
-            echo "monitor=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "monitor=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -q '^frontend/' /tmp/code_changed_files.txt; then
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "frontend=false" >> "$GITHUB_OUTPUT"
-          fi
+          bash .github/scripts/classify_changes.sh /tmp/changed_files.txt /tmp/code_changed_files.txt "$GITHUB_OUTPUT"
+          echo "Code changed files:"
+          cat /tmp/code_changed_files.txt
 
       - name: Setup Java 21
         if: steps.changes.outputs.java == 'true'
