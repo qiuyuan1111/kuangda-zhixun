@@ -34,6 +34,10 @@
 
 > 角色映射说明：默认通过 `campus.resource.auth.role-aliases` 将认证库种子角色 `COLLECTOR` 映射为 `COLLECTOR_SVC`，并通过 `campus.resource.auth.service-client-roles` 将 `/api/v1/auth/service-token` 的 `clientId`/`sub`（`monitor-service` / `recommendation-service` / `student-query-service` / `governance-service` / `collector-service`）映射为 `SERVICE_B~E` / `COLLECTOR_SVC`，可在部署配置中按统一认证最终约定的 `clientId` 覆盖。
 
+## 矿大南湖校区基线数据与布局模板
+
+- 依据 `DB-STD §5`，Flyway 迁移不包含演示/业务初始化数据；联调初始化脚本位于 [`scripts/seed_cumt_resources.py`](./scripts/seed_cumt_resources.py)，包含矿大教务实采的博 1~博 5 共 236 间实体教室（[cumt_nanhu_rooms.json](./scripts/cumt_nanhu_rooms.json)）及三区两过道基准布局生成与自检，详见 [LAYOUT_TEMPLATES.md](./scripts/LAYOUT_TEMPLATES.md)。
+
 ## 非功能验收记录
 
 ### TN-A-002（数据时效性验收，关联 `STORY-71287443` / `TASK-71287445`）

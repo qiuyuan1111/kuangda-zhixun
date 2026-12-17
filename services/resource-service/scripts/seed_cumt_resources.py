@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+矿大南湖校区楼栋、教室台账与三区两过道无编号座位布局参考初始化脚本。
+
+用途：
+1. --dry-run（默认安全检查）：读取 cumt_nanhu_rooms.json，为全部有效教室生成三区两过道无编号布局并做严格契约自检；
+2. --export-samples <dir>：导出典型规格样例布局 JSON（60 / 110 / 170 / 300 座等），供 B/D 模块对账；
+3. --apply：通过环境变量 RESOURCE_ADMIN_TOKEN 调用本服务 A-API-13 / A-API-14 / A-API-16 幂等写入库（严禁硬编码凭据）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from collections import Counter
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+# 各真实教务座位数规格对应的三区两过道排布：(row_count_repeat, left_cols, center_cols, right_cols)
+TIER_SPECS: dict[int, list[tuple[int, int, int, int]]] = {
+    60: [(6, 3, 4, 3)],
+    70: [(7, 3, 4, 3)],
+    72: [(6, 3, 6, 3)],
+    110: [(10, 3, 5, 3)],
+    140: [(10, 3, 8, 3)],
+    141: [(9, 3, 8, 3), (1, 4, 8, 3)],
+    144: [(12, 3, 6, 3)],
+    170: [(10, 4, 9, 4)],
+    209: [(11, 4, 11, 4)],
+    211: [(10, 4, 11, 4), (1, 5, 11, 5)],
+    230: [(1, 4, 12, 4), (10, 5, 11, 5)],
+    233: [(10, 5, 11, 5), (1, 5, 13, 5)],
+    300: [(15, 5, 10, 5)],
+    333: [(12, 5, 12, 5), (3, 5, 13, 5)],
+}
+
+
+def expand_row_zones(capacity: int) -> list[tuple[int, int, int]]:
+    if capacity in TIER_SPECS:
+        rows: list[tuple[int, int, int]] = []
+        for repeat, l_cnt, c_cnt, r_cnt in TIER_SPECS[capacity]:
+            rows.extend([(l_cnt, c_cnt, r_cnt)] * repeat)
+        return rows
+
+    # 通用三区两过道回退算法（适用于自定义扩展教室）
+    row_count = max(4, min(20, round((capacity / 1.4) ** 0.5)))
+    base_per_row, extra = divmod(capacity, row_count)
+    rows = []
+    for idx in range(row_count):
+        per_row = base_per_row + (1 if idx >= row_count - extra else 0)
+        left = max(1, per_row // 4)
+        right = max(1, per_row // 4)
+        center = max(1, per_row - left - right)
+        rows.append((left, center, right))
+    return rows
+
+
+def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
+    if capacity <= 0:
+        raise ValueError(f"{room_id} 座位数必须 > 0")
+
+    row_zones = expand_row_zones(capacity)
+    assert sum(l + c + r for l, c, r in row_zones) == capacity, (
+        f"排布总座位数与 {capacity} 不一致"
+    )
+
+    max_left = max(l for l, _, _ in row_zones)
+    max_center = max(c for _, c, _ in row_zones)
+    max_right = max(r for _, _, r in row_zones)
+
+    grid_rows = len(row_zones)
+    # 两列纵向过道分别位于第 max_left+1 列与第 max_left+max_center+2 列
+    grid_cols = max_left + 1 + max_center + 1 + max_right
+
+    room_token = room_id.replace("-", "")
+    seats: list[dict[str, Any]] = []
+
+    x_min, x_max = 0.06, 0.94
+    y_min, y_max = 0.10, 0.92
+
+    for r_idx, (l_cnt, c_cnt, r_cnt) in enumerate(row_zones, start=1):
+        y_ratio = (r_idx - 1) / (grid_rows - 1) if grid_rows > 1 else 0.5
+        y_val = round(y_min + y_ratio * (y_max - y_min), 4)
+
+        row_cols: list[int] = []
+        # 左区：靠过道对齐，若本排较短则在最左侧留空
+        left_start = (max_left - l_cnt) + 1
+        row_cols.extend(range(left_start, max_left + 1))
+        # 中区：居中对齐（第 max_left + 2 .. max_left + max_center + 1 列）
+        center_offset = (max_center - c_cnt) // 2
+        center_start = max_left + 2 + center_offset
+        row_cols.extend(range(center_start, center_start + c_cnt))
+        # 右区：靠过道对齐
+        right_start = max_left + max_center + 3
+        row_cols.extend(range(right_start, right_start + r_cnt))
+
+        for col_no in row_cols:
+            x_ratio = (col_no - 1) / (grid_cols - 1) if grid_cols > 1 else 0.5
+            x_val = round(x_min + x_ratio * (x_max - x_min), 4)
+            pos_id = f"P-{room_token}-V1-{r_idx:02d}{col_no:02d}"
+            seats.append({
+                "posId": pos_id,
+                "row": r_idx,
+                "col": col_no,
+                "x": x_val,
+                "y": y_val,
+                "prevPosId": None,
+            })
+
+    layout = {
+        "baseLayoutVersion": None,
+        "gridRows": grid_rows,
+        "gridCols": grid_cols,
+        "changeSummary": f"初始化三区两过道基准布局（教务核定 {capacity} 座，{grid_rows} 排）",
+        "seats": seats,
+    }
+    validate_layout(room_id, capacity, layout)
+    return layout
+
+
+def validate_layout(room_id: str, expected_capacity: int, layout: dict[str, Any]) -> None:
+    grid_rows = layout["gridRows"]
+    grid_cols = layout["gridCols"]
+    seats = layout["seats"]
+    if not (1 <= grid_rows <= 65535 and 1 <= grid_cols <= 65535):
+        raise ValueError(f"{room_id} grid 尺寸越界: {grid_rows}x{grid_cols}")
+    if len(seats) != expected_capacity:
+        raise ValueError(f"{room_id} 座位数不一致: len={len(seats)} != {expected_capacity}")
+
+    seen_pos_ids: set[str] = set()
+    seen_coords: set[tuple[int, int]] = set()
+    for s in seats:
+        pid = s["posId"]
+        r, c = s["row"], s["col"]
+        if len(pid) > 64 or pid in seen_pos_ids:
+            raise ValueError(f"{room_id} posId 非法或重复: {pid}")
+        seen_pos_ids.add(pid)
+        if not (1 <= r <= grid_rows and 1 <= c <= grid_cols):
+            raise ValueError(f"{room_id} 座位坐标越界: ({r}, {c})")
+        if (r, c) in seen_coords:
+            raise ValueError(f"{room_id} 座位行列重复: ({r}, {c})")
+        seen_coords.add((r, c))
+        for axis in ("x", "y"):
+            dec = Decimal(str(s[axis])).normalize()
+            if dec.as_tuple().exponent < -4 or dec < Decimal("0") or dec > Decimal("1"):
+                raise ValueError(f"{room_id} {axis} 超出归一化/4位小数契约: {s[axis]}")
+
+
+def post_json(base_url: str, path: str, token: str, idem_key: str, payload: dict[str, Any]) -> tuple[int, str]:
+    url = base_url.rstrip("/") + path
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url=url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {token}",
+            "Idempotency-Key": idem_key,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8", errors="replace")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="矿大南湖校区教室台账与三区两过道布局初始化工具")
+    parser.add_argument(
+        "--data",
+        default=str(Path(__file__).resolve().parent / "cumt_nanhu_rooms.json"),
+        help="台账数据 JSON 路径",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="仅本地生成并校验布局，不调用接口")
+    parser.add_argument("--export-samples", default="", help="导出典型规格样例 JSON 到指定目录")
+    parser.add_argument("--apply", action="store_true", help="调用模块 A 接口写入服务数据库（需设 RESOURCE_ADMIN_TOKEN）")
+    parser.add_argument("--base-url", default=os.environ.get("BASE_URL", "http://127.0.0.1:8081"), help="resource-service 地址")
+    parser.add_argument("--rooms", default="", help="仅初始化指定 roomId 列表（逗号分隔），默认全部")
+    args = parser.parse_args()
+
+    with open(args.data, "r", encoding="utf-8") as f:
+        dataset = json.load(f)
+
+    buildings = dataset["buildings"]
+    classrooms = dataset["classrooms"]
+    target_rooms = {r.strip() for r in args.rooms.split(",") if r.strip()} if args.rooms else None
+
+    generated: dict[str, dict[str, Any]] = {}
+    tier_counter: Counter[int] = Counter()
+    for room in classrooms:
+        rid = room["roomId"]
+        if target_rooms is not None and rid not in target_rooms:
+            continue
+        if room.get("hasLayout", False) and room["academicSeatCount"] > 0:
+            layout = generate_three_zone_layout(rid, room["academicSeatCount"])
+            generated[rid] = layout
+            tier_counter[room["academicSeatCount"]] += 1
+
+    print(f"楼栋总数: {len(buildings)} | 实体教室总数: {len(classrooms)} | 已生成并通过自检的布局数: {len(generated)}")
+    print("座位数规格分布:", dict(sorted(tier_counter.items())))
+
+    if args.export_samples:
+        sample_dir = Path(args.export_samples)
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        samples = [
+            ("B5-B101", "B5-B101_60.json"),
+            ("B2-A302", "B2-A302_110.json"),
+            ("B1-A203", "B1-A203_170.json"),
+            ("B2-C302", "B2-C302_300.json"),
+        ]
+        for rid, filename in samples:
+            if rid in generated:
+                out_path = sample_dir / filename
+                payload = {"roomId": rid, **generated[rid]}
+                out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                print(f"导出样例: {out_path}")
+
+    if args.apply and not args.dry_run:
+        token = os.environ.get("RESOURCE_ADMIN_TOKEN", "").strip()
+        if not token:
+            print("错误: 使用 --apply 时必须通过环境变量 RESOURCE_ADMIN_TOKEN 提供管理员令牌。", file=sys.stderr)
+            return 2
+
+        for b in buildings:
+            status, body = post_json(args.base_url, "/api/v1/resource/buildings", token, f"seed-bldg-{b['buildingId']}", b)
+            if status not in (200, 409):
+                print(f"创建楼栋失败 {b['buildingId']}: HTTP {status} {body}", file=sys.stderr)
+                return 1
+
+        for room in classrooms:
+            rid = room["roomId"]
+            if target_rooms is not None and rid not in target_rooms:
+                continue
+            room_req = {
+                "roomId": rid,
+                "buildingId": room["buildingId"],
+                "floor": room["floor"],
+                "roomNo": room["roomNo"],
+                "academicVenueName": room["academicVenueName"],
+                "venueCategory": room["venueCategory"],
+            }
+            status, body = post_json(args.base_url, "/api/v1/resource/rooms", token, f"seed-room-{rid}", room_req)
+            if status not in (200, 409):
+                print(f"创建教室失败 {rid}: HTTP {status} {body}", file=sys.stderr)
+                return 1
+            if rid in generated:
+                l_status, l_body = post_json(
+                    args.base_url,
+                    f"/api/v1/resource/rooms/{rid}/layouts",
+                    token,
+                    f"seed-layout-{rid}-v1",
+                    generated[rid],
+                )
+                if l_status not in (200, 409):
+                    print(f"发布布局失败 {rid}: HTTP {l_status} {l_body}", file=sys.stderr)
+                    return 1
+        print("初始化写入完成（200 新建 / 409 已存在跳过）。")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
