@@ -88,4 +88,4 @@
 - **执行命令**：`mvn test -Dtest=TraceabilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
 - **实测结果**：
   - 连续执行 **100 次**核心变更写操作（楼栋建档 1 次 + 教室建档 1 次 + 楼栋启停 24 次 + 教室临关/恢复 24 次 + 布局迭代发布 10 次 + 校历配置 10 次 + 开放规则升级 10 次 + 公告核验确认发布 20 次；连同前置 20 次公告录入共生成 **120 条**审计日志）。
-  - 数据库全表与 `A-API-22`（`GET /api/v1/resource/audit-logs` 分页拉取）逐条校验一致，每条日志的 `auditId`、`eventCategory`、`actionType`、`targetType`、`targetId`、`resultCode`、`operatorId`、`operatorRole`、`traceId`、`afterSnapshot`、`createdAt` 关键字段**完整率 100%**，**1/1 通过**。
+  - 数据库与 `A-API-22`（`GET /api/v1/resource/audit-logs` 分页拉取）均按 **120 条**精确断言：100 次核心操作逐项记录 `traceId`/`eventCategory`/`actionType`/`targetType`/`targetId` 并与数据库一一对照，20 次前置上传单独核算；再以 `auditId` 为键比较数据库与分页接口的 ID 集合，并逐字段核对 `eventCategory`/`actionType`/`targetType`/`targetId`/`resultCode`/`operatorId`/`operatorRole`/`traceId`/`createdAt`/`beforeSnapshot`/`afterSnapshot` 一致，关键字段**完整率 100%**，**1/1 通过**。
