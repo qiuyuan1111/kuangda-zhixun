@@ -13,9 +13,10 @@
 ## 查询缓存（US-C-002 / IF-C-01）
 
 - 热点查询缓存：以（日期、时段、教学楼）为键，缓存资格过滤与逐座评估后的候选基线；`minFree` / `sort` / `page` / `pageSize` 在基线上每次重新派生，筛选、排序、翻页联动刷新不重复访问 A/B/E。
-- 分层有效期：查询日期为当日的近实时缓存 60 秒（`campus.search.cache.hot-near-ttl-seconds`），未来日期的同日远期缓存 900 秒（`campus.search.cache.hot-far-ttl-seconds`）。
-- 仅当全部候选为 `FRESH` 且可推荐空座已知时才写入热点缓存；降级、未知、监测过期结果不缓存，并在命中时按监测有效时限（`monitor.fresh-threshold-seconds`）校验过期条目的即时失效。
-- 缓存是进程内事件，不落库、不延长 A 资格或 B 监测的有效期；多实例各自独立。
+- 分层有效期：查询日期为当日的近实时缓存 60 秒（`campus.search.cache.hot-near-ttl-seconds`），未来日期的同日远期缓存 900 秒（`campus.search.cache.hot-far-ttl-seconds`）；“当日”按校园时区 `Asia/Shanghai` 判定。
+- 仅当候选基线非空、全部候选为 `FRESH` 且可推荐空座已知时才写入热点缓存；空结果、降级、未知、监测过期结果不缓存，空候选即使命中也不作为有效热点基线。
+- 热点缓存不得放大 A/B/E 只读投影有效期：命中时校验基线中 A 资格快照、B 监测帧、E 限制快照的实际获取时间分别仍在 `eligibility-ttl-seconds`（默认 5s）、`monitor-ttl-seconds`（默认 2s）、`restriction-ttl-seconds`（默认 2s）内，并继续按监测有效时限（`monitor.fresh-threshold-seconds`）校验候选采集时间；任一超期即失效重算，A 资格/临时关闭/unavailableScopes 与 E 暂停推荐变更在对应投影 TTL 内生效。
+- 缓存是进程内事件，不落库、不延长 A 资格、E 限制或 B 监测的有效期；多实例各自独立。
 
 ## 可推荐空座与监测时效（US-C-003 / IF-C-01）
 
