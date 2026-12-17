@@ -458,6 +458,9 @@ public class SearchProperties {
         private int idempotencyTtlSeconds = 600;
         private int parseQps = 50;
         private String serviceVersion = "1.0.0";
+        /** 语义解析熔断：连续超时/不可用达到阈值后快速失败，冷却后放行单个半开探测。 */
+        private int parseCircuitFailureThreshold = 3;
+        private int parseCircuitOpenMs = 30_000;
 
         public int getParseTimeoutMs() {
             return parseTimeoutMs;
@@ -505,6 +508,22 @@ public class SearchProperties {
 
         public void setParseQps(int parseQps) {
             this.parseQps = parseQps;
+        }
+
+        public int getParseCircuitFailureThreshold() {
+            return parseCircuitFailureThreshold;
+        }
+
+        public void setParseCircuitFailureThreshold(int parseCircuitFailureThreshold) {
+            this.parseCircuitFailureThreshold = parseCircuitFailureThreshold;
+        }
+
+        public int getParseCircuitOpenMs() {
+            return parseCircuitOpenMs;
+        }
+
+        public void setParseCircuitOpenMs(int parseCircuitOpenMs) {
+            this.parseCircuitOpenMs = parseCircuitOpenMs;
         }
 
         public String getServiceVersion() {
