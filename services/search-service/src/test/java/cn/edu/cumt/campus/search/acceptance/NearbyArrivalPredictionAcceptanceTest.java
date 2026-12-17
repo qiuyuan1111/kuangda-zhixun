@@ -68,7 +68,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *
  * <p>已覆盖：到达 30 分钟内预测期 REALTIME 且有效实测标 MEASURED；有效日 ≥10 时输出历史 P25～P75 与概率档；
  * 有效日 &lt;10 或未知占比 &gt;30% 时概率档 INSUFFICIENT、区间为 null 且 degradeReason 含 NO_SAMPLE；
- * 固定时刻下 30 分钟 / 4 小时 / 跨日三档预测期边界及 SAME_DAY 标 FORECAST、OUT_OF_RANGE 标 HISTORICAL。
+ * 固定时刻下 30 分钟 / 4 小时 / 跨日三档预测期边界及 SAME_DAY 标 FORECAST、OUT_OF_RANGE 标 HISTORICAL；
+ * 同楼同层同空座数下 HIGH / MEDIUM / LOW / INSUFFICIENT 混合概率档按降序排列。
  * 本测试未输出精确空座数冒充到达时预计值。</p>
  *
  * <p>未执行（依赖 Issue #68）：IF-C-05 /api/v1/search/tide 楼宇潮汐画像接口当前因历史样本数据源授权未确认
@@ -223,6 +224,39 @@ class NearbyArrivalPredictionAcceptanceTest {
         assertEquals("HIGH", outOfRange.seatProbability(), "历史概率档仍按有效样本给出");
     }
 
+    /**
+     * TC-C-013 / 排序边界：同楼同层且当前空座相同，按到座概率档降序排列（HIGH → MEDIUM → LOW → INSUFFICIENT）。
+     */
+    @Test
+    void tcC013_mixedProbabilityBandsSortDescendingIncludingInsufficient() throws Exception {
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-102", "J1", 1, "102", "AVAILABLE"),
+                room("J1-103", "J1", 1, "103", "AVAILABLE"),
+                room("J1-104", "J1", 1, "104", "AVAILABLE")), List.of(), "SNAP-MIX");
+        for (String roomId : List.of("J1-101", "J1-102", "J1-103", "J1-104")) {
+            resource.arrivalEligibility.put(roomId, RoomEligibility.AVAILABLE);
+            monitor.freeSeats.put(roomId, 5);
+        }
+        samples.rowsByRoom.put("J1-101", tenDays(0, 0, 1, 1, 1, 1, 1, 1, 1, 1)); // 8/10 → HIGH
+        samples.rowsByRoom.put("J1-102", tenDays(0, 0, 0, 0, 0, 1, 1, 1, 1, 1)); // 5/10 → MEDIUM
+        samples.rowsByRoom.put("J1-103", tenDays(0, 0, 0, 0, 0, 0, 0, 0, 1, 1)); // 2/10 → LOW
+        samples.rowsByRoom.put("J1-104", tenDays(1, 2, 3, 4, 5, 6, 7, 8, 9));     // 9 有效日 → INSUFFICIENT
+
+        JsonNode root = performNearby();
+        JsonNode items = root.get("data").get("items");
+        assertEquals(4, items.size());
+        assertEquals("J1-101", items.get(0).get("roomId").asText());
+        assertEquals("HIGH", items.get(0).get("seatProbability").asText());
+        assertEquals("J1-102", items.get(1).get("roomId").asText());
+        assertEquals("MEDIUM", items.get(1).get("seatProbability").asText());
+        assertEquals("J1-103", items.get(2).get("roomId").asText());
+        assertEquals("LOW", items.get(2).get("seatProbability").asText());
+        assertEquals("J1-104", items.get(3).get("roomId").asText());
+        assertEquals("INSUFFICIENT", items.get(3).get("seatProbability").asText());
+        assertTrue(containsDegrade(root, "NO_SAMPLE"), "混合候选中存在 INSUFFICIENT 样本不足时应标注 NO_SAMPLE");
+    }
+
     private JsonNode performNearby() throws Exception {
         String body = mockMvc.perform(get("/api/v1/search/nearby")
                         .param("fromBuilding", "D1")
@@ -276,11 +310,12 @@ class NearbyArrivalPredictionAcceptanceTest {
 
     private static final class FakeTideSamples implements TideSamplePort {
         private List<RoomTideSample> rows = List.of();
+        private final Map<String, List<RoomTideSample>> rowsByRoom = new HashMap<>();
 
         @Override
         public List<RoomTideSample> listRoomHistory(String roomId, LocalDate arrivalDate, String slot,
                                                     String traceId) {
-            return rows;
+            return rowsByRoom.getOrDefault(roomId, rows);
         }
     }
 
