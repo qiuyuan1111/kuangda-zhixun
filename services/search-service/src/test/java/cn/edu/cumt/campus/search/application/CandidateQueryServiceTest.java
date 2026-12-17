@@ -536,6 +536,86 @@ class CandidateQueryServiceTest {
         }
     }
 
+    @Test
+    void singleFlightRechecksCacheAfterSlotAcquisitionToAvoidDuplicateUpstreamRead() throws Exception {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+
+        java.util.concurrent.CountDownLatch secondSawMiss = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseSecond = new java.util.concurrent.CountDownLatch(1);
+        ThreadLocal<Boolean> secondCaller = ThreadLocal.withInitial(() -> false);
+        cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory delegate =
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory();
+        cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory racingFactory =
+                new cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory() {
+                    @Override
+                    public <K, V> cn.edu.cumt.campus.search.domain.port.ProjectionCache<K, V> create(
+                            long ttlMillis, int maxEntries) {
+                        final cn.edu.cumt.campus.search.domain.port.ProjectionCache<K, V> inner =
+                                delegate.create(ttlMillis, maxEntries);
+                        return new cn.edu.cumt.campus.search.domain.port.ProjectionCache<K, V>() {
+                            @Override
+                            public Optional<V> get(K key) {
+                                Optional<V> value = inner.get(key);
+                                if (value.isEmpty() && Boolean.TRUE.equals(secondCaller.get())
+                                        && key instanceof String s && s.startsWith("2026-12-17|S3|")) {
+                                    secondSawMiss.countDown();
+                                    try {
+                                        releaseSecond.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                                    } catch (InterruptedException ex) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }
+                                return value;
+                            }
+
+                            @Override
+                            public void put(K key, V value) {
+                                inner.put(key, value);
+                            }
+
+                            @Override
+                            public void remove(K key) {
+                                inner.remove(key);
+                            }
+
+                            @Override
+                            public void clear() {
+                                inner.clear();
+                            }
+
+                            @Override
+                            public int size() {
+                                return inner.size();
+                            }
+                        };
+                    }
+                };
+        CandidateQueryService racingService =
+                new CandidateQueryService(resource, monitor, governance, properties, racingFactory);
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            // 第二个调用方先看到缓存未命中，随后在等待释放期间，第一个调用方完成加载、写入缓存并移除 in-flight 槽位。
+            java.util.concurrent.Future<RoomListResult> second = pool.submit(() -> {
+                secondCaller.set(true);
+                return racingService.query(query(null, 0, null, 1, 20), TRACE);
+            });
+            assertTrue(secondSawMiss.await(5, java.util.concurrent.TimeUnit.SECONDS), "第二调用方应先看到缓存未命中");
+            RoomListResult first = racingService.query(query(null, 0, null, 1, 20), TRACE);
+            assertEquals(1, first.total());
+            releaseSecond.countDown();
+            RoomListResult secondResult = second.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1, secondResult.total());
+            assertEquals(1, resource.eligibilityCalls.get(), "拿到 single-flight 槽位后须复查缓存，不得重复读取上游资格");
+            assertEquals(1, monitor.calls.get(), "monitor 不得重复读取");
+            assertEquals(1, governance.calls.get(), "restriction 不得重复读取");
+        } finally {
+            releaseSecond.countDown();
+            pool.shutdownNow();
+        }
+    }
+
     private static MonitorFrame freshFrame(String roomId, int available) {
         List<SeatState> seats = new java.util.ArrayList<>();
         for (int i = 0; i < available; i++) {
