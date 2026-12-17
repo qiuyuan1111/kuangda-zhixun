@@ -8,8 +8,14 @@ assignees: ""
 
 ## 任务来源
 
+- 开工前规则同步：已执行 `git fetch origin develop`，查看上次同步点以来所有成员的变更，将最新 `origin/develop` 合入本人 Feature 分支，并阅读最新 `AGENTS.md`、`README.md`、`.github` 模板和相关契约/迁移
+- 负责人：
+- 个人 Feature 分支：`feature/<模块>-<负责人>`
+- CodeArts Feature：`FEATURE-xxx`
+- CodeArts Story：`STORY-xxx`
 - CodeArts Task：`TASK-xxx`
 - CodeArts 链接：
+- 层级确认：已在 CodeArts 确认 Task 属于该 Story，Story 属于该 Feature
 - 去重确认：已按 `CodeArts Task: TASK-xxx` 搜索，确认没有重复 Issue
 
 ## 目标

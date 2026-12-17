@@ -2,6 +2,15 @@
 
 你是本仓库的工程助手。开始编码前先阅读本文件、根目录 README、所负责模块的 `services/<service>/README.md`、对应接口契约和数据库迁移。不得凭记忆或自行设计接口/表结构。
 
+每次开始新任务/新会话前，AI 必须先同步并阅读整个团队的最新状态（包括所有成员，不仅组长）：
+
+1. 执行 `git fetch origin develop`，用本地未跟踪的同步检查点记录上次同步的 `origin/develop` SHA（例如 `$(git rev-parse --git-path qoder-last-sync)`，禁止提交仓库）；若检查点不存在，则对比当前分支与 `origin/develop` 的全部差异。
+2. 通过 `git log --oneline --decorate <last>..origin/develop` 和 `git diff --name-status <last>..origin/develop` 查看上次同步以来所有成员在 `develop` 上的提交与改动。
+3. 将 `origin/develop` 合并（或 rebase）入本人 Feature 分支，再从更新后的 Feature 分支创建或更新当前 Story/Task 分支。
+4. 重新阅读 `AGENTS.md`、根目录 `README.md`、`.github` 模板、所负责模块的 `services/<service>/README.md`、`contracts/`、`database/` 及本次所有变更文件后再编码；同步成功后更新检查点，不得提交检查点文件，也不得只依据本地旧规则、个人分支或聊天记忆。
+
+- 所有需要其他成员知晓的规则、模板、契约、迁移或公共说明变更必须先经 PR 合入 `develop`；个人 Feature 分支上的未合并提交只属于本人，其他人无法据此同步，不得假设他人可见。
+
 > 需求、架构、详细设计文档由组长在组内分发，不在本仓库。仓库只保留开发必要的代码、契约、数据库迁移和规则；禁止将工作区设计文档、docx、原型图或 zip 交付包提交到本仓库。
 
 ## 1. 强制边界
@@ -42,7 +51,9 @@
 
 ## 5. 工作方式
 
-- 开始编码前必须确认已有对应 GitHub Issue，且 Issue 中带有 `CodeArts Task: TASK-xxx`；没有 Issue 不得凭口头或聊天描述直接开工。
+- 开工前 AI 必须先向对应成员请求 CodeArts 访问授权：由成员在本机通过浏览器登录或在环境变量/系统凭据管理器中配置个人凭据，禁止在聊天、Issue、PR、脚本、仓库或日志中传递、回显密码、验证码或 Token。
+- 获得授权后，AI 自行到 CodeArts 读取该成员自己的 `Feature → Story → Task`，核实 Task 属于对应 Story、Story 属于该成员的 Feature，并取得真实的 Feature/Story/Task 编号、负责人、验收条件和契约；不得猜测编号，不得读取或操作他人工作项。
+- 开始编码前必须确认已有对应 GitHub Issue，且 Issue 中写明 `CodeArts Feature: FEATURE-xxx`、`CodeArts Story: STORY-xxx`、`CodeArts Task: TASK-xxx`。没有 Issue、未获授权或层级不完整不得凭口头或聊天描述直接开工；每位成员只创建和维护自己的 Issue，不得替他人创建。
 - 若 CodeArts Task 描述与 `contracts/`、`database/` 冻结迁移或组内冻结设计冲突，立即停止并反馈组长，不得按 Task 描述自行修改契约、迁移或其他模块。
 - 一次只完成一个明确的小任务（一个接口、一个用例、一个修复），避免大范围重构。
 - 修改前先看现有代码和契约样例；修改后运行该模块可执行的构建、单元测试和静态检查。
@@ -55,17 +66,29 @@
 
 ## 6. 提交与 PR
 
-- 分支名：`feat/<模块>-<任务>`、`fix/<模块>-<任务>`、`docs/<主题>`、`test/<模块>-<任务>`。
+- 分支分层（方案 B）：
+  - 个人 Feature 分支：`feature/<模块>-<负责人>`，每人一个、长期保留，作为该成员唯一的个人集成分支；从 `develop` 创建，只能由本人推送；负责人映射见 README。
+  - Story 分支：`story/<模块>-<Story编号>`，按需从本人 Feature 分支创建，用于汇集同一 Story 下的多个 Task；Story 完成后向本人 Feature 分支提 PR，合并后删除。
+  - Task 分支：`feat/<模块>-<任务>`、`fix/<模块>-<任务>`、`docs/<主题>`、`test/<模块>-<任务>`；从所属 Story 分支创建，单 Task 的 Story 可直接从本人 Feature 分支创建；Task 分支只向所属 Story 分支或本人 Feature 分支提 PR，合并后删除。
+- 只有个人 Feature 分支可以向 `develop` 提 PR；禁止 Task/Story 分支直接向 `develop` 提 PR，禁止跨成员、跨模块 feature 分支互相作为 base。PR 目标分支必须符合上述父子关系。
+- 个人 Feature 分支向 `develop` 提 PR 前必须同步 `develop` 最新提交，PR 只能包含本人模块目录及对应测试/迁移，不得混入他人或其他模块提交；合并后先把 `origin/develop` 合并回本人 Feature 分支，再继续后续 Story，确保 5 个人的分层分支始终能通过 `develop` 对齐。
+- 集成窗口（每半天合并一次到 `develop`）：
+  - Task/Story 分支合并入本人 Feature 分支可随时评审与合并，不受窗口限制。
+  - 个人 Feature 分支合并到 `develop` 固定每半天一个窗口（具体时间由组长在组内通知）；只合并已就绪的个人 Feature 分支。
+  - 窗口前至少 1 小时截止：拟合并的个人 Feature PR 必须已同步最新 `develop`、本模块构建/测试通过、评审通过且所有评审线程已解决；未就绪的顺延至下一窗口，不阻塞其他已就绪 PR。
+  - 窗口内按依赖顺序（上游模块优先）逐个 squash 合入 `develop`；若后一个 PR 与已合入变更冲突，由负责人先 rebase/merge 最新 `develop` 后再合入。
+  - 窗口结束后 30 分钟内，5 位负责人必须把最新 `origin/develop` 合并回本人 Feature 分支，并同步更新活动中的 Story/Task 分支。
+  - 规则、模板、契约、迁移或公共说明等需全员知晓的共享变更走快速通道：单独小 PR，评审通过后尽快合入 `develop`，不等待半天窗口；合入后立即通知各成员同步。
 - Commit 信息：`feat(a): ...`、`fix(c): ...`、`docs(contract): ...`、`test(b): ...`。
-- PR 目标分支为 `develop`，不直接提交到 `main` 或 `develop`。
-- PR 必须填写 `.github/pull_request_template.md`，说明验证方式与影响范围。
-- 创建 PR 时必须写明 `CodeArts Task: TASK-xxx` 与 `关联 Issue: #N`。
+- 禁止直接推送 `main` 或 `develop`；所有改动通过 Pull Request 合入。
+- PR 必须填写 `.github/pull_request_template.md`，写明 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`、负责人、关联 Issue 和目标分支层级，并说明验证方式与影响范围；缺失或层级不匹配不得合并。
 - 可以使用 AI 或命令行自动执行 clone、建分支、提交、推送和创建 PR；不得自动绕过评审，不得批准或合并自己的 PR，不得直接推送 `main`/`develop`。
 
 ## 7. CodeArts 任务与自动化边界
 
-- 任务流：`CodeArts Task → GitHub Issue → 分支/PR → 评审 → develop → 里程碑 PR → main`。
-- 默认由组长或其单一同步脚本/代理从 CodeArts 拉取进入编码阶段的 Task 并创建 GitHub Issue；创建前必须按 `CodeArts Task: TASK-xxx` 搜索去重，同一 Task 只对应一个 Issue。
-- 组员 AI 默认只读取 GitHub Issue 和仓库文件，不需要直接连接 CodeArts；若确需直接访问 CodeArts，每位成员只在自己本机配置凭据，且仍必须先查重再创建 Issue。
+- 层级与任务流：`AI 向成员索要授权 → CodeArts Feature（每人一个）→ CodeArts Story → CodeArts Task → 校验层级 → GitHub Issue → 分支/PR → 评审 → 个人 Feature 分支 → develop → 里程碑 PR → main`。
+- 层级必须严格：每个 Task 必须挂在一个 Story 下，每个 Story 必须挂在对应成员的 Feature 下，禁止跳过 Story 或 Feature；创建前必须按 `CodeArts Task: TASK-xxx` 搜索去重，同一 Task 只对应一个 Issue。
+- 每位成员只创建和维护自己的 Feature/Story/Task 与 GitHub Issue，并保证层级编号、模块、负责人与 PR 信息一致；组长负责审核层级和映射，不得替他人创建 Issue。
+- 组员 AI 在开工前必须向该成员请求 CodeArts 访问授权；成员仅在本机完成登录或配置个人凭据，AI 获得授权后自行读取该成员自己的 Feature/Story/Task 并创建/核对对应 GitHub Issue。未获授权或登录失败时必须先停下来请成员在本机授权，不得猜测编号、不得绕过权限、不得使用他人凭据。
 - CodeArts 的账号、密码、Token、AK/SK 和项目凭据只能由负责人在本机环境变量或系统凭据管理器中配置，严禁写入仓库、`AGENTS.md`、Issue、PR、脚本、日志或任何提交文件；AI 不得输出、回显或提交这些凭据。
-- 合并 PR 后，由同步入口把 PR 链接、提交 SHA 和真实测试结果回写到对应 CodeArts Task；未实际运行的测试或流水线不得标记为通过。
+- 合并 PR 后，由该 Task 负责人（或同步入口）把 PR 链接、提交 SHA 和真实测试结果回写到对应 CodeArts Task；未实际运行的测试或流水线不得标记为通过。
