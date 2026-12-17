@@ -272,8 +272,8 @@ public class JwtJwksVerifier {
                 if (!"RSA".equals(k.path("kty").asText(""))) {
                     continue;
                 }
-                String use = k.path("use").asText("sig");
-                String alg = k.path("alg").asText("RS256");
+                String use = k.path("use").asText("");
+                String alg = k.path("alg").asText("");
                 if (!"sig".equals(use) || !"RS256".equals(alg)) {
                     continue;
                 }
