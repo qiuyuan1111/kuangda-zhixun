@@ -189,6 +189,8 @@ class CandidateJumpAdmissionAcceptanceTest {
                 params("date", DATE),                                   // 缺少必需 slot
                 params("date", "2026-02-30", "slot", "S3"),             // 伪造日期
                 params("date", DATE, "slot", "S13"),                    // 伪造时段编号
+                // S11 符合 module-c.yaml slot pattern（S1~S12），但双节段映射以 A 规则为准；
+                // 默认/本用例 A 规则未定义 S11 双节段时 C 不得猜测，返回 40001（口径待组长确认）。
                 params("date", DATE, "slot", "S11"),                    // 规则未定义双节段，不得猜测
                 params("date", DATE, "slot", "S3", "minFree", "201"),   // 越界 minFree
                 params("date", DATE, "slot", "S3", "page", "0"));       // 非法分页
@@ -199,7 +201,7 @@ class CandidateJumpAdmissionAcceptanceTest {
             JsonNode body = JSON.readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8));
             assertEquals(40001, body.get("code").asInt(), "参数非法应返回 40001: " + request);
             assertTrue(body.get("data").isNull(), "错误响应 data 必须为 null，不返回候选数据");
-            assertFalse(body.has("items"));
+            assertFalse(body.toString().contains("J1-501"), "错误响应不得泄露候选教室数据");
         }
         // 伪造楼栋（不在 A 楼栋清单）按契约返回 40401，不返回候选数据。
         MvcResult forgedBuilding = performRaw(params(
