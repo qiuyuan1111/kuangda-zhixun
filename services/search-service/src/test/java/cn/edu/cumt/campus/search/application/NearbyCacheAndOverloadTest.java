@@ -306,6 +306,43 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
+    void lateClaimantRechecksCachesAfterLeaderCompletesWithoutRecomputing() throws Exception {
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        factory.armPostMissBlock("request-b");
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-race");
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<NearbyResult> lateFuture = pool.submit(() -> {
+                Thread.currentThread().setName("request-b");
+                try {
+                    return service.query(query, TRACE);
+                } finally {
+                    Thread.currentThread().setName("pool-worker-b");
+                }
+            });
+            assertTrue(factory.postMissCaptured.await(5, TimeUnit.SECONDS),
+                    "后一个请求应在读到两层缓存未命中后暂停在登记 future 之前");
+            Future<NearbyResult> leaderFuture = pool.submit(() -> service.query(query, TRACE));
+            NearbyResult leaderResult = leaderFuture.get(5, TimeUnit.SECONDS);
+
+            factory.release.countDown();
+            NearbyResult lateResult = lateFuture.get(5, TimeUnit.SECONDS);
+
+            assertEquals(leaderResult.recommendId(), lateResult.recommendId(),
+                    "计算完成后复查缓存命中，必须返回同一会话原 recommendId");
+            assertEquals(leaderResult.generatedAt(), lateResult.generatedAt());
+            assertEquals(1, resource.arrivalChecks.get(), "缓存复查命中后不得重新计算");
+            assertEquals(1, monitor.calls.get());
+            assertEquals(1, resource.listRoomEligibilityCalls.get());
+        } finally {
+            factory.release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void overloadFallbackDoesNotLeakLeaderSessionResultToDifferentSession() throws Exception {
         properties.getNearby().setGlobalQps(1);
         properties.getNearby().setGlobalBurstCapacity(1);
@@ -466,10 +503,16 @@ class NearbyCacheAndOverloadTest {
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicReference<String> watchPrefix = new AtomicReference<>();
         final CountDownLatch followerSeen = new CountDownLatch(1);
+        final AtomicReference<String> postMissThread = new AtomicReference<>();
+        final CountDownLatch postMissCaptured = new CountDownLatch(1);
 
         private void armBlock(String anonymousHash, int skipsBeforeBlock) {
             blockPrefix.set("sess|v2|" + anonymousHash + "|");
             skipGets.set(skipsBeforeBlock);
+        }
+
+        private void armPostMissBlock(String threadName) {
+            postMissThread.set(threadName);
         }
 
         private void watchPrefix(String prefix) {
@@ -500,7 +543,20 @@ class NearbyCacheAndOverloadTest {
                             }
                         }
                     }
-                    return delegate.get(key);
+                    Optional<V> value = delegate.get(key);
+                    if (key instanceof String s && !value.isPresent()) {
+                        String targetThread = postMissThread.get();
+                        if (targetThread != null && targetThread.equals(Thread.currentThread().getName())
+                                && s.startsWith("v2|nearby|")) {
+                            postMissCaptured.countDown();
+                            try {
+                                release.await(5, TimeUnit.SECONDS);
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                    }
+                    return value;
                 }
 
                 @Override

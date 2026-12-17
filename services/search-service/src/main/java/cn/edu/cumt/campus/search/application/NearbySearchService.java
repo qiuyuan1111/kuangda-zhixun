@@ -278,6 +278,32 @@ public class NearbySearchService {
         }
 
         try {
+            // 抢占计算权后复查缓存：覆盖“读取两层缓存均未命中后暂停、其他请求完成计算并移除 future”的窗口；
+            // 若此时已命中，必须正确完成共享 future，避免等待 follower 悬挂，也避免同一会话重算签发新 recommendId。
+            Optional<CachedSessionResult> replayAfterClaim = nearbySessionCache.get(sessionKey);
+            Optional<CachedNearbySnapshot> baseAfterClaim = freshCache.get(baseKey);
+            if (baseAfterClaim.isPresent()) {
+                CachedNearbySnapshot snapshot = baseAfterClaim.get();
+                if (!isSnapshotFresh(snapshot, now)) {
+                    freshCache.remove(baseKey);
+                } else {
+                    NearbyResult result;
+                    if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), now)) {
+                        result = replayAfterClaim.get().result();
+                    } else {
+                        result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+                        nearbySessionCache.put(sessionKey,
+                                new CachedSessionResult(result, now, snapshot.validUntil()));
+                    }
+                    created.complete(NearbyOutcome.normal(snapshot));
+                    return result;
+                }
+            }
+            if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), now)) {
+                CachedNearbySnapshot snapshot = snapshotFromSessionResult(replayAfterClaim.get(), versionVector);
+                created.complete(NearbyOutcome.normal(snapshot));
+                return replayAfterClaim.get().result();
+            }
             NearbyOutcome outcome = computeWithGuard(
                     query, start, byId, matrix, matrixFresh, now, traceId, versionVector);
             if (outcome.overloaded()) {
@@ -665,6 +691,23 @@ public class NearbySearchService {
     /** 为新匿名会话签发独立的 recommendId，共享同一基础计算结果。 */
     private static NearbyResult materializeFresh(CachedNearbySnapshot snapshot, String message) {
         return materialize(snapshot, newRecommendId(), message);
+    }
+
+    private static CachedNearbySnapshot snapshotFromSessionResult(CachedSessionResult entry, String versionVector) {
+        NearbyResult result = entry.result();
+        return new CachedNearbySnapshot(
+                result.recommendId(),
+                result.targetBuildings(),
+                result.items(),
+                result.degradeReason(),
+                result.tideRuleVersion(),
+                result.floorCostVersion(),
+                result.generatedAt(),
+                result.expiresAt(),
+                result.unavailableScopes(),
+                entry.validUntil(),
+                versionVector
+        );
     }
 
     private static NearbyResult materialize(CachedNearbySnapshot snapshot, String recommendId, String message) {
