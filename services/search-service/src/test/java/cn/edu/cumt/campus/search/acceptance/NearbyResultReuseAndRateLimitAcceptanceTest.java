@@ -253,6 +253,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
             AtomicInteger errors = new AtomicInteger();
             AtomicInteger overloaded = new AtomicInteger();
             AtomicInteger overloadTimeDiverged = new AtomicInteger();
+            AtomicInteger overloadRecommendIdDiverged = new AtomicInteger();
             AtomicInteger emptyItems = new AtomicInteger();
             List<Future<?>> futures = new ArrayList<>();
             try {
@@ -277,6 +278,9 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
                                         || !original.expiresAt().equals(result.expiresAt())) {
                                     overloadTimeDiverged.incrementAndGet();
                                 }
+                                if (!original.recommendId().equals(result.recommendId())) {
+                                    overloadRecommendIdDiverged.incrementAndGet();
+                                }
                             }
                         } catch (Throwable ex) {
                             errors.incrementAndGet();
@@ -297,6 +301,8 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
             assertEquals(0, emptyItems.get(), "回退结果须为最近一次有效缓存结果");
             assertTrue(overloaded.get() > 0, "低令牌桶下应出现超载回退并使用固定文案");
             assertEquals(0, overloadTimeDiverged.get(), "过载回退时 generatedAt/expiresAt 不得被刷新");
+            assertEquals(0, overloadRecommendIdDiverged.get(),
+                    "过载回退时须原样保留最近一次结果的 recommendId，不得重新签发");
             assertFalse(overloaded.get() > total, "至少应有部分请求走正常/缓存通道");
             assertTrue(resource.listRoomEligibilityCalls.get() >= warmLigibilityCalls,
                     "过载回退不得减少已有的有效缓存数据");
