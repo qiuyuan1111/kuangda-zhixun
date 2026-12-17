@@ -235,19 +235,31 @@ public class NoticeReviewUseCase {
         return new DownloadedFile(target.getOriginalFilename(), target.getContentType(), bytes);
     }
 
+    private static final Set<String> PATCH_ROW_ALLOWED_FIELDS = Set.of(
+            "reviewVersion", "correctionReason", "draftVenueName", "matchedRoomId", "academicSeatCount"
+    );
+
     public PatchRowRequest parsePatchRowRequest(JsonNode rawBody) {
         if (rawBody == null || !rawBody.isObject()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请求体必须为 JSON 对象");
         }
+        Iterator<String> fieldNames = rawBody.fieldNames();
+        while (fieldNames.hasNext()) {
+            String fieldName = fieldNames.next();
+            if (!PATCH_ROW_ALLOWED_FIELDS.contains(fieldName)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "存在未知请求字段: " + fieldName);
+            }
+        }
         int reviewVersion = requirePositiveIntField(rawBody, "reviewVersion");
-        String correctionReason = requireTextField(rawBody, "correctionReason");
-        String draftVenueName = optionalTextField(rawBody, "draftVenueName");
-        String matchedRoomId = optionalTextField(rawBody, "matchedRoomId");
+        String correctionReason = requireBoundedTextField(rawBody, "correctionReason", 255);
+        String draftVenueName = optionalStrictBoundedTextField(rawBody, "draftVenueName", 128);
+        String matchedRoomId = optionalBoundedTextField(rawBody, "matchedRoomId", 64);
         Integer academicSeatCount = null;
-        if (rawBody.hasNonNull("academicSeatCount")) {
+        if (rawBody.has("academicSeatCount")) {
             JsonNode seatNode = rawBody.get("academicSeatCount");
-            if (!seatNode.isIntegralNumber() || !seatNode.canConvertToInt() || seatNode.intValue() < 0) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "academicSeatCount 必须为非负整数");
+            if (seatNode == null || seatNode.isNull()
+                    || !seatNode.isIntegralNumber() || !seatNode.canConvertToInt() || seatNode.intValue() < 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "academicSeatCount 必须为非负整数且不可为 null");
             }
             academicSeatCount = seatNode.intValue();
         }
@@ -260,8 +272,15 @@ public class NoticeReviewUseCase {
                                            String idempotencyKey,
                                            String operatorId, String operatorRole, String traceId) {
         if (req == null || req.reviewVersion() == null || req.reviewVersion() < 1
-                || req.correctionReason() == null || req.correctionReason().isBlank()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "reviewVersion(正整数) 与 correctionReason 为必填项");
+                || req.correctionReason() == null || req.correctionReason().isBlank()
+                || req.correctionReason().length() > 255) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "reviewVersion(正整数) 与 correctionReason(1..255) 为必填项");
+        }
+        if (req.draftVenueName() != null && req.draftVenueName().length() > 128) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "draftVenueName 长度超过上限（128）");
+        }
+        if (req.matchedRoomId() != null && req.matchedRoomId().length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "matchedRoomId 长度超过上限（64）");
         }
         String endpointKey = "PATCH:/api/v1/resource/notices/" + noticeId + "/rows/" + rowId;
         String reqHash = idempotencyService.canonicalHash(req);
@@ -730,12 +749,31 @@ public class NoticeReviewUseCase {
         return node.intValue();
     }
 
-    private static String requireTextField(JsonNode body, String field) {
+    private static String requireBoundedTextField(JsonNode body, String field, int maxLen) {
         JsonNode node = body.get(field);
         if (node == null || !node.isTextual() || node.asText().isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必填字符串字段: " + field);
         }
-        return node.asText();
+        String val = node.asText();
+        if (val.length() > maxLen) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 长度超过上限（" + maxLen + "）");
+        }
+        return val;
+    }
+
+    private static String optionalStrictBoundedTextField(JsonNode body, String field, int maxLen) {
+        if (!body.has(field)) {
+            return null;
+        }
+        JsonNode node = body.get(field);
+        if (node == null || node.isNull() || !node.isTextual()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 必须为非 null 字符串");
+        }
+        String val = node.asText();
+        if (val.length() > maxLen) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 长度超过上限（" + maxLen + "）");
+        }
+        return val;
     }
 
     private static String optionalTextField(JsonNode body, String field) {

@@ -317,14 +317,37 @@ class NoticeReviewIntegrationTest {
         }
         assertThat(noticeRepository.findByNoticeId(pendingId).orElseThrow().getStatus()).isEqualTo("PENDING_REVIEW");
 
-        // IF-A-10d 同样拒绝小数 reviewVersion: 1.5
+        // IF-A-10d 同样拒绝小数 reviewVersion: 1.5、未知字段、可空性违例及超长字段（256/129/65），拒绝后 reviewVersion 保持不变
+        int verBeforeBadPatch = noticeRepository.findByNoticeId(pendingId).orElseThrow().getReviewVersion();
+        for (String badPatchBody : List.of(
+                "{\"reviewVersion\":1.5,\"correctionReason\":\"测试小数版本号拦截\"}",
+                "{\"reviewVersion\":1,\"correctionReason\":\"" + "c".repeat(256) + "\"}",
+                "{\"reviewVersion\":1,\"correctionReason\":\"超长场地名\",\"draftVenueName\":\"" + "v".repeat(129) + "\"}",
+                "{\"reviewVersion\":1,\"correctionReason\":\"场地名不可为null\",\"draftVenueName\":null}",
+                "{\"reviewVersion\":1,\"correctionReason\":\"超长教室ID\",\"matchedRoomId\":\"" + "r".repeat(65) + "\"}",
+                "{\"reviewVersion\":1,\"correctionReason\":\"座位数不可为null\",\"academicSeatCount\":null}",
+                "{\"reviewVersion\":1,\"correctionReason\":\"禁止未知字段\",\"unexpectedExtra\":\"x\"}"
+        )) {
+            mockMvc.perform(patch("/api/v1/resource/notices/" + pendingId + "/rows/" + firstRowId)
+                            .header("Authorization", "Bearer admin-token")
+                            .header("Idempotency-Key", "IDEM-PATCH-BAD-" + badPatchBody.hashCode())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(badPatchBody))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(40001));
+        }
+        assertThat(noticeRepository.findByNoticeId(pendingId).orElseThrow().getReviewVersion())
+                .isEqualTo(verBeforeBadPatch);
+
+        // IF-A-10d 临界长度（correctionReason=255、draftVenueName=128、matchedRoomId=null）合法通过
         mockMvc.perform(patch("/api/v1/resource/notices/" + pendingId + "/rows/" + firstRowId)
                         .header("Authorization", "Bearer admin-token")
-                        .header("Idempotency-Key", "IDEM-PATCH-FLOAT-1")
+                        .header("Idempotency-Key", "IDEM-PATCH-BOUNDARY-OK")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reviewVersion\":1.5,\"correctionReason\":\"测试小数版本号拦截\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(40001));
+                        .content("{\"reviewVersion\":1,\"correctionReason\":\"" + "c".repeat(255)
+                                + "\",\"draftVenueName\":\"" + "v".repeat(128) + "\",\"matchedRoomId\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviewVersion").value(verBeforeBadPatch + 1));
 
         // IF-A-10a 大页码分页不发生 int 乘法溢出
         mockMvc.perform(get("/api/v1/resource/notices")
