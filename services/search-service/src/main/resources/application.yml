@@ -45,6 +45,12 @@ campus:
       hot-far-ttl-seconds: ${CACHE_HOT_FAR_TTL_SECONDS:900}
       max-entries: ${CACHE_MAX_ENTRIES:4096}
     agent:
+      # NFR-C-012 可替换意图解析器：provider=deterministic（默认）| llm；模型地址/密钥仅环境变量注入
+      provider: ${AGENT_PROVIDER:deterministic}
+      model: ${AGENT_MODEL:}
+      model-version: ${AGENT_MODEL_VERSION:}
+      base-url: ${LLM_BASE_URL:}
+      api-key: ${LLM_API_KEY:}
       # IF-C-02 自然语言寻座：槽位解析 3 秒硬超时、同句 10 分钟缓存、一次一问最多 2 轮澄清
       parse-timeout-ms: ${AGENT_PARSE_TIMEOUT_MS:3000}
       parse-cache-ttl-seconds: ${AGENT_PARSE_CACHE_TTL_SECONDS:600}
@@ -104,3 +110,6 @@ campus:
       global-qps: ${NEARBY_GLOBAL_QPS:1000}
       global-burst-capacity: ${NEARBY_GLOBAL_BURST_CAPACITY:5000}
       stale-ttl-seconds: ${NEARBY_STALE_TTL_SECONDS:1800}
+    sort:
+      # NFR-C-012 可替换透明排序规则：default 委托 CandidateSortPolicy，契约枚举与 sortRule 文案不变
+      provider: ${SORT_PROVIDER:default}
