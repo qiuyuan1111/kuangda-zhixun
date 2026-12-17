@@ -91,6 +91,8 @@ class AgentChatAcceptanceTest {
     private static final String TRACE_ID = "7f6c1a2b-3d4e-4f5a-8b9c-0d1e2f3a4b5c";
     private static final String STUDENT_TOKEN = "test-student-token";
     private static final int FRESH_THRESHOLD_SECONDS = 90;
+    private static final long TC_C017_HARD_TIMEOUT_MS = 3000L;
+    private static final long TC_C017_SCHEDULING_TOLERANCE_MS = 1000L;
 
     private FakeResource resource;
     private FakeMonitor monitor;
@@ -504,7 +506,8 @@ class AgentChatAcceptanceTest {
      * TC-C-017：3 秒硬超时回退普通筛选并保留已校验的潮汐槽位；8 秒慢解析器不得阻塞响应超过硬超时。
      *
      * <p>说明：耗时断言依赖真实系统时钟与调度余量，执行机高负载时可能存在抖动；下限 2.5s 验证确实等待硬超时，
-     * 上限 8s（小于慢解析器 8s 总耗时）验证未等待完整慢响应。测试支架异步等待上限 10s 仅作为超时保护，
+     * 上限约束为配置硬超时 3000ms + 明确调度容差 1000ms（共 4000ms），远小于慢解析器 8000ms 总耗时，
+     * 可排除“退化到约 7 秒才回退仍通过”的误放行。测试支架异步等待上限 10s 仅作为超时保护，
      * 正常请求完成即返回，不会给其他用例增加固定等待。</p>
      */
     @Test
@@ -514,7 +517,7 @@ class AgentChatAcceptanceTest {
         assertEquals(List.of("ARRIVE_AT"),
                 toTextList(clarify.event("clarify").data().get("missingSlots")));
 
-        properties.getAgent().setParseTimeoutMs(3000);
+        properties.getAgent().setParseTimeoutMs((int) TC_C017_HARD_TIMEOUT_MS);
         parser.mode = ParserMode.SLOW;
         parser.slowMillis = 8000L;
 
@@ -533,8 +536,34 @@ class AgentChatAcceptanceTest {
         assertNull(stream.event("delta"));
         assertNull(stream.event("candidates"));
         assertEquals("LLM_TIMEOUT", audits.get(audits.size() - 1).reason());
-        assertTrue(elapsedMs >= 2500, "应等待 3 秒硬超时后再回退，实际 " + elapsedMs + "ms");
-        assertTrue(elapsedMs < 8000, "8 秒慢解析器必须在硬超时附近被中断、不得等待完整 8 秒，实际 " + elapsedMs + "ms");
+        assertTrue(elapsedMs >= TC_C017_HARD_TIMEOUT_MS - 500,
+                "应等待 3 秒硬超时后再回退，实际 " + elapsedMs + "ms");
+        assertTrue(elapsedMs < TC_C017_HARD_TIMEOUT_MS + TC_C017_SCHEDULING_TOLERANCE_MS,
+                "必须在配置硬超时 3000ms + 调度容差 1000ms 内回退（不得等待 8000ms 慢解析），实际 " + elapsedMs + "ms");
+    }
+
+    /**
+     * TC-C-017 对照：解析在 3 秒期限内完成时应正常返回候选，不得误走超时回退。
+     */
+    @Test
+    void tcC017_parseJustWithinDeadlineCompletesWithoutTimeoutFallback() throws Exception {
+        resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 4));
+        properties.getAgent().setParseTimeoutMs((int) TC_C017_HARD_TIMEOUT_MS);
+        parser.mode = ParserMode.SLOW;
+        parser.slowMillis = 2200L;
+
+        long start = System.nanoTime();
+        SseStream stream = chat("明天 S3 教1楼 至少3个空座", null, "tc-017-within-1");
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+        assertEquals(List.of("session", "delta", "candidates", "done"), stream.names());
+        assertNull(stream.event("fallback"), "解析在期限内完成时不得触发 LLM_TIMEOUT 回退");
+        assertEquals("J1-305", stream.event("candidates").data().get("items").get(0).get("roomId").asText());
+        assertTrue(elapsedMs >= 2000,
+                "对照用例应等待慢解析约 2200ms 后完成，实际 " + elapsedMs + "ms");
+        assertTrue(elapsedMs < TC_C017_HARD_TIMEOUT_MS + TC_C017_SCHEDULING_TOLERANCE_MS,
+                "解析在 3000ms 期限内完成，耗时不得超过硬超时加调度容差，实际 " + elapsedMs + "ms");
     }
 
     // ---------------------------------------------------------------------------------------------
