@@ -220,6 +220,40 @@ class NearbyDegradationAcceptanceTest {
         assertEquals(List.of("NO_COORD", "NO_SAMPLE", "NO_LIVE_STATE"), degrade);
     }
 
+    /**
+     * TC-C-014 排序回归：混合概率档时按 HIGH → MEDIUM → LOW → INSUFFICIENT 降序排列，并因存在 INSUFFICIENT 标注 NO_SAMPLE。
+     */
+    @Test
+    void tcC014_mixedProbabilityBandsSortDescendingIncludingInsufficient() throws Exception {
+        configureStandardCampus();
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101"),
+                room("J1-102", "J1", 1, "102"),
+                room("J1-103", "J1", 1, "103"),
+                room("J1-104", "J1", 1, "104")), List.of(), "SNAP-MIX");
+        for (String roomId : List.of("J1-101", "J1-102", "J1-103", "J1-104")) {
+            resource.arrivalEligibility.put(roomId, RoomEligibility.AVAILABLE);
+            monitor.freeSeats.put(roomId, 5);
+        }
+        samples.rowsByRoom.put("J1-101", tenDays(0, 0, 1, 1, 1, 1, 1, 1, 1, 1)); // 8/10 → HIGH
+        samples.rowsByRoom.put("J1-102", tenDays(0, 0, 0, 0, 0, 1, 1, 1, 1, 1)); // 5/10 → MEDIUM
+        samples.rowsByRoom.put("J1-103", tenDays(0, 0, 0, 0, 0, 0, 0, 0, 1, 1)); // 2/10 → LOW
+        samples.rowsByRoom.put("J1-104", tenDays(1, 2, 3, 4, 5, 6, 7, 8, 9));     // 9 有效日 → INSUFFICIENT
+
+        JsonNode root = performNearby("D1", "anon-tc14-mix");
+        JsonNode items = root.get("data").get("items");
+        assertEquals(4, items.size());
+        assertEquals("J1-101", items.get(0).get("roomId").asText());
+        assertEquals("HIGH", items.get(0).get("seatProbability").asText());
+        assertEquals("J1-102", items.get(1).get("roomId").asText());
+        assertEquals("MEDIUM", items.get(1).get("seatProbability").asText());
+        assertEquals("J1-103", items.get(2).get("roomId").asText());
+        assertEquals("LOW", items.get(2).get("seatProbability").asText());
+        assertEquals("J1-104", items.get(3).get("roomId").asText());
+        assertEquals("INSUFFICIENT", items.get(3).get("seatProbability").asText());
+        assertTrue(containsDegrade(root, "NO_SAMPLE"), "混合候选中存在 INSUFFICIENT 时标注 NO_SAMPLE");
+    }
+
     private void configureStandardCampus() {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
@@ -286,11 +320,12 @@ class NearbyDegradationAcceptanceTest {
 
     private static final class FakeTideSamples implements TideSamplePort {
         private List<RoomTideSample> rows = List.of();
+        private final Map<String, List<RoomTideSample>> rowsByRoom = new HashMap<>();
 
         @Override
         public List<RoomTideSample> listRoomHistory(String roomId, LocalDate arrivalDate, String slot,
                                                     String traceId) {
-            return rows;
+            return rowsByRoom.getOrDefault(roomId, rows);
         }
     }
 
