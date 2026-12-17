@@ -41,6 +41,11 @@ public class MonitorHttpAdapter implements MonitorQueryPort {
         if (!data.isObject()) {
             throw new UpstreamUnavailableException("IF-B-02 响应缺少 data");
         }
+        String responseRoomId = text(data, "roomId");
+        if (roomId == null || !roomId.equals(responseRoomId)) {
+            throw new UpstreamUnavailableException(
+                    "IF-B-02 响应 roomId 与请求不一致: expected=" + roomId + " actual=" + responseRoomId);
+        }
         List<SeatState> seats = new ArrayList<>();
         JsonNode seatNodes = data.get("seats");
         if (seatNodes != null && seatNodes.isArray()) {

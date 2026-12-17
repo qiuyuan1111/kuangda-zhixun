@@ -309,6 +309,13 @@ public class CandidateQueryService {
             return (V) awaitShared(existing);
         }
         try {
+            // 拿到 single-flight 槽位后复查缓存：上一个 loader 可能刚在“本次 cache.get 未命中”
+            // 与此处 putIfAbsent 之间完成写入并移除了 in-flight 记录，避免重复访问上游。
+            Optional<V> recheck = cache.get(key);
+            if (recheck.isPresent()) {
+                created.complete(recheck.get());
+                return recheck.get();
+            }
             V value = loader.get();
             if (value != null) {
                 cache.put(key, value);
