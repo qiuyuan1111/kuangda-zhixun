@@ -178,6 +178,8 @@ git push -u origin feat/a-任务名
 4. 不提交 `.env`、密码、token、云密钥、模型权重和数据集。
 5. 未执行的测试不得写成通过。
 6. 编码任务必须关联 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task` 和 GitHub Issue，且层级严格为 Feature → Story → Task；AI 可自动执行分支、提交、推送和创建 PR，但不得代替评审批准或合并自己的 PR。
+7. 每个 AI 开工前必须检查并读取组长分发的最新工作区文档中与本模块相关的需求、架构/详细设计、测试验收、质量门禁和运维设计；工作区文档不得上传到本仓库。
+8. 代码 PR 必须包含单元/回归测试；按 PL01/G02 对当前 SHA 执行构建、单元测试、静态检查、契约/生成 SDK 差异和 SQL/Flyway 迁移验证，失败不得合并；PL02 烟测、PL03 夜间回归、PL04 验收按 CodeArts 后续流程执行；未执行不得标通过；覆盖率 80%/70% 当前仅为未确认建议。
 
 ## CodeArts 配合方式
 
