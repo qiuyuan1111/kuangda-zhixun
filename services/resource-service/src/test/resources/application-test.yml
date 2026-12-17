@@ -41,6 +41,9 @@ campus:
           role: STUDENT
     outbox:
       kafka-enabled: false
+    review:
+      overdue-check-interval-ms: 60000000
+      overdue-initial-delay-ms: 60000000
     storage:
       local-root: ./target/test-data/obs
     collector:
