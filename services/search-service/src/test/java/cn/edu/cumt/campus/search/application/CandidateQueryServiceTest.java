@@ -263,6 +263,71 @@ class CandidateQueryServiceTest {
     }
 
     @Test
+    void sortRuleAnnotatesDataAndEveryItemWithUnknownLast() {
+        resource.items = List.of(
+                roomWithLocation("J2-201", "J2", 2, "201"),
+                roomWithLocation("J1-306", "J1", 3, "306"),
+                roomWithLocation("J1-305", "J1", 3, "305")
+        );
+        monitor.frames.put("J1-305", freshFrame("J1-305", 5));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 5));
+        // J2-201 无监测快照 → recommendableFree=null，FREE_DESC 下置末。
+
+        String freeRule = "可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末";
+        RoomListResult freeDesc = service.query(query(null, 0, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(List.of("J1-305", "J1-306", "J2-201"),
+                freeDesc.items().stream().map(RoomCandidate::roomId).toList());
+        assertEquals(freeRule, freeDesc.sortRule());
+        assertTrue(freeDesc.items().stream().allMatch(c -> freeRule.equals(c.sortRule())),
+                "数据与每个列表项均须回显本次排序依据");
+
+        String locationRule = "教学楼编码、楼层、房间号升序";
+        RoomListResult locationAsc = service.query(query(null, 0, "LOCATION_ASC", 1, 20), TRACE);
+        assertEquals(List.of("J1-305", "J1-306", "J2-201"),
+                locationAsc.items().stream().map(RoomCandidate::roomId).toList());
+        assertEquals(locationRule, locationAsc.sortRule());
+        assertTrue(locationAsc.items().stream().allMatch(c -> locationRule.equals(c.sortRule())));
+
+        // 缺省 sort 等价 FREE_DESC，排序依据文案与显式传入一致。
+        RoomListResult defaulted = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(freeRule, defaulted.sortRule());
+    }
+
+    @Test
+    void filterSortAndPaginationKeepOrderAndSortRuleConsistent() {
+        resource.items = List.of(
+                roomWithLocation("J1-301", "J1", 3, "301"),
+                roomWithLocation("J1-302", "J1", 3, "302"),
+                roomWithLocation("J1-303", "J1", 3, "303"),
+                roomWithLocation("J1-304", "J1", 3, "304")
+        );
+        monitor.frames.put("J1-301", freshFrame("J1-301", 2));
+        monitor.frames.put("J1-302", freshFrame("J1-302", 5));
+        monitor.frames.put("J1-303", freshFrame("J1-303", 5));
+        // J1-304 无监测 → null，minFree=5 时被筛除
+
+        RoomListResult filtered = service.query(query(null, 5, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(2, filtered.total());
+        assertEquals(List.of("J1-302", "J1-303"),
+                filtered.items().stream().map(RoomCandidate::roomId).toList());
+
+        RoomListResult page1 = service.query(query(null, 0, "FREE_DESC", 1, 3), TRACE);
+        RoomListResult page2 = service.query(query(null, 0, "FREE_DESC", 2, 3), TRACE);
+        assertEquals(4, page1.total());
+        assertEquals(List.of("J1-302", "J1-303", "J1-301"),
+                page1.items().stream().map(RoomCandidate::roomId).toList());
+        assertEquals(List.of("J1-304"),
+                page2.items().stream().map(RoomCandidate::roomId).toList());
+        assertTrue(page2.items().stream().allMatch(c -> page1.sortRule().equals(c.sortRule())));
+    }
+
+    private static RoomEligibility roomWithLocation(String roomId, String building, int floor, String roomNo) {
+        return new RoomEligibility(roomId, building, building + "楼", floor, roomNo, "公用多媒体",
+                RoomEligibility.AVAILABLE, null, false, "NTC-1", "RULE-1",
+                "2026-12-17T08:00:00+08:00", "2026-12-17T22:00:00+08:00");
+    }
+
+    @Test
     void secondQueryReusesCachedReadOnlyProjections() {
         resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
         monitor.frames.put("J1-306", freshFrame("J1-306", 12));

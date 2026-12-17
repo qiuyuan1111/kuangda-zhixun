@@ -160,6 +160,40 @@ class RoomControllerTest {
     }
 
     @Test
+    void sortRuleIsEchoedAndSortParamDefaultsOrPassesThrough() throws Exception {
+        String rule = "可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末";
+        RoomCandidate candidate = new RoomCandidate(
+                "J1-305", "J1", 3, "305", "AVAILABLE", "S3-S4",
+                12, null, null, rule);
+        when(service.query(any(), anyString())).thenReturn(
+                new RoomListResult(List.of(candidate), 1, 20, 1, rule, List.of()));
+
+        mockMvc.perform(get("/api/v1/search/rooms")
+                        .param("date", "2026-12-17").param("slot", "S3")
+                        .header("Authorization", "Bearer " + STUDENT_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sortRule").value(rule))
+                .andExpect(jsonPath("$.data.items[0].sortRule").value(rule));
+
+        org.mockito.ArgumentCaptor<cn.edu.cumt.campus.search.domain.model.CandidateQuery> captor =
+                org.mockito.ArgumentCaptor.forClass(cn.edu.cumt.campus.search.domain.model.CandidateQuery.class);
+        mockMvc.perform(get("/api/v1/search/rooms")
+                        .param("date", "2026-12-17").param("slot", "S3")
+                        .header("Authorization", "Bearer " + STUDENT_TOKEN))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(service, org.mockito.Mockito.atLeastOnce()).query(captor.capture(), anyString());
+        org.junit.jupiter.api.Assertions.assertEquals("FREE_DESC", captor.getValue().sort());
+
+        mockMvc.perform(get("/api/v1/search/rooms")
+                        .param("date", "2026-12-17").param("slot", "S3")
+                        .param("sort", "LOCATION_ASC")
+                        .header("Authorization", "Bearer " + STUDENT_TOKEN))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(service, org.mockito.Mockito.atLeastOnce()).query(captor.capture(), anyString());
+        org.junit.jupiter.api.Assertions.assertEquals("LOCATION_ASC", captor.getValue().sort());
+    }
+
+    @Test
     void invalidTraceIdIsNormalizedToUuid() throws Exception {
         when(service.query(any(), anyString())).thenReturn(new RoomListResult(List.of(), 1, 20, 0, "rule", List.of()));
         mockMvc.perform(get("/api/v1/search/rooms")

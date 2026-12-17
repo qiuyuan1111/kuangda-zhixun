@@ -27,3 +27,12 @@
   - `EXPIRED`：监测超龄、帧为空或全部座位无效，`recommendableFree=null`，保留原 `latestCaptureTime` 供展示“已过期”；
   - `UNKNOWN`：无监测快照、B 不可读、全部有效座位状态未知、E 不可读或 E 布局版本与 B 帧不一致，`recommendableFree=null`；有采集时刻时保留原值。
 - 未知与过期不折算为 0；`minFree > 0` 时 `null` 按不满足筛选处理。读取旧快照不刷新采集时间，缓存不延长资格与监测有效期。
+
+## 候选排序与排序依据标注（US-C-006 / IF-C-01）
+
+- `sort` 取值与 `contracts/openapi/module-c.yaml` 一致：`FREE_DESC`（缺省）按 `recommendableFree` 降序，未知（`null`）置末，并列按 `building` 升序 → `roomNo` 升序 → `roomId` 升序；`LOCATION_ASC` 按 `building` 升序 → `floor` 数值升序 → `roomNo` 升序 → `roomId` 升序，空座数不参与排序。非枚举值返回 `40001`。
+- 执行顺序：先按 `minFree` 过滤，再排序，最后分页；每页顺序与全量顺序一致，同一快照与条件结果可复现，筛选与排序互不混淆。
+- 排序依据标注：响应数据级 `data.sortRule` 与每个列表项 `items[].sortRule` 均回显本次 `sort` 对应的规则文案（含并列与未知值处理说明），供前端在界面标注当前排序依据：
+  - `FREE_DESC`：`可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末`
+  - `LOCATION_ASC`：`教学楼编码、楼层、房间号升序`
+- 排序为纯计算（`CandidateSortPolicy`），不写回监测状态，不改变 `eligibility` / `stale` / `latestCaptureTime`；前端界面标注展示由前端读取 `sortRule` 实现（本仓库无前端代码，未执行）。
