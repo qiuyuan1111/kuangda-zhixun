@@ -369,6 +369,108 @@ class CandidateQueryServiceTest {
     }
 
     @Test
+    void hotCacheDoesNotStoreEmptyResults() {
+        resource.items = List.of();
+        final List<Object> projectionPuts = new java.util.ArrayList<>();
+        final cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory delegate =
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory();
+        cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory recordingFactory =
+                new cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory() {
+                    @Override
+                    public <K, V> cn.edu.cumt.campus.search.domain.port.ProjectionCache<K, V> create(
+                            long ttlMillis, int maxEntries) {
+                        final cn.edu.cumt.campus.search.domain.port.ProjectionCache<K, V> inner =
+                                delegate.create(ttlMillis, maxEntries);
+                        return new cn.edu.cumt.campus.search.domain.port.ProjectionCache<K, V>() {
+                            @Override
+                            public Optional<V> get(K key) {
+                                return inner.get(key);
+                            }
+
+                            @Override
+                            public void put(K key, V value) {
+                                if (value instanceof cn.edu.cumt.campus.search.domain.model.CachedCandidateProjection) {
+                                    projectionPuts.add(value);
+                                }
+                                inner.put(key, value);
+                            }
+
+                            @Override
+                            public void remove(K key) {
+                                inner.remove(key);
+                            }
+
+                            @Override
+                            public void clear() {
+                                inner.clear();
+                            }
+
+                            @Override
+                            public int size() {
+                                return inner.size();
+                            }
+                        };
+                    }
+                };
+        CandidateQueryService recordingService =
+                new CandidateQueryService(resource, monitor, governance, properties, recordingFactory);
+
+        RoomListResult empty = recordingService.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(0, empty.total());
+        assertTrue(projectionPuts.isEmpty(), "空结果不得写入热点缓存（避免空基线陈旧至 hot TTL）");
+    }
+
+    @Test
+    void hotCacheDoesNotExtendEligibilityProjectionTtl()
+            throws InterruptedException {
+        properties.getCache().setEligibilityTtlSeconds(1);
+        service = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+
+        RoomListResult first = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, first.total());
+        assertEquals(1, resource.eligibilityCalls.get());
+
+        // A 资格投影 TTL=1s 到期后，新增可用教室须在热点缓存上生效（不得被热点缓存延长至 90s/900s）。
+        resource.items = List.of(
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-307", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-307", freshFrame("J1-307", 4));
+        Thread.sleep(1_100);
+
+        RoomListResult refreshed = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(2, refreshed.total(), "A 资格投影变更须在 eligibility TTL 内生效");
+        assertEquals(2, resource.eligibilityCalls.get(), "热点缓存不得阻止 A 资格重新读取");
+    }
+
+    @Test
+    void hotCacheDoesNotExtendRestrictionProjectionTtl()
+            throws InterruptedException {
+        properties.getCache().setRestrictionTtlSeconds(1);
+        service = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+
+        RoomListResult first = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(12, first.items().get(0).recommendableFree());
+        int eligibilityCalls = resource.eligibilityCalls.get();
+        int monitorCalls = monitor.calls.get();
+
+        // E 限制投影 TTL=1s 到期后，新增暂停推荐座位必须在热点缓存上生效。
+        governance.restricted.add("POS-0");
+        Thread.sleep(1_100);
+
+        RoomListResult refreshed = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(11, refreshed.items().get(0).recommendableFree(), "E 限制变更须在 restriction TTL 内生效");
+        assertTrue(governance.calls.get() >= 2, "热点缓存不得阻止 E 限制重新读取");
+        assertEquals(eligibilityCalls, resource.eligibilityCalls.get(), "A 资格缓存仍有效时无需重复读取");
+        assertEquals(monitorCalls, monitor.calls.get(), "B 监测量缓存仍有效时无需重复读取");
+    }
+
+    @Test
     void manyRoomsAreEvaluatedConcurrentlyWithinBudget() {
         properties.getQuery().setUpstreamParallelism(8);
         properties.getQuery().setTotalBudgetMs(5000);

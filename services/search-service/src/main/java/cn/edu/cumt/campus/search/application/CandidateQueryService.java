@@ -34,6 +34,7 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -59,17 +60,29 @@ import java.util.function.Supplier;
 @Service
 public class CandidateQueryService {
 
+    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+
+    /** 带实际获取时间的只读投影缓存值：供热点缓存校验不得放大 A/B/E 投影有效期。 */
+    private record Timed<V>(V value, Instant fetchedAt) {
+    }
+
+    /** 单教室评估结果与其 B/E 投影实际获取时间。 */
+    private record EvaluatedSeat(SeatEvaluation evaluation,
+                                 Instant monitorFetchedAt,
+                                 Instant restrictionFetchedAt) {
+    }
+
     private final ResourceQueryPort resourceQueryPort;
     private final MonitorQueryPort monitorQueryPort;
     private final GovernanceQueryPort governanceQueryPort;
     private final SearchProperties properties;
     private final BoundedCallRunner callRunner;
-    private final ProjectionCache<String, EligibilitySnapshot> eligibilityCache;
-    private final ProjectionCache<String, List<BuildingBrief>> buildingCache;
-    private final ProjectionCache<LocalDate, Optional<CalendarDay>> calendarCache;
-    private final ProjectionCache<String, OpeningSlotMapping> openingMappingCache;
-    private final ProjectionCache<String, Optional<MonitorFrame>> monitorCache;
-    private final ProjectionCache<String, RestrictionSnapshot> restrictionCache;
+    private final ProjectionCache<String, Timed<EligibilitySnapshot>> eligibilityCache;
+    private final ProjectionCache<String, Timed<List<BuildingBrief>>> buildingCache;
+    private final ProjectionCache<LocalDate, Timed<Optional<CalendarDay>>> calendarCache;
+    private final ProjectionCache<String, Timed<OpeningSlotMapping>> openingMappingCache;
+    private final ProjectionCache<String, Timed<Optional<MonitorFrame>>> monitorCache;
+    private final ProjectionCache<String, Timed<RestrictionSnapshot>> restrictionCache;
     /** US-C-002 热点查询缓存（当日，近实时 60 秒）。 */
     private final ProjectionCache<String, CachedCandidateProjection> hotNearCache;
     /** US-C-002 热点查询缓存（未来日期，同日远期 15 分钟）。 */
@@ -126,25 +139,30 @@ public class CandidateQueryService {
 
         // US-C-002 热点查询缓存：以（日期、时段、教学楼）为键，缓存“资格过滤 + 逐座评估”后的候选基线；
         // minFree / sort / page / pageSize 每次在该基线上重新派生，筛选面板联动刷新不重复访问 A/B/E。
+        // 热点命中须同时通过 A/B/E 投影 TTL 校验，不得放大资格/限制/监测投影有效期。
         String hotKey = hotKey(query);
         ProjectionCache<String, CachedCandidateProjection> hotCache = hotCacheFor(query.date());
-        Optional<CachedCandidateProjection> cachedProjection = hotCache.get(hotKey);
-        if (cachedProjection.isPresent() && isProjectionStillFresh(cachedProjection.get(), now, freshThreshold)) {
-            return deriveResult(query, cachedProjection.get().candidates(),
-                    cachedProjection.get().unavailableScopes());
-        }
-        if (cachedProjection.isPresent()) {
-            // 缓存条目中的监测快照已超出有效时限：立即失效并重算，不延长资格或时效。
-            hotCache.remove(hotKey);
+        boolean hotCacheEnabled = projectionCachesEnabled();
+        if (hotCacheEnabled) {
+            Optional<CachedCandidateProjection> cachedProjection = hotCache.get(hotKey);
+            if (cachedProjection.isPresent() && isProjectionStillFresh(cachedProjection.get(), now, freshThreshold)) {
+                return deriveResult(query, cachedProjection.get().candidates(),
+                        cachedProjection.get().unavailableScopes());
+            }
+            if (cachedProjection.isPresent()) {
+                // 缓存条目已超出任一投影 TTL：立即失效并重算，不延长资格或时效。
+                hotCache.remove(hotKey);
+            }
         }
 
-        EligibilitySnapshot snapshot;
+        Timed<EligibilitySnapshot> eligibilityTimed;
         try {
-            snapshot = loadEligibility(query.date(), query.slot(), query.building(), traceId);
+            eligibilityTimed = loadEligibility(query.date(), query.slot(), query.building(), traceId);
         } catch (UpstreamUnavailableException ex) {
             // A 资格投影完全不可读且无缓存：无法产生候选列表，按契约返回 50301。
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游资格投影不可用，无法查询候选教室");
         }
+        EligibilitySnapshot snapshot = eligibilityTimed.value();
 
         List<UnavailableScope> scopes = snapshot.unavailableScopes() == null
                 ? List.of() : snapshot.unavailableScopes();
@@ -156,12 +174,19 @@ public class CandidateQueryService {
             }
         }
 
-        List<SeatEvaluation> evaluations = evaluateSeatsConcurrently(eligibleRooms, now, freshThreshold, traceId);
+        List<EvaluatedSeat> evaluated = evaluateSeatsConcurrently(eligibleRooms, now, freshThreshold, traceId);
 
+        List<SeatEvaluation> evaluations = new ArrayList<>(eligibleRooms.size());
         List<RoomCandidate> candidates = new ArrayList<>();
+        Instant earliestMonitorFetchedAt = null;
+        Instant earliestRestrictionFetchedAt = null;
         for (int i = 0; i < eligibleRooms.size(); i++) {
             RoomEligibility room = eligibleRooms.get(i);
-            SeatEvaluation evaluation = evaluations.get(i);
+            EvaluatedSeat evaluatedSeat = evaluated.get(i);
+            SeatEvaluation evaluation = evaluatedSeat.evaluation();
+            evaluations.add(evaluation);
+            earliestMonitorFetchedAt = earlier(earliestMonitorFetchedAt, evaluatedSeat.monitorFetchedAt());
+            earliestRestrictionFetchedAt = earlier(earliestRestrictionFetchedAt, evaluatedSeat.restrictionFetchedAt());
             candidates.add(new RoomCandidate(
                     room.roomId(),
                     room.buildingId(),
@@ -176,9 +201,14 @@ public class CandidateQueryService {
             ));
         }
 
-        if (allFresh(evaluations)) {
+        if (hotCacheEnabled && !candidates.isEmpty() && allFresh(evaluations)
+                && earliestMonitorFetchedAt != null && earliestRestrictionFetchedAt != null) {
             hotCache.put(hotKey, new CachedCandidateProjection(
-                    fingerprint(snapshot, periodPair, noticeSlot), candidates, scopes));
+                    fingerprint(snapshot, periodPair, noticeSlot),
+                    eligibilityTimed.fetchedAt(),
+                    earliestMonitorFetchedAt,
+                    earliestRestrictionFetchedAt,
+                    candidates, scopes));
         }
 
         return deriveResult(query, candidates, scopes);
@@ -218,12 +248,31 @@ public class CandidateQueryService {
     }
 
     private ProjectionCache<String, CachedCandidateProjection> hotCacheFor(LocalDate date) {
-        return date.equals(LocalDate.now()) ? hotNearCache : hotFarCache;
+        // 校园业务口径统一使用 Asia/Shanghai，避免服务器默认时区在零点附近误选 near/far TTL。
+        return date.equals(LocalDate.now(CAMPUS_ZONE)) ? hotNearCache : hotFarCache;
+    }
+
+    private boolean projectionCachesEnabled() {
+        SearchProperties.Cache cache = properties.getCache();
+        return cache.getEligibilityTtlSeconds() > 0
+                && cache.getMonitorTtlSeconds() > 0
+                && cache.getRestrictionTtlSeconds() > 0;
     }
 
     private boolean isProjectionStillFresh(CachedCandidateProjection projection,
                                            Instant now,
                                            Duration freshThreshold) {
+        // 空结果不缓存、不命中热点缓存（避免空候选基线陈旧至 hot TTL）。
+        if (projection.candidates().isEmpty()) {
+            return false;
+        }
+        // 热点缓存不得放大 A/B/E 只读投影有效期：命中时分别校验其实际获取时间仍在对应 TTL 内。
+        SearchProperties.Cache cache = properties.getCache();
+        if (ageExceedsTtl(projection.eligibilityFetchedAt(), now, cache.getEligibilityTtlSeconds())
+                || ageExceedsTtl(projection.monitorFetchedAt(), now, cache.getMonitorTtlSeconds())
+                || ageExceedsTtl(projection.restrictionFetchedAt(), now, cache.getRestrictionTtlSeconds())) {
+            return false;
+        }
         for (RoomCandidate candidate : projection.candidates()) {
             if (candidate.stale() != StaleState.FRESH) {
                 return false;
@@ -237,6 +286,24 @@ public class CandidateQueryService {
             }
         }
         return true;
+    }
+
+    private static boolean ageExceedsTtl(Instant fetchedAt, Instant now, int ttlSeconds) {
+        if (fetchedAt == null || ttlSeconds <= 0) {
+            return true;
+        }
+        Duration age = Duration.between(fetchedAt, now);
+        return age.isNegative() || age.compareTo(Duration.ofSeconds(ttlSeconds)) >= 0;
+    }
+
+    private static Instant earlier(Instant current, Instant candidate) {
+        if (candidate == null) {
+            return current;
+        }
+        if (current == null || candidate.isBefore(current)) {
+            return candidate;
+        }
+        return current;
     }
 
     private static boolean allFresh(List<SeatEvaluation> evaluations) {
@@ -255,7 +322,7 @@ public class CandidateQueryService {
                 + "|" + periodPair + "|" + noticeSlot;
     }
 
-    private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
+    private List<EvaluatedSeat> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
                                                            Instant now,
                                                            Duration freshThreshold,
                                                            String traceId) {
@@ -264,61 +331,73 @@ public class CandidateQueryService {
         }
         long budgetMs = Math.max(1, properties.getQuery().getTotalBudgetMs());
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
-        List<Future<SeatEvaluation>> futures = new ArrayList<>(rooms.size());
+        List<Future<EvaluatedSeat>> futures = new ArrayList<>(rooms.size());
         for (RoomEligibility room : rooms) {
             futures.add(callRunner.submit(() -> evaluateSeats(room.roomId(), now, freshThreshold, traceId)));
         }
-        List<SeatEvaluation> evaluations = new ArrayList<>(rooms.size());
-        for (Future<SeatEvaluation> future : futures) {
+        List<EvaluatedSeat> evaluations = new ArrayList<>(rooms.size());
+        for (Future<EvaluatedSeat> future : futures) {
             long remainingNanos = deadlineNanos - System.nanoTime();
             if (remainingNanos <= 0L) {
                 future.cancel(true);
-                evaluations.add(SeatEvaluation.unknown(null, "QUERY_BUDGET_EXCEEDED"));
+                evaluations.add(unknownSeat("QUERY_BUDGET_EXCEEDED"));
                 continue;
             }
             try {
                 evaluations.add(future.get(remainingNanos, TimeUnit.NANOSECONDS));
             } catch (TimeoutException ex) {
                 future.cancel(true);
-                evaluations.add(SeatEvaluation.unknown(null, "QUERY_BUDGET_EXCEEDED"));
+                evaluations.add(unknownSeat("QUERY_BUDGET_EXCEEDED"));
             } catch (CancellationException ex) {
-                evaluations.add(SeatEvaluation.unknown(null, "QUERY_BUDGET_EXCEEDED"));
+                evaluations.add(unknownSeat("QUERY_BUDGET_EXCEEDED"));
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 future.cancel(true);
-                evaluations.add(SeatEvaluation.unknown(null, "QUERY_INTERRUPTED"));
+                evaluations.add(unknownSeat("QUERY_INTERRUPTED"));
             } catch (ExecutionException ex) {
-                evaluations.add(SeatEvaluation.unknown(null, "EVALUATION_FAILED"));
+                evaluations.add(unknownSeat("EVALUATION_FAILED"));
             }
         }
         return evaluations;
     }
 
-    private SeatEvaluation evaluateSeats(String roomId, Instant now, Duration freshThreshold, String traceId) {
-        Optional<MonitorFrame> monitor;
+    private static EvaluatedSeat unknownSeat(String reason) {
+        return new EvaluatedSeat(SeatEvaluation.unknown(null, reason), null, null);
+    }
+
+    private EvaluatedSeat evaluateSeats(String roomId, Instant now, Duration freshThreshold, String traceId) {
+        Timed<Optional<MonitorFrame>> monitorTimed;
         try {
-            monitor = loadMonitor(roomId, traceId);
+            monitorTimed = loadMonitor(roomId, traceId);
         } catch (UpstreamUnavailableException ex) {
             // B 单侧不可读：按未知展示，不折算为 0（BR-C-003）。
-            return SeatEvaluation.unknown(null, "MONITOR_UNAVAILABLE");
+            return new EvaluatedSeat(SeatEvaluation.unknown(null, "MONITOR_UNAVAILABLE"), null, null);
         }
+        Optional<MonitorFrame> monitor = monitorTimed.value();
         if (monitor.isEmpty()) {
-            return SeatEvaluation.unknown(null, "NO_MONITOR_SNAPSHOT");
+            return new EvaluatedSeat(SeatEvaluation.unknown(null, "NO_MONITOR_SNAPSHOT"),
+                    monitorTimed.fetchedAt(), null);
         }
         MonitorFrame frame = monitor.get();
-        RestrictionSnapshot restrictions = null;
+        Timed<RestrictionSnapshot> restrictionsTimed = null;
         boolean restrictionsUnavailable = false;
         try {
-            restrictions = loadRestriction(roomId, frame.layoutVersion(), traceId);
+            restrictionsTimed = loadRestriction(roomId, frame.layoutVersion(), traceId);
         } catch (UpstreamUnavailableException ex) {
             // E 单侧不可读：限制未知则无法确认未被暂停推荐 → 空座未知，保留 stale 标注。
             restrictionsUnavailable = true;
         }
-        return SeatAvailabilityPolicy.evaluate(frame, restrictions, restrictionsUnavailable, now, freshThreshold);
+        SeatEvaluation evaluation = SeatAvailabilityPolicy.evaluate(frame,
+                restrictionsTimed == null ? null : restrictionsTimed.value(),
+                restrictionsUnavailable, now, freshThreshold);
+        return new EvaluatedSeat(evaluation,
+                monitorTimed.fetchedAt(),
+                restrictionsTimed == null ? null : restrictionsTimed.fetchedAt());
     }
 
     private String resolvePeriodPair(String slot, String traceId) {
-        OpeningSlotMapping mapping = cached(openingMappingCache, "current", () -> loadOpeningMapping(traceId));
+        OpeningSlotMapping mapping = cached(openingMappingCache, "current",
+                () -> new Timed<>(loadOpeningMapping(traceId), Instant.now())).value();
         String periodPair = mapping.periodPairFor(slot);
         if (periodPair == null) {
             // 映射只来自 A 规则（为空时 loadOpeningMapping 已回退冻结默认口径）；非空但缺项按 40001，不猜测。
@@ -341,28 +420,31 @@ public class CandidateQueryService {
         }
     }
 
-    private EligibilitySnapshot loadEligibility(LocalDate date, String slot, String building, String traceId) {
+    private Timed<EligibilitySnapshot> loadEligibility(LocalDate date, String slot, String building, String traceId) {
         String key = date + "|" + (slot == null ? "" : slot.trim()) + "|" + (building == null ? "" : building.trim());
         return cached(eligibilityCache, key,
-                () -> resourceQueryPort.listRoomEligibility(date, slot, building, traceId));
+                () -> new Timed<>(resourceQueryPort.listRoomEligibility(date, slot, building, traceId), Instant.now()));
     }
 
-    private Optional<CalendarDay> loadCalendarDay(LocalDate date, String traceId) {
-        return cached(calendarCache, date, () -> resourceQueryPort.findCalendarDay(date, traceId));
+    private Timed<Optional<CalendarDay>> loadCalendarDay(LocalDate date, String traceId) {
+        return cached(calendarCache, date,
+                () -> new Timed<>(resourceQueryPort.findCalendarDay(date, traceId), Instant.now()));
     }
 
-    private List<BuildingBrief> loadBuildings(String traceId) {
-        return cached(buildingCache, "all", () -> resourceQueryPort.listBuildings(traceId));
+    private Timed<List<BuildingBrief>> loadBuildings(String traceId) {
+        return cached(buildingCache, "all",
+                () -> new Timed<>(resourceQueryPort.listBuildings(traceId), Instant.now()));
     }
 
-    private Optional<MonitorFrame> loadMonitor(String roomId, String traceId) {
-        return cached(monitorCache, roomId, () -> monitorQueryPort.getLatestState(roomId, traceId));
+    private Timed<Optional<MonitorFrame>> loadMonitor(String roomId, String traceId) {
+        return cached(monitorCache, roomId,
+                () -> new Timed<>(monitorQueryPort.getLatestState(roomId, traceId), Instant.now()));
     }
 
-    private RestrictionSnapshot loadRestriction(String roomId, Integer layoutVersion, String traceId) {
+    private Timed<RestrictionSnapshot> loadRestriction(String roomId, Integer layoutVersion, String traceId) {
         String key = roomId + "|" + layoutVersion;
         return cached(restrictionCache, key,
-                () -> governanceQueryPort.getRestrictionSnapshot(roomId, layoutVersion, traceId));
+                () -> new Timed<>(governanceQueryPort.getRestrictionSnapshot(roomId, layoutVersion, traceId), Instant.now()));
     }
 
     /**
@@ -431,7 +513,7 @@ public class CandidateQueryService {
         }
         Optional<CalendarDay> calendarDay;
         try {
-            calendarDay = loadCalendarDay(date, traceId);
+            calendarDay = loadCalendarDay(date, traceId).value();
         } catch (UpstreamUnavailableException ex) {
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "无法校验开放周，上游校历不可用");
         }
@@ -443,7 +525,7 @@ public class CandidateQueryService {
     private void validateBuilding(String building, String traceId) {
         List<BuildingBrief> buildings;
         try {
-            buildings = loadBuildings(traceId);
+            buildings = loadBuildings(traceId).value();
         } catch (UpstreamUnavailableException ex) {
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游楼栋清单不可用");
         }
