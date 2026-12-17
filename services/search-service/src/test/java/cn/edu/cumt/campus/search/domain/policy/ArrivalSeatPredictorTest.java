@@ -29,6 +29,56 @@ class ArrivalSeatPredictorTest {
     }
 
     @Test
+    void horizonRejectsCrossMidnightBeforeRealtimeAndComparesFullDuration() {
+        // 23:50 -> 次日 00:10，虽仅相差 20 分钟且仍在 30 分钟内，跨日必须先判 OUT_OF_RANGE。
+        Instant lateNight = Instant.parse("2026-12-17T15:50:00Z"); // 北京时间 23:50
+        Instant afterMidnight = Instant.parse("2026-12-17T16:10:00Z"); // 北京时间次日 00:10
+        assertEquals("OUT_OF_RANGE", ArrivalSeatPredictor.horizon(afterMidnight, lateNight));
+
+        // 阈值恰好相等仍属当前档位；超出 1 毫秒即进入下一档（不得使用 getSeconds() 截断小数秒）。
+        assertEquals("REALTIME", ArrivalSeatPredictor.horizon(NOW.plusMillis(30 * 60 * 1000L), NOW));
+        assertEquals("SAME_DAY", ArrivalSeatPredictor.horizon(NOW.plusMillis(30 * 60 * 1000L + 1), NOW));
+        assertEquals("SAME_DAY", ArrivalSeatPredictor.horizon(NOW.plusMillis(4 * 3600 * 1000L), NOW));
+        assertEquals("OUT_OF_RANGE", ArrivalSeatPredictor.horizon(NOW.plusMillis(4 * 3600 * 1000L + 1), NOW));
+
+        List<RoomTideSample> history = samples(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+
+        ArrivalSeatPrediction crossMidnight = ArrivalSeatPredictor.predict(7, history, lateNight, afterMidnight);
+        assertEquals("OUT_OF_RANGE", crossMidnight.horizon());
+        assertEquals("HISTORICAL", crossMidnight.basis(), "跨日按 OUT_OF_RANGE 标 HISTORICAL，即使当前有实测");
+        assertNull(crossMidnight.freeSeatLow());
+        assertNull(crossMidnight.freeSeatHigh());
+
+        ArrivalSeatPrediction exactRealtime = ArrivalSeatPredictor.predict(
+                7, history, NOW, NOW.plusMillis(30 * 60 * 1000L));
+        assertEquals("REALTIME", exactRealtime.horizon());
+        assertEquals("MEASURED", exactRealtime.basis());
+        assertEquals(3, exactRealtime.freeSeatLow());
+        assertEquals(8, exactRealtime.freeSeatHigh());
+
+        ArrivalSeatPrediction oneMsPastRealtime = ArrivalSeatPredictor.predict(
+                7, history, NOW, NOW.plusMillis(30 * 60 * 1000L + 1));
+        assertEquals("SAME_DAY", oneMsPastRealtime.horizon());
+        assertEquals("FORECAST", oneMsPastRealtime.basis());
+        assertEquals(3, oneMsPastRealtime.freeSeatLow());
+        assertEquals(8, oneMsPastRealtime.freeSeatHigh());
+
+        ArrivalSeatPrediction exactSameDay = ArrivalSeatPredictor.predict(
+                7, history, NOW, NOW.plusMillis(4 * 3600 * 1000L));
+        assertEquals("SAME_DAY", exactSameDay.horizon());
+        assertEquals("FORECAST", exactSameDay.basis());
+        assertEquals(3, exactSameDay.freeSeatLow());
+        assertEquals(8, exactSameDay.freeSeatHigh());
+
+        ArrivalSeatPrediction oneMsPastSameDay = ArrivalSeatPredictor.predict(
+                7, history, NOW, NOW.plusMillis(4 * 3600 * 1000L + 1));
+        assertEquals("OUT_OF_RANGE", oneMsPastSameDay.horizon());
+        assertEquals("HISTORICAL", oneMsPastSameDay.basis());
+        assertNull(oneMsPastSameDay.freeSeatLow());
+        assertNull(oneMsPastSameDay.freeSeatHigh());
+    }
+
+    @Test
     void computesP25P75NearestRankAndHighProbability() {
         ArrivalSeatPrediction prediction = ArrivalSeatPredictor.predict(
                 null, samples(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), NOW, NOW.plusSeconds(3600));
