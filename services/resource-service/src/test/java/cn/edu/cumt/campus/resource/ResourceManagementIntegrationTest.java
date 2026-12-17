@@ -305,5 +305,90 @@ class ResourceManagementIntegrationTest {
         assertThat(envelope.get("sourceModule").asText()).isEqualTo("A");
         assertThat(envelope.get("payload").get("roomId").asText()).isEqualTo("B1-A203");
         assertThat(envelope.get("payload").get("layoutVersion").asInt()).isEqualTo(2);
+
+        // 拒绝小数值、0 值与超出 SMALLINT UNSIGNED(65535) 上限值，且失败后无换版、无位置写入、无 Outbox 事件
+        long layoutsBeforeReject = seatLayoutRepository.count();
+        long positionsBeforeReject = seatPositionRepository.count();
+        long outboxBeforeReject = outboxEventRepository.count();
+
+        for (String badPayload : List.of(
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 2.5,
+                  "gridCols": 2,
+                  "changeSummary": "非法小数网格行",
+                  "seats": [{"posId": "P-BAD-1", "row": 1, "col": 1, "x": 0.1, "y": 0.1, "prevPosId": null}]
+                }
+                """,
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 2,
+                  "gridCols": 2,
+                  "changeSummary": "非法小数座位行",
+                  "seats": [{"posId": "P-BAD-2", "row": 1.5, "col": 1, "x": 0.1, "y": 0.1, "prevPosId": null}]
+                }
+                """,
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 65536,
+                  "gridCols": 2,
+                  "changeSummary": "超出无符号小整上限",
+                  "seats": [{"posId": "P-BAD-3", "row": 1, "col": 1, "x": 0.1, "y": 0.1, "prevPosId": null}]
+                }
+                """,
+                """
+                {
+                  "baseLayoutVersion": 2,
+                  "gridRows": 2,
+                  "gridCols": 2,
+                  "changeSummary": "非法零行号",
+                  "seats": [{"posId": "P-BAD-4", "row": 0, "col": 1, "x": 0.1, "y": 0.1, "prevPosId": null}]
+                }
+                """
+        )) {
+            mockMvc.perform(post("/api/v1/resource/rooms/B1-A203/layouts")
+                            .header("Authorization", "Bearer admin-token")
+                            .header("Idempotency-Key", "idem-layout-bad-" + badPayload.hashCode())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(badPayload))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(40001));
+        }
+
+        assertThat(seatLayoutRepository.count()).isEqualTo(layoutsBeforeReject);
+        assertThat(seatPositionRepository.count()).isEqualTo(positionsBeforeReject);
+        assertThat(outboxEventRepository.count()).isEqualTo(outboxBeforeReject);
+
+        // 边界值 32768 / 65535（SMALLINT UNSIGNED 合法范围，不可因 short 强转成负数）
+        mockMvc.perform(post("/api/v1/resource/rooms/B1-A203/layouts")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-layout-v3-boundary")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "baseLayoutVersion": 2,
+                                  "gridRows": 65535,
+                                  "gridCols": 65535,
+                                  "changeSummary": "大尺寸无符号边界验证",
+                                  "seats": [
+                                    {"posId": "P-B1A203-V3-32768", "row": 32768, "col": 65535, "x": 0.9, "y": 0.9, "prevPosId": null}
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.layoutVersion").value(3))
+                .andExpect(jsonPath("$.data.gridRows").value(65535))
+                .andExpect(jsonPath("$.data.seats[0].row").value(32768))
+                .andExpect(jsonPath("$.data.seats[0].col").value(65535));
+
+        mockMvc.perform(get("/api/v1/resource/rooms/B1-A203/layout")
+                        .header("Authorization", "Bearer service-d-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.layoutVersion").value(3))
+                .andExpect(jsonPath("$.data.seats[0].row").value(32768))
+                .andExpect(jsonPath("$.data.seats[0].col").value(65535));
     }
 }

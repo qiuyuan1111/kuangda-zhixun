@@ -22,10 +22,10 @@ public class SeatPositionEntity {
     private String posId;
 
     @Column(name = "row_no", nullable = false)
-    private short rowNo;
+    private int rowNo;
 
     @Column(name = "col_no", nullable = false)
-    private short colNo;
+    private int colNo;
 
     @Column(name = "coord_x", nullable = false, precision = 8, scale = 4)
     private BigDecimal coordX;
@@ -46,10 +46,10 @@ public class SeatPositionEntity {
     public void setLayoutVersion(Integer layoutVersion) { this.layoutVersion = layoutVersion; }
     public String getPosId() { return posId; }
     public void setPosId(String posId) { this.posId = posId; }
-    public short getRowNo() { return rowNo; }
-    public void setRowNo(short rowNo) { this.rowNo = rowNo; }
-    public short getColNo() { return colNo; }
-    public void setColNo(short colNo) { this.colNo = colNo; }
+    public int getRowNo() { return rowNo; }
+    public void setRowNo(int rowNo) { this.rowNo = rowNo; }
+    public int getColNo() { return colNo; }
+    public void setColNo(int colNo) { this.colNo = colNo; }
     public BigDecimal getCoordX() { return coordX; }
     public void setCoordX(BigDecimal coordX) { this.coordX = coordX; }
     public BigDecimal getCoordY() { return coordY; }

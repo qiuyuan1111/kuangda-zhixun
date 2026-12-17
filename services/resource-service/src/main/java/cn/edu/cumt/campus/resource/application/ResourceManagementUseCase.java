@@ -39,6 +39,8 @@ import java.util.UUID;
 public class ResourceManagementUseCase {
 
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int MAX_SMALLINT_UNSIGNED = 65535;
+    private static final BigDecimal DECIMAL_8_4_LIMIT = new BigDecimal("10000");
     private static final Set<String> VALID_BUILDING_TYPES = Set.of("DORM", "CANTEEN", "TEACHING");
     private static final Set<String> BUILDING_LIST_ALLOWED_ROLES = Set.of("SERVICE_C", "RESOURCE_ADMIN");
     private static final Set<String> LAYOUT_READ_ALLOWED_ROLES = Set.of(
@@ -224,7 +226,7 @@ public class ResourceManagementUseCase {
 
         String roomId = requireNonBlankString(body, "roomId");
         String buildingId = requireNonBlankString(body, "buildingId");
-        int floor = requireInt(body, "floor");
+        int floor = requireExactIntInRange(body, "floor", Short.MIN_VALUE, Short.MAX_VALUE);
         String roomNo = requireNonBlankString(body, "roomNo");
         String academicVenueName = requireNonBlankString(body, "academicVenueName");
         String venueCategory = requireNonBlankString(body, "venueCategory");
@@ -447,11 +449,8 @@ public class ResourceManagementUseCase {
                     "布局基线版本冲突，期望 baseLayoutVersion=" + baseVersion + "，当前已发布版本=" + currentVersion);
         }
 
-        int gridRows = requireInt(body, "gridRows");
-        int gridCols = requireInt(body, "gridCols");
-        if (gridRows < 1 || gridCols < 1) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "gridRows 与 gridCols 必须为正整数");
-        }
+        int gridRows = requireExactIntInRange(body, "gridRows", 1, MAX_SMALLINT_UNSIGNED);
+        int gridCols = requireExactIntInRange(body, "gridCols", 1, MAX_SMALLINT_UNSIGNED);
         String changeSummary = requireNonBlankString(body, "changeSummary");
         Object seatsObj = body.get("seats");
         if (!(seatsObj instanceof List<?> rawSeats) || rawSeats.isEmpty()) {
@@ -470,13 +469,10 @@ public class ResourceManagementUseCase {
             }
             Map<String, Object> seat = (Map<String, Object>) seatMap;
             String posId = requireNonBlankString(seat, "posId");
-            int row = requireInt(seat, "row");
-            int col = requireInt(seat, "col");
+            int row = requireExactIntInRange(seat, "row", 1, gridRows);
+            int col = requireExactIntInRange(seat, "col", 1, gridCols);
             BigDecimal x = requireDecimal(seat, "x");
             BigDecimal y = requireDecimal(seat, "y");
-            if (row < 1 || col < 1 || row > gridRows || col > gridCols) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "座位行列号越界: row=" + row + ", col=" + col);
-            }
             if (!seenPosIds.add(posId)) {
                 throw new BizException(ErrorCode.CONFLICT, "版本内 posId 重复: " + posId);
             }
@@ -489,8 +485,8 @@ public class ResourceManagementUseCase {
             pos.setRoomId(roomId);
             pos.setLayoutVersion(nextVersion);
             pos.setPosId(posId);
-            pos.setRowNo((short) row);
-            pos.setColNo((short) col);
+            pos.setRowNo(row);
+            pos.setColNo(col);
             pos.setCoordX(x);
             pos.setCoordY(y);
             Object prev = seat.get("prevPosId");
@@ -543,8 +539,8 @@ public class ResourceManagementUseCase {
         List<Map<String, Object>> seats = positions.stream().map(p -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("posId", p.getPosId());
-            m.put("row", (int) p.getRowNo());
-            m.put("col", (int) p.getColNo());
+            m.put("row", p.getRowNo());
+            m.put("col", p.getColNo());
             m.put("x", p.getCoordX());
             m.put("y", p.getCoordY());
             m.put("prevPosId", p.getPrevPosId());
@@ -582,10 +578,10 @@ public class ResourceManagementUseCase {
 
     private static Long requireVersion(Map<String, Object> body) {
         Object v = body.get("version");
-        if (!(v instanceof Number num) || num.longValue() < 1) {
+        if (!(v instanceof Integer || v instanceof Long) || ((Number) v).longValue() < 1L) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少或非法的必填乐观锁字段 version");
         }
-        return num.longValue();
+        return ((Number) v).longValue();
     }
 
     private static String requireNonBlankString(Map<String, Object> body, String key) {
@@ -604,12 +600,17 @@ public class ResourceManagementUseCase {
         return b;
     }
 
-    private static int requireInt(Map<String, Object> body, String key) {
+    private static int requireExactIntInRange(Map<String, Object> body, String key, int min, int max) {
         Object v = body.get(key);
-        if (!(v instanceof Number n)) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为整数: " + key);
+        if (!(v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为精确整数: " + key);
         }
-        return n.intValue();
+        long val = ((Number) v).longValue();
+        if (val < min || val > max) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "字段 " + key + " 超出允许范围 [" + min + ", " + max + "]");
+        }
+        return (int) val;
     }
 
     private static BigDecimal requireDecimal(Map<String, Object> body, String key) {
@@ -617,7 +618,18 @@ public class ResourceManagementUseCase {
         if (!(v instanceof Number n)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为数值: " + key);
         }
-        return new BigDecimal(n.toString());
+        if ((n instanceof Double d && !Double.isFinite(d)) || (n instanceof Float f && !Float.isFinite(f))) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段必须为有限数值: " + key);
+        }
+        try {
+            BigDecimal bd = new BigDecimal(n.toString());
+            if (bd.abs().compareTo(DECIMAL_8_4_LIMIT) >= 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "字段数值超出范围(-10000, 10000): " + key);
+            }
+            return bd;
+        } catch (NumberFormatException ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段数值格式非法: " + key);
+        }
     }
 
     private void writeAudit(String category, String action, String targetType, String targetId,
