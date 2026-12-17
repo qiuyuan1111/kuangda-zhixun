@@ -471,44 +471,68 @@ public class AgentChatService {
     }
 
     private ParsedIntent parseWithTimeout(String message, AgentParseContext context) {
-        ParseCircuitBreaker.Decision decision = parseCircuitBreaker.acquire();
-        if (decision == ParseCircuitBreaker.Decision.REJECT_TIMEOUT) {
+        ParseCircuitBreaker.Admission admission = parseCircuitBreaker.acquire();
+        if (admission.decision() == ParseCircuitBreaker.Decision.REJECT_TIMEOUT) {
             throw new ParseTimeoutException();
         }
-        if (decision == ParseCircuitBreaker.Decision.REJECT_UNAVAILABLE) {
+        if (admission.decision() == ParseCircuitBreaker.Decision.REJECT_UNAVAILABLE) {
             throw new IntentParserUnavailableException("语义解析熔断中，已降级回退普通筛选");
         }
+        ParseCircuitBreaker.Permit permit = admission.permit();
         long timeoutMs = Math.max(1, properties.getAgent().getParseTimeoutMs());
-        Future<ParsedIntent> future = parserExecutor.submit(() -> intentParser.parse(message, context));
+        Future<ParsedIntent> future;
+        try {
+            future = parserExecutor.submit(() -> intentParser.parse(message, context));
+        } catch (RuntimeException ex) {
+            // 线程池拒绝提交等未进入执行路径：归还许可/半开探测槽位，避免熔断器永久拒绝。
+            parseCircuitBreaker.onUnavailable(permit);
+            throw new IntentParserUnavailableException("槽位解析器不可用", ex);
+        } catch (Error error) {
+            parseCircuitBreaker.onOtherFailure(permit);
+            throw error;
+        }
+        boolean settled = false;
         try {
             ParsedIntent parsed = future.get(timeoutMs, TimeUnit.MILLISECONDS);
-            parseCircuitBreaker.onSuccess();
+            parseCircuitBreaker.onSuccess(permit);
+            settled = true;
             return parsed;
         } catch (TimeoutException ex) {
             future.cancel(true);
-            parseCircuitBreaker.onTimeout();
+            parseCircuitBreaker.onTimeout(permit);
+            settled = true;
             throw new ParseTimeoutException();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             future.cancel(true);
-            parseCircuitBreaker.onUnavailable();
+            parseCircuitBreaker.onUnavailable(permit);
+            settled = true;
             throw new IntentParserUnavailableException("槽位解析被中断", ex);
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause();
             if (cause instanceof IntentParserUnavailableException unavailable) {
-                parseCircuitBreaker.onUnavailable();
+                parseCircuitBreaker.onUnavailable(permit);
+                settled = true;
                 throw unavailable;
             }
             if (cause instanceof RuntimeException runtime) {
-                parseCircuitBreaker.onOtherFailure();
+                parseCircuitBreaker.onOtherFailure(permit);
+                settled = true;
                 throw runtime;
             }
             if (cause instanceof Error error) {
-                parseCircuitBreaker.onOtherFailure();
+                parseCircuitBreaker.onOtherFailure(permit);
+                settled = true;
                 throw error;
             }
-            parseCircuitBreaker.onUnavailable();
+            parseCircuitBreaker.onUnavailable(permit);
+            settled = true;
             throw new IntentParserUnavailableException("槽位解析失败", cause);
+        } finally {
+            if (!settled) {
+                // 兜底：任何未预期异常（如取消）都必须归还许可，绝不让半开探测槽位泄漏。
+                parseCircuitBreaker.onOtherFailure(permit);
+            }
         }
     }
 

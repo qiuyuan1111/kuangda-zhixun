@@ -43,6 +43,7 @@
 - 音频边界：16 kHz、单声道、PCM WAV（8/16/24/32 bit），解码后时长 1~10000 ms；空文件、不可解码、非 WAV/PCM、采样率/声道不符、超过 10 s 统一返回 40001。上传硬上限 `campus.search.asr.max-audio-bytes`（默认 1 MiB，仅防护）。
 - 适配器解耦（NFR-C-012）：业务层依赖 `domain.port.AsrPort`，默认 `HttpAsrAdapter`（`campus.search.asr.provider=http`）以 multipart `audio` 调用配置的 ASR 统一响应服务；替换引擎只需提供新的 `AsrPort` Bean 并切换配置，不改 Controller/Service/IF-C-02。地址为空、超时、非 2xx、响应非法均映射为 50301，前端回退文字输入/普通筛选；`api-key` 仅由环境变量注入，不写入主配置或日志。
 - 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存复用有界 TTL 缓存 `ProjectionCacheFactory/TtlCache`（`campus.search.asr.idempotency-ttl-seconds` 默认 600 s，`campus.search.asr.idempotency-max-entries` 默认 1024，超限时清理过期条目/整体淘汰保证内存有界；当前为进程内单实例缓存，持久化与多实例一致性方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。
+- 语义解析熔断（IF-C-02 / C-13 / TASK-71319794）：连续 LLM 超时/不可用达到 `campus.search.agent.parse-circuit-failure-threshold`（默认 3）后打开熔断，在 `parse-circuit-open-ms`（默认 30000 ms）冷却窗口内直接快速回退原失败原因；冷却结束后仅放行一个半开探测，成功关闭熔断，失败（超时/不可用/普通解析异常/解析线程池拒绝提交）重新打开冷却窗口并保证归还探测槽位。普通解析异常不触发熔断；每次打开/关闭推进代次并随放行凭证校验，熔断前已在途的旧请求成功/失败回调不会提前关闭熔断或延长冷却窗口。
 
 ## 楼栋地理配置与离线耗时矩阵（C-08 / FR-C-011）
 
