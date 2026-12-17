@@ -6,6 +6,7 @@ import cn.edu.cumt.campus.search.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.search.domain.model.AsrAudio;
 import cn.edu.cumt.campus.search.domain.model.AsrTranscript;
 import cn.edu.cumt.campus.search.domain.port.AsrPort;
+import cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ class AsrTranscriptionServiceTest {
     void setUp() {
         asrPort = mock(AsrPort.class);
         properties = new SearchProperties();
-        service = new AsrTranscriptionService(asrPort, properties);
+        service = new AsrTranscriptionService(asrPort, properties, new InMemoryProjectionCacheFactory());
         validAudio = wav(102_400); // 16 kHz mono 16-bit PCM -> 3200 ms
     }
 
@@ -147,6 +148,37 @@ class AsrTranscriptionServiceTest {
                 () -> service.transcribe(otherAudio, "audio/wav", "c.wav", "stu-1", "k-idem", "trace-3"));
         assertEquals(ErrorCode.CONFLICT, conflict.getErrorCode());
         assertEquals(40901, conflict.getErrorCode().getCode());
+    }
+
+    @Test
+    void idempotencyCacheIsBoundedAndEvictsOldEntries() {
+        properties.getAsr().setIdempotencyMaxEntries(16);
+        service = new AsrTranscriptionService(asrPort, properties, new InMemoryProjectionCacheFactory());
+        when(asrPort.transcribe(any(AsrAudio.class), anyString()))
+                .thenReturn(new AsrTranscript("明天S3教1楼有空座吗", 0.95, 3200));
+
+        for (int i = 0; i < 16; i++) {
+            service.transcribe(validAudio, "audio/wav", "a.wav", "stu-1", "k-bound-" + i, "trace-" + i);
+        }
+        verify(asrPort, times(16)).transcribe(any(AsrAudio.class), anyString());
+
+        // 达到上限后写入第 17 个键：无可清理过期项时淘汰旧条目，缓存规模保持有界。
+        service.transcribe(validAudio, "audio/wav", "a.wav", "stu-1", "k-bound-16", "trace-16");
+        service.transcribe(validAudio, "audio/wav", "a.wav", "stu-1", "k-bound-0", "trace-17");
+        verify(asrPort, times(18)).transcribe(any(AsrAudio.class), anyString());
+    }
+
+    @Test
+    void idempotencyCacheDisabledWhenTtlZero() {
+        properties.getAsr().setIdempotencyTtlSeconds(0);
+        service = new AsrTranscriptionService(asrPort, properties, new InMemoryProjectionCacheFactory());
+        when(asrPort.transcribe(any(AsrAudio.class), anyString()))
+                .thenReturn(new AsrTranscript("明天S3教1楼有空座吗", 0.95, 3200));
+
+        service.transcribe(validAudio, "audio/wav", "a.wav", "stu-1", "k-no-cache", "trace-1");
+        service.transcribe(validAudio, "audio/wav", "a.wav", "stu-1", "k-no-cache", "trace-2");
+
+        verify(asrPort, times(2)).transcribe(any(AsrAudio.class), anyString());
     }
 
     @Test

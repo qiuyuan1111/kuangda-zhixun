@@ -133,6 +133,17 @@ class AmapGeoAdapterTest {
     }
 
     @Test
+    void geocodeSendsConfiguredCityAndAddressPrefixToAvoidOffCampusMatch() {
+        properties.getGeo().setGeocodeCity("徐州");
+        properties.getGeo().setGeocodeCityLimit(true);
+        properties.getGeo().setGeocodeAddressPrefix("中国矿业大学");
+        assertTrue(adapter.geocode("教1楼", "t-prefix").isPresent());
+        assertEquals("中国矿业大学教1楼", queries.get(0).get("address"));
+        assertEquals("徐州", queries.get(0).get("city"));
+        assertEquals("true", queries.get(0).get("citylimit"));
+    }
+
+    @Test
     void geocodeDegradesToEmptyWhenNoResultQuotaExceededBadLocationOrTimeout() {
         assertTrue(adapter.geocode("无结果楼", null).isEmpty());
         assertTrue(adapter.geocode("配额耗尽楼", null).isEmpty());

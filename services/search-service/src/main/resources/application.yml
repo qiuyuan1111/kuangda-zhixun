@@ -21,7 +21,7 @@ campus:
       monitor-base-url: ${UPSTREAM_MONITOR_URL:http://127.0.0.1:8082}
       governance-base-url: ${UPSTREAM_GOVERNANCE_URL:http://127.0.0.1:8085}
       service-token: ${UPSTREAM_SERVICE_TOKEN:}
-      connect-timeout-ms: ${UPSTREAM_CONNECT_TIMEOUT_MS:2000}
+      connect-timeout-ms: ${UPSTREAM_CONNECT_TIMEOUT_MS:200}
       read-timeout-ms: ${UPSTREAM_READ_TIMEOUT_MS:3000}
     monitor:
       # 与 FR-C-003 默认 T=90 秒对齐（R10，可由外部配置覆盖）
@@ -65,6 +65,7 @@ campus:
       connect-timeout-ms: ${ASR_CONNECT_TIMEOUT_MS:200}
       request-timeout-ms: ${ASR_REQUEST_TIMEOUT_MS:1500}
       idempotency-ttl-seconds: ${ASR_IDEMPOTENCY_TTL_SECONDS:600}
+      idempotency-max-entries: ${ASR_IDEMPOTENCY_MAX_ENTRIES:1024}
       confidence-warning-threshold: ${ASR_CONFIDENCE_WARNING_THRESHOLD:0.60}
     geo:
       # C-08 高德地理编码与楼栋耗时矩阵离线预计算：密钥仅环境变量注入，在线查询不调用高德
@@ -72,6 +73,10 @@ campus:
       api-base-url: ${AMAP_API_BASE_URL:https://restapi.amap.com}
       api-key: ${AMAP_WEB_KEY:}
       geocode-path: ${AMAP_GEOCODE_PATH:/v3/geocode/geo}
+      # 可选城市/地址前缀，降低“教1楼”等通用楼名命中校外坐标风险
+      geocode-city: ${AMAP_GEOCODE_CITY:}
+      geocode-city-limit: ${AMAP_GEOCODE_CITY_LIMIT:true}
+      geocode-address-prefix: ${AMAP_GEOCODE_ADDRESS_PREFIX:}
       walking-path: ${AMAP_WALKING_PATH:/v3/direction/walking}
       bicycling-path: ${AMAP_BICYCLING_PATH:/v3/direction/bicycling}
       connect-timeout-ms: ${AMAP_CONNECT_TIMEOUT_MS:2000}

@@ -147,6 +147,50 @@ class TravelTimeMatrixPrecomputerTest {
     }
 
     @Test
+    void geocodeFailureReusesPreviousValidCoordinate() {
+        BuildingGeo oldB1 = new BuildingGeo("B1", "教1楼", "TEACHING",
+                new GeoCoordinate(117.0, 34.0), GeoSource.GEOCODED);
+        TravelTimeMatrix previous = new TravelTimeMatrix("old-version", Instant.parse("2026-12-16T19:30:00Z"),
+                List.of(oldB1), Map.of());
+        store.replace(previous);
+        resource.buildings = List.of(new BuildingBrief("B1", "教1楼", "TEACHING"));
+        geocoding.results.put("教1楼", Optional.empty());
+
+        TravelTimeMatrix matrix = precomputer.recompute("t-reuse").orElseThrow();
+        BuildingGeo b1 = matrix.findBuilding("B1").orElseThrow();
+        assertEquals(oldB1.coordinate(), b1.coordinate(), "地理编码短暂失败时复用上一版有效坐标");
+        assertEquals(GeoSource.GEOCODED, b1.source());
+    }
+
+    @Test
+    void allRouteLegsFallbackKeepsPreviousValidMatrix() {
+        GeoCoordinate c1 = new GeoCoordinate(117.0, 34.0);
+        GeoCoordinate c2 = new GeoCoordinate(117.01, 34.0);
+        BuildingGeo oldB1 = new BuildingGeo("B1", "教1楼", "TEACHING", c1, GeoSource.GEOCODED);
+        BuildingGeo oldB2 = new BuildingGeo("B2", "博学楼", "TEACHING", c2, GeoSource.GEOCODED);
+        Map<cn.edu.cumt.campus.search.domain.model.TravelTimeMatrixKey, TravelLeg> oldLegs = new HashMap<>();
+        for (TravelMode mode : TravelMode.values()) {
+            oldLegs.put(new cn.edu.cumt.campus.search.domain.model.TravelTimeMatrixKey("B1", "B2", mode),
+                    new TravelLeg(300, TravelTimeSource.ROUTE));
+            oldLegs.put(new cn.edu.cumt.campus.search.domain.model.TravelTimeMatrixKey("B2", "B1", mode),
+                    new TravelLeg(280, TravelTimeSource.ROUTE));
+        }
+        TravelTimeMatrix previous = new TravelTimeMatrix("old-version", Instant.parse("2026-12-16T19:30:00Z"),
+                List.of(oldB1, oldB2), oldLegs);
+        store.replace(previous);
+        resource.buildings = List.of(
+                new BuildingBrief("B1", "教1楼", "TEACHING"),
+                new BuildingBrief("B2", "博学楼", "TEACHING"));
+        geocoding.results.put("教1楼", Optional.of(c1));
+        geocoding.results.put("博学楼", Optional.of(c2));
+
+        TravelTimeMatrix matrix = precomputer.recompute("t-all-fallback").orElseThrow();
+        assertEquals("old-version", matrix.version(), "全部路径降级且上一版有有效 ROUTE 时保留旧矩阵");
+        assertEquals(Optional.of(new TravelLeg(300, TravelTimeSource.ROUTE)),
+                matrix.findLeg("B1", "B2", TravelMode.WALK));
+    }
+
+    @Test
     void startupPrecomputeOnlyWhenEnabled() {
         resource.buildings = List.of(new BuildingBrief("B1", "教1楼", "TEACHING"));
         geocoding.results.put("教1楼", Optional.of(new GeoCoordinate(117.0, 34.0)));

@@ -107,8 +107,18 @@ public class TravelTimeMatrixPrecomputer {
             }
 
             List<BuildingGeo> buildingGeos = new ArrayList<>();
+            TravelTimeMatrix previous = matrixStore.current().orElse(null);
+            Map<String, BuildingGeo> previousBuildings = new LinkedHashMap<>();
+            if (previous != null) {
+                for (BuildingGeo old : previous.buildings()) {
+                    if (old != null && old.buildingId() != null) {
+                        previousBuildings.putIfAbsent(old.buildingId(), old);
+                    }
+                }
+            }
             for (BuildingBrief brief : uniqueBuildings.values()) {
-                buildingGeos.add(resolveBuildingGeo(brief, geo, effectiveTraceId));
+                buildingGeos.add(resolveBuildingGeo(
+                        brief, geo, effectiveTraceId, previousBuildings.get(brief.buildingId())));
             }
 
             Map<TravelTimeMatrixKey, TravelLeg> legs = new LinkedHashMap<>();
@@ -146,6 +156,12 @@ public class TravelTimeMatrixPrecomputer {
                 }
             }
 
+            if (previous != null && previousRouteLegs(previous) > 0 && routeLegs == 0 && estimatedLegs > 0) {
+                log.warn("travel_matrix_recompute_kept_previous traceId={} reason=ALL_ROUTE_LEGS_FALLBACK previousVersion={}",
+                        effectiveTraceId, previous.version());
+                return Optional.of(previous);
+            }
+
             Instant now = Instant.now();
             TravelTimeMatrix matrix = new TravelTimeMatrix(
                     "matrix-" + now.toEpochMilli(),
@@ -171,7 +187,8 @@ public class TravelTimeMatrixPrecomputer {
 
     private BuildingGeo resolveBuildingGeo(BuildingBrief brief,
                                            SearchProperties.Geo geo,
-                                           String traceId) {
+                                           String traceId,
+                                           BuildingGeo previous) {
         Optional<GeoCoordinate> manual = parseManualCoordinate(geo.getManualCoordinates(), brief.buildingId());
         if (manual.isPresent()) {
             return new BuildingGeo(brief.buildingId(), brief.buildingName(), brief.buildingType(),
@@ -189,8 +206,23 @@ public class TravelTimeMatrixPrecomputer {
             return new BuildingGeo(brief.buildingId(), brief.buildingName(), brief.buildingType(),
                     geocoded.get(), GeoSource.GEOCODED);
         }
+        if (previous != null && previous.hasCoordinate()) {
+            log.warn("geocode_reused_previous traceId={} buildingId={} source={}",
+                    traceId, brief.buildingId(), previous.source());
+            return new BuildingGeo(brief.buildingId(), brief.buildingName(), brief.buildingType(),
+                    previous.coordinate(), previous.source());
+        }
         return new BuildingGeo(brief.buildingId(), brief.buildingName(), brief.buildingType(),
                 null, GeoSource.MISSING);
+    }
+
+    private static long previousRouteLegs(TravelTimeMatrix previous) {
+        if (previous == null || previous.legs() == null) {
+            return 0;
+        }
+        return previous.legs().values().stream()
+                .filter(leg -> leg != null && leg.source() == TravelTimeSource.ROUTE && leg.durationSeconds() > 0)
+                .count();
     }
 
     private Optional<Integer> safeRouteSeconds(GeoCoordinate from,

@@ -11,11 +11,20 @@ import cn.edu.cumt.campus.search.domain.exception.AsrUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.AsrAudio;
 import cn.edu.cumt.campus.search.domain.model.AsrTranscript;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
+import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
+import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
+import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
+import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
+import cn.edu.cumt.campus.search.domain.model.SeatState;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentAuditRecord;
 import cn.edu.cumt.campus.search.domain.port.AsrPort;
+import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
+import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
 import cn.edu.cumt.campus.search.infrastructure.agent.DeterministicIntentParser;
 import cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory;
@@ -29,6 +38,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.mock.web.MockMultipartFile;
@@ -39,12 +49,16 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -91,8 +105,11 @@ class AsrVoiceSearchAcceptanceTest {
 
     private FakeAsrPort asrPort;
     private ResourceQueryPort resourceQueryPort;
+    private MonitorQueryPort monitorQueryPort;
+    private GovernanceQueryPort governanceQueryPort;
     private CandidateQueryService candidateQueryService;
     private AgentChatService agentChatService;
+    private AsrTranscriptionService asrService;
     private SearchProperties properties;
     private ObjectMapper objectMapper;
     private MockMvc mockMvc;
@@ -102,6 +119,8 @@ class AsrVoiceSearchAcceptanceTest {
     void setUp() {
         asrPort = new FakeAsrPort();
         resourceQueryPort = mock(ResourceQueryPort.class);
+        monitorQueryPort = mock(MonitorQueryPort.class);
+        governanceQueryPort = mock(GovernanceQueryPort.class);
         candidateQueryService = mock(CandidateQueryService.class);
         audits = new ArrayList<>();
         properties = new SearchProperties();
@@ -119,7 +138,7 @@ class AsrVoiceSearchAcceptanceTest {
         when(candidateQueryService.query(any(), anyString())).thenReturn(
                 new RoomListResult(List.of(top), 1, 20, 1, SORT_RULE, List.of()));
 
-        AsrTranscriptionService asrService = new AsrTranscriptionService(asrPort, properties);
+        asrService = new AsrTranscriptionService(asrPort, properties, new InMemoryProjectionCacheFactory());
         agentChatService = new AgentChatService(new DeterministicIntentParser(), resourceQueryPort,
                 candidateQueryService, properties, audits::add, new InMemoryProjectionCacheFactory());
 
@@ -127,10 +146,14 @@ class AsrVoiceSearchAcceptanceTest {
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
-        AsrController asrController = new AsrController(asrService, new UserRateLimiter(properties), properties);
-        AgentChatController agentController = new AgentChatController(agentChatService,
+        mockMvc = buildMvc(asrService, agentChatService);
+    }
+
+    private MockMvc buildMvc(AsrTranscriptionService asr, AgentChatService chat) {
+        AsrController asrController = new AsrController(asr, new UserRateLimiter(properties), properties);
+        AgentChatController agentController = new AgentChatController(chat,
                 new UserRateLimiter(properties), objectMapper);
-        mockMvc = MockMvcBuilders.standaloneSetup(asrController, agentController)
+        return MockMvcBuilders.standaloneSetup(asrController, agentController)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(objectMapper))
                 .addFilters(new SimpleBearerAuthFilter(properties, new ObjectMapper()))
@@ -182,7 +205,19 @@ class AsrVoiceSearchAcceptanceTest {
         String delta = byVoice.event("delta").data().get("text").asText();
         assertEquals("为你找到 J1 305，现在有 4 个可推荐空座。", delta, "文案数值逐项来自候选结果，零编造");
         assertFalse(delta.contains("5 个") || delta.contains("6 个"), "不得出现候选结果之外的座位数");
-        verify(candidateQueryService, times(2)).query(any(), eq(TRACE_ID));
+        ArgumentCaptor<CandidateQuery> queryCaptor = ArgumentCaptor.forClass(CandidateQuery.class);
+        verify(candidateQueryService, times(2)).query(queryCaptor.capture(), eq(TRACE_ID));
+        LocalDate expectedDate = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(1);
+        assertEquals(2, queryCaptor.getAllValues().size());
+        for (CandidateQuery query : queryCaptor.getAllValues()) {
+            assertEquals(expectedDate, query.date(), "语音确认文本解析的日期应为明天");
+            assertEquals("S3", query.slot(), "应解析出 S3 时段");
+            assertEquals("J1", query.building(), "教1楼应映射为楼栋 J1");
+            assertEquals(3, query.minFree(), "应解析至少 3 个空座");
+            assertEquals("FREE_DESC", query.sort());
+            assertEquals(1, query.page());
+            assertEquals(20, query.pageSize());
+        }
         assertTrue(audits.stream().anyMatch(a -> "AGENT_SEARCH".equals(a.action()) && "OK".equals(a.reason())));
     }
 
@@ -274,6 +309,68 @@ class AsrVoiceSearchAcceptanceTest {
         verify(candidateQueryService, never()).query(any(), anyString());
     }
 
+    /**
+     * TC-C-011 正常链路补充：确认后的转写文本经真实 CandidateQueryService + 假上游端口完成
+     * IF-C-01 解析/资格过滤/逐座计算，证明语音链路与文字查询共用同一候选计算，而非固定 Mock 返回。
+     */
+    @Test
+    void tcC011_confirmedTextQueryRunsRealCandidateCalculationWithParsedFilters() throws Exception {
+        LocalDate tomorrow = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(1);
+        when(resourceQueryPort.listRoomEligibility(eq(tomorrow), eq("S3"), eq("J1"), eq(TRACE_ID)))
+                .thenReturn(new EligibilitySnapshot(List.of(new RoomEligibility(
+                        "J1-305", "J1", "教1楼", 3, "305", "公用多媒体",
+                        RoomEligibility.AVAILABLE, null, false, "NTC-1", "RULE-1",
+                        "2026-12-17T08:00:00+08:00", "2026-12-17T22:00:00+08:00")),
+                        List.of(), "SNAP-1"));
+        when(resourceQueryPort.getOpeningSlotMapping(TRACE_ID)).thenReturn(OpeningSlotMapping.defaults());
+        when(monitorQueryPort.getLatestState("J1-305", TRACE_ID))
+                .thenReturn(Optional.of(freshFrame("J1-305", 4)));
+        when(governanceQueryPort.getRestrictionSnapshot("J1-305", 1, TRACE_ID))
+                .thenReturn(new RestrictionSnapshot("J1-305", 1, 1, List.of()));
+
+        CandidateQueryService realCandidateService = new CandidateQueryService(
+                resourceQueryPort, monitorQueryPort, governanceQueryPort, properties,
+                new InMemoryProjectionCacheFactory());
+        AgentChatService realChatService = new AgentChatService(new DeterministicIntentParser(),
+                resourceQueryPort, realCandidateService, properties, audits::add,
+                new InMemoryProjectionCacheFactory());
+        try {
+            MockMvc realMvc = buildMvc(asrService, realChatService);
+            MvcResult asrResult = uploadWav(validWav(), "tc011-real-asr");
+            assertEquals(200, asrResult.getResponse().getStatus());
+            String confirmed = objectMapper.readTree(asrResult.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                    .get("data").get("text").asText();
+
+            SseStream voice = chat(realMvc, confirmed, "tc011-real-session", "tc011-real-voice");
+            SseStream text = chat(realMvc, TRANSCRIPT, "tc011-real-session", "tc011-real-text");
+
+            assertEquals(List.of("session", "delta", "candidates", "done"), voice.names());
+            assertEquals(text.event("candidates").data().get("items"),
+                    voice.event("candidates").data().get("items"));
+            JsonNode items = voice.event("candidates").data().get("items");
+            assertEquals(1, items.size());
+            assertEquals("J1-305", items.get(0).get("roomId").asText());
+            assertEquals(4, items.get(0).get("recommendableFree").asInt());
+            assertEquals("为你找到 J1 305，现在有 4 个可推荐空座。",
+                    voice.event("delta").data().get("text").asText());
+            verify(resourceQueryPort, times(1)).listRoomEligibility(tomorrow, "S3", "J1", TRACE_ID);
+            verify(monitorQueryPort, times(1)).getLatestState("J1-305", TRACE_ID);
+            verify(governanceQueryPort, times(1)).getRestrictionSnapshot("J1-305", 1, TRACE_ID);
+        } finally {
+            realChatService.close();
+            realCandidateService.close();
+        }
+    }
+
+    private static MonitorFrame freshFrame(String roomId, int available) {
+        List<SeatState> seats = new ArrayList<>();
+        for (int i = 0; i < available; i++) {
+            seats.add(new SeatState("POS-" + i, SeatState.AVAILABLE, true));
+        }
+        seats.add(new SeatState("POS-OCC", SeatState.OCCUPIED, true));
+        return new MonitorFrame(roomId, 1, Instant.now().minusSeconds(5), seats);
+    }
+
     private MvcResult uploadWav(byte[] wav, String idempotencyKey) throws Exception {
         return uploadBytes(wav, idempotencyKey);
     }
@@ -290,10 +387,14 @@ class AsrVoiceSearchAcceptanceTest {
     }
 
     private SseStream chat(String message, String sessionId, String idempotencyKey) throws Exception {
+        return chat(mockMvc, message, sessionId, idempotencyKey);
+    }
+
+    private SseStream chat(MockMvc mvc, String message, String sessionId, String idempotencyKey) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("message", message);
         body.put("anonymousSessionId", sessionId);
-        MvcResult result = mockMvc.perform(post("/api/v1/search/agent/chat")
+        MvcResult result = mvc.perform(post("/api/v1/search/agent/chat")
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("Authorization", "Bearer " + STUDENT_TOKEN)
                         .header("Idempotency-Key", idempotencyKey)
@@ -303,7 +404,7 @@ class AsrVoiceSearchAcceptanceTest {
                 .andExpect(header().string("Content-Type", "text/event-stream;charset=UTF-8"))
                 .andReturn();
         result.getAsyncResult(5000);
-        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+        mvc.perform(asyncDispatch(result)).andExpect(status().isOk());
         String raw = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
         String contentType = result.getResponse().getContentType();
         return parseStream(raw, contentType);

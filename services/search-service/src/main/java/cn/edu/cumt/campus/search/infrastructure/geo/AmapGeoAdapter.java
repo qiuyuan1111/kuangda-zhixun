@@ -35,6 +35,9 @@ public class AmapGeoAdapter implements GeocodingPort, TravelRoutePort {
 
     private final SearchProperties properties;
     private final ObjectMapper objectMapper;
+    private volatile RestClient cachedClient;
+    private volatile int clientConnectTimeoutMs = -1;
+    private volatile int clientReadTimeoutMs = -1;
 
     public AmapGeoAdapter(SearchProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
@@ -48,9 +51,15 @@ public class AmapGeoAdapter implements GeocodingPort, TravelRoutePort {
             return Optional.empty();
         }
         try {
+            String prefix = geo.getGeocodeAddressPrefix() == null ? "" : geo.getGeocodeAddressPrefix().trim();
+            String address = prefix.isEmpty() ? buildingName : prefix + buildingName;
             String url = trimTrailingSlash(geo.getApiBaseUrl()) + normalizePath(geo.getGeocodePath())
                     + "?key=" + enc(geo.getApiKey())
-                    + "&address=" + enc(buildingName);
+                    + "&address=" + enc(address);
+            String city = geo.getGeocodeCity() == null ? "" : geo.getGeocodeCity().trim();
+            if (!city.isEmpty()) {
+                url += "&city=" + enc(city) + "&citylimit=" + (geo.isGeocodeCityLimit() ? "true" : "false");
+            }
             JsonNode root = get(url, geo, traceId);
             if (root == null || !"1".equals(root.path("status").asText())) {
                 log.warn("amap_geocode_degraded buildingName={} reason=STATUS_NOT_OK", buildingName);
@@ -113,10 +122,7 @@ public class AmapGeoAdapter implements GeocodingPort, TravelRoutePort {
     }
 
     private JsonNode get(String url, SearchProperties.Geo geo, String traceId) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(Math.max(1, geo.getConnectTimeoutMs())));
-        factory.setReadTimeout(Duration.ofMillis(Math.max(1, geo.getReadTimeoutMs())));
-        RestClient client = RestClient.builder().requestFactory(factory).build();
+        RestClient client = client(geo);
         RestClient.RequestHeadersSpec<?> request = client.get().uri(URI.create(url));
         if (traceId != null && !traceId.isBlank()) {
             request.header("X-Trace-Id", traceId);
@@ -129,6 +135,26 @@ public class AmapGeoAdapter implements GeocodingPort, TravelRoutePort {
             throw ex;
         } catch (Exception ex) {
             throw new IllegalStateException("AMap 响应解析失败", ex);
+        }
+    }
+
+    private RestClient client(SearchProperties.Geo geo) {
+        int connect = Math.max(1, geo.getConnectTimeoutMs());
+        int read = Math.max(1, geo.getReadTimeoutMs());
+        RestClient current = cachedClient;
+        if (current != null && clientConnectTimeoutMs == connect && clientReadTimeoutMs == read) {
+            return current;
+        }
+        synchronized (this) {
+            if (cachedClient == null || clientConnectTimeoutMs != connect || clientReadTimeoutMs != read) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(Duration.ofMillis(connect));
+                factory.setReadTimeout(Duration.ofMillis(read));
+                cachedClient = RestClient.builder().requestFactory(factory).build();
+                clientConnectTimeoutMs = connect;
+                clientReadTimeoutMs = read;
+            }
+            return cachedClient;
         }
     }
 

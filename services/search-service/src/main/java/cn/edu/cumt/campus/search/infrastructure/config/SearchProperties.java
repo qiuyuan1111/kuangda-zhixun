@@ -140,7 +140,7 @@ public class SearchProperties {
         private String monitorBaseUrl = "http://127.0.0.1:8082";
         private String governanceBaseUrl = "http://127.0.0.1:8085";
         private String serviceToken = "";
-        private int connectTimeoutMs = 2000;
+        private int connectTimeoutMs = 200;
         private int readTimeoutMs = 3000;
 
         public String getResourceBaseUrl() {
@@ -341,6 +341,7 @@ public class SearchProperties {
         private int connectTimeoutMs = 200;
         private int requestTimeoutMs = 1_500;
         private int idempotencyTtlSeconds = 600;
+        private int idempotencyMaxEntries = 1024;
         private double confidenceWarningThreshold = 0.60;
 
         public String getProvider() {
@@ -421,6 +422,14 @@ public class SearchProperties {
 
         public void setIdempotencyTtlSeconds(int idempotencyTtlSeconds) {
             this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public int getIdempotencyMaxEntries() {
+            return idempotencyMaxEntries;
+        }
+
+        public void setIdempotencyMaxEntries(int idempotencyMaxEntries) {
+            this.idempotencyMaxEntries = idempotencyMaxEntries;
         }
 
         public double getConfidenceWarningThreshold() {
@@ -508,6 +517,10 @@ public class SearchProperties {
         private String apiBaseUrl = "https://restapi.amap.com";
         private String apiKey = "";
         private String geocodePath = "/v3/geocode/geo";
+        /** 可选：限定地理编码城市（如“徐州”）与地址前缀，减少通用楼名命中校外坐标。 */
+        private String geocodeCity = "";
+        private boolean geocodeCityLimit = true;
+        private String geocodeAddressPrefix = "";
         private String walkingPath = "/v3/direction/walking";
         private String bicyclingPath = "/v3/direction/bicycling";
         private int connectTimeoutMs = 2000;
@@ -549,6 +562,30 @@ public class SearchProperties {
 
         public void setGeocodePath(String geocodePath) {
             this.geocodePath = geocodePath;
+        }
+
+        public String getGeocodeCity() {
+            return geocodeCity;
+        }
+
+        public void setGeocodeCity(String geocodeCity) {
+            this.geocodeCity = geocodeCity;
+        }
+
+        public boolean isGeocodeCityLimit() {
+            return geocodeCityLimit;
+        }
+
+        public void setGeocodeCityLimit(boolean geocodeCityLimit) {
+            this.geocodeCityLimit = geocodeCityLimit;
+        }
+
+        public String getGeocodeAddressPrefix() {
+            return geocodeAddressPrefix;
+        }
+
+        public void setGeocodeAddressPrefix(String geocodeAddressPrefix) {
+            this.geocodeAddressPrefix = geocodeAddressPrefix;
         }
 
         public String getWalkingPath() {
