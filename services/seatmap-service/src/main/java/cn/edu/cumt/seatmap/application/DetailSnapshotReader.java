@@ -80,6 +80,10 @@ public final class DetailSnapshotReader implements SeatMapQuery.SnapshotReader {
                 return Denial.LAYOUT_CONFLICT;
             }
             var states = projection.read(layout);
+            now = clock.instant();
+            if (!now.isBefore(eligible.validTo().toInstant())) {
+                return Denial.ROOM_UNAVAILABLE;
+            }
             var positions = new HashMap<String, String>();
             var seats = new ArrayList<Seat>(layout.capacity());
             SeatObservation latest = null;
@@ -105,7 +109,7 @@ public final class DetailSnapshotReader implements SeatMapQuery.SnapshotReader {
                     latest == null ? null : Source.valueOf(latest.source()),
                     latest == null ? null : utc(latest.lastValid()), invalid, false, seats);
             String pageId = randomKey("pg_");
-            Duration remaining = Duration.between(clock.instant(), eligible.validTo().toInstant());
+            Duration remaining = Duration.between(now, eligible.validTo().toInstant());
             if (remaining.toMillis() <= 0) {
                 return Denial.ROOM_UNAVAILABLE;
             }

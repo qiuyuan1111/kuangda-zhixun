@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -135,6 +136,84 @@ class DetailSnapshotReaderTest {
         assertThat(read(SLOT.validTo().toInstant())).isEqualTo(Denial.ROOM_UNAVAILABLE);
         assertThat(catalogCalls).isZero();
         assertThat(issued).isZero();
+    }
+
+    @Test
+    void refreshedClockAfterProjectionMarksCrossedLimitExpired() {
+        Instant capture = NOW;
+        var clock = new MutableTestClock(NOW.plusSeconds(90).minusMillis(100));
+        rows = Map.of("internal", new SeatObservation(State.FREE, "LIVE", capture, true, null, null, false));
+        var reader = reader(clock, () -> clock.set(NOW.plusSeconds(90).plusMillis(200)));
+        var detail = ((DetailPage) reader.read(STUDENT, SLOT, null, UUID.randomUUID())).detail();
+        assertThat(detail.seats().getFirst().displayState()).isEqualTo(DisplayState.UNCONFIRMED);
+        assertThat(detail.invalid()).isNotNull();
+        assertThat(detail.invalid().type()).isEqualTo(InvalidType.STALE);
+        assertThat(detail.invalid().since().toInstant()).isEqualTo(capture.plusSeconds(90));
+    }
+
+    @Test
+    void refreshedClockAfterProjectionAcceptsFrameWrittenDuringQuery() {
+        Instant newFrame = NOW.plusSeconds(1);
+        var clock = new MutableTestClock(NOW);
+        rows = Map.of("internal", new SeatObservation(State.FREE, "LIVE", newFrame, true, null, null, false));
+        var reader = reader(clock, () -> clock.set(NOW.plusSeconds(2)));
+        var detail = ((DetailPage) reader.read(STUDENT, SLOT, null, UUID.randomUUID())).detail();
+        assertThat(detail.seats().getFirst().displayState()).isEqualTo(DisplayState.FREE);
+        assertThat(detail.latestCaptureTime().toInstant()).isEqualTo(newFrame);
+        assertThat(detail.source().name()).isEqualTo("LIVE");
+        assertThat(detail.invalid()).isNull();
+    }
+
+    @Test
+    void rechecksSlotExpiryAfterProjectionRead() {
+        var clock = new MutableTestClock(NOW);
+        rows = Map.of("internal", new SeatObservation(State.FREE, "LIVE", NOW, true, null, null, false));
+        var reader = reader(clock, () -> clock.set(SLOT.validTo().toInstant()));
+        assertThat(reader.read(STUDENT, SLOT, null, UUID.randomUUID())).isEqualTo(Denial.ROOM_UNAVAILABLE);
+        assertThat(issued).isZero();
+    }
+
+    private DetailSnapshotReader reader(Clock clock, Runnable duringProjection) {
+        return new DetailSnapshotReader((eligible, trace) -> {
+            catalogCalls++;
+            return resources;
+        }, layout -> {
+            reads++;
+            duringProjection.run();
+            return rows;
+        }, (id, student, eligible, version, positions, remaining) -> {
+            issued++;
+            assertThat(positions.values()).containsExactly("internal");
+            assertThat(version).isEqualTo(2);
+            return storeWorks;
+        }, clock);
+    }
+
+    private static final class MutableTestClock extends Clock {
+        private Instant current;
+
+        MutableTestClock(Instant start) {
+            this.current = start;
+        }
+
+        void set(Instant value) {
+            this.current = value;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
     }
 
     @Test
