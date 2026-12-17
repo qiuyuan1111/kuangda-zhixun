@@ -35,6 +35,8 @@ public final class WavAudioPolicy {
         int formatTag = -1;
         int channels = -1;
         int sampleRate = -1;
+        long byteRate = -1;
+        int blockAlign = -1;
         int bitsPerSample = -1;
         long dataSize = -1;
 
@@ -53,6 +55,8 @@ public final class WavAudioPolicy {
                 formatTag = readLe16(bytes, (int) bodyStart);
                 channels = readLe16(bytes, (int) bodyStart + 2);
                 sampleRate = (int) readLe32(bytes, (int) bodyStart + 4);
+                byteRate = readLe32(bytes, (int) bodyStart + 8);
+                blockAlign = readLe16(bytes, (int) bodyStart + 12);
                 bitsPerSample = readLe16(bytes, (int) bodyStart + 14);
                 fmtFound = true;
             } else if ("data".equals(chunkId)) {
@@ -86,7 +90,16 @@ public final class WavAudioPolicy {
             throw badRequest("音频为空或不可解码");
         }
         int bytesPerSample = bitsPerSample / 8;
-        long byteRate = (long) sampleRate * channels * bytesPerSample;
+        long frameBytes = (long) channels * bytesPerSample;
+        if (blockAlign != frameBytes) {
+            throw badRequest("音频块对齐非法或不可解码");
+        }
+        if (byteRate != (long) sampleRate * frameBytes) {
+            throw badRequest("音频字节率非法或不可解码");
+        }
+        if (dataSize % frameBytes != 0) {
+            throw badRequest("音频数据长度不足一个完整 PCM 采样帧，无法解码");
+        }
         long durationMs = (long) Math.ceil(dataSize * 1000.0 / byteRate);
         if (durationMs <= 0) {
             throw badRequest("音频为空或不可解码");
