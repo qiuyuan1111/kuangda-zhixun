@@ -52,6 +52,9 @@ campus:
       session-ttl-seconds: ${AGENT_SESSION_TTL_SECONDS:600}
       idempotency-ttl-seconds: ${AGENT_IDEMPOTENCY_TTL_SECONDS:600}
       parse-qps: ${AGENT_PARSE_QPS:50}
+      # 连续超时/不可用达到阈值后熔断快速回退，冷却窗口后只放行单个半开探测
+      parse-circuit-failure-threshold: ${AGENT_PARSE_CIRCUIT_FAILURE_THRESHOLD:3}
+      parse-circuit-open-ms: ${AGENT_PARSE_CIRCUIT_OPEN_MS:30000}
       service-version: ${AGENT_SERVICE_VERSION:1.0.0}
     asr:
       # IF-C-03 普通话语音转写：默认 HTTP 适配器，地址为空时按 50301 回退；api-key 仅环境变量注入

@@ -104,6 +104,12 @@ class AgentChatServiceTest {
         service.close();
     }
 
+    private void rebuildService() {
+        service.close();
+        service = new AgentChatService(intentParser, resourceQuery, candidateQueryService,
+                properties, audits::add, new InMemoryProjectionCacheFactory());
+    }
+
     @Test
     void successFlowEmitsSessionDeltaCandidatesDoneWithDeterministicValues() {
         when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S3", "J1", 5));
@@ -245,6 +251,110 @@ class AgentChatServiceTest {
         AgentFallbackPayload fallback = (AgentFallbackPayload) events.get(1).payload();
         assertEquals(FallbackReason.LLM_TIMEOUT, fallback.reason());
         assertTrue(elapsedMs < 2000, "硬超时应立即回退，实际耗时 " + elapsedMs + "ms");
+    }
+
+    @Test
+    void repeatedParserTimeoutsOpenCircuitAndShortCircuitFollowingCalls() {
+        properties.getAgent().setParseTimeoutMs(80);
+        properties.getAgent().setParseCircuitFailureThreshold(1);
+        properties.getAgent().setParseCircuitOpenMs(30_000);
+        rebuildService();
+        when(intentParser.parse(anyString(), any())).thenAnswer(invocation -> {
+            try {
+                Thread.sleep(2500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return ParsedIntent.empty();
+        });
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少5个空座", null, "k-cb-1"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) first.get(1).payload()).reason());
+
+        long start = System.nanoTime();
+        List<AgentStreamEvent> second = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少6个空座", null, "k-cb-2"), OPERATOR, TRACE);
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.FALLBACK,
+                AgentEventName.DONE), names(second));
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) second.get(1).payload()).reason());
+        assertTrue(elapsedMs < 500, "熔断打开后应立即快速回退，实际耗时 " + elapsedMs + "ms");
+        verify(intentParser, times(1)).parse(anyString(), any());
+    }
+
+    @Test
+    void unavailableParserOpensCircuitWithUnavailableFallback() {
+        properties.getAgent().setParseCircuitFailureThreshold(1);
+        properties.getAgent().setParseCircuitOpenMs(30_000);
+        rebuildService();
+        when(intentParser.parse(anyString(), any()))
+                .thenThrow(new IntentParserUnavailableException("parser down"));
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少5个空座", null, "k-cbu-1"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_UNAVAILABLE,
+                ((AgentFallbackPayload) first.get(1).payload()).reason());
+
+        long start = System.nanoTime();
+        List<AgentStreamEvent> second = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少6个空座", null, "k-cbu-2"), OPERATOR, TRACE);
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+        assertEquals(FallbackReason.LLM_UNAVAILABLE,
+                ((AgentFallbackPayload) second.get(1).payload()).reason());
+        assertTrue(elapsedMs < 500, "不可用熔断后应立即快速回退，实际耗时 " + elapsedMs + "ms");
+        verify(intentParser, times(1)).parse(anyString(), any());
+    }
+
+    @Test
+    void circuitHalfOpenProbeSuccessClosesCircuit() throws Exception {
+        properties.getAgent().setParseTimeoutMs(60);
+        properties.getAgent().setParseCircuitFailureThreshold(1);
+        properties.getAgent().setParseCircuitOpenMs(40);
+        rebuildService();
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        when(intentParser.parse(anyString(), any())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                try {
+                    Thread.sleep(2500);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return ParsedIntent.empty();
+            }
+            return intent(TOMORROW, "S3", "J1", 5);
+        });
+        when(candidateQueryService.query(any(), eq(TRACE))).thenReturn(new RoomListResult(
+                List.of(candidate("r-305", "305", 7, StaleState.FRESH)),
+                1, 20, 1, "FREE_DESC", List.of()));
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少1个空座", null, "k-cbh-1"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) first.get(1).payload()).reason());
+
+        List<AgentStreamEvent> open = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少2个空座", null, "k-cbh-2"), OPERATOR, TRACE);
+        assertEquals(FallbackReason.LLM_TIMEOUT,
+                ((AgentFallbackPayload) open.get(1).payload()).reason());
+        assertEquals(1, calls.get());
+
+        Thread.sleep(70L);
+        List<AgentStreamEvent> probe = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少3个空座", null, "k-cbh-3"), OPERATOR, TRACE);
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.CANDIDATES, AgentEventName.DONE), names(probe));
+        assertEquals(2, calls.get(), "冷却结束后应放行一个半开探测");
+
+        List<AgentStreamEvent> afterClose = service.chat(
+                new AgentChatCommand("明天 S3 教1楼 至少4个空座", null, "k-cbh-4"), OPERATOR, TRACE);
+        assertEquals(3, calls.get(), "探测成功后熔断关闭，后续解析恢复正常");
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.CANDIDATES, AgentEventName.DONE), names(afterClose));
     }
 
     @Test

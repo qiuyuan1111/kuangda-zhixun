@@ -85,6 +85,7 @@ public class AgentChatService {
     private final ProjectionCache<String, SessionState> sessionCache;
     private final ProjectionCache<String, IdempotentResult> idempotencyCache;
     private final ExecutorService parserExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ParseCircuitBreaker parseCircuitBreaker;
     private final ConcurrentHashMap<String, Object> idempotencyLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> sessionLocks = new ConcurrentHashMap<>();
     private final Deque<Long> globalQpsWindow = new ArrayDeque<>();
@@ -105,6 +106,8 @@ public class AgentChatService {
         this.parseCache = cacheFactory.create(secondsToMillis(agent.getParseCacheTtlSeconds()), maxEntries);
         this.sessionCache = cacheFactory.create(secondsToMillis(agent.getSessionTtlSeconds()), maxEntries);
         this.idempotencyCache = cacheFactory.create(secondsToMillis(agent.getIdempotencyTtlSeconds()), maxEntries);
+        this.parseCircuitBreaker = new ParseCircuitBreaker(
+                agent.getParseCircuitFailureThreshold(), agent.getParseCircuitOpenMs());
     }
 
     @PreDestroy
@@ -468,28 +471,43 @@ public class AgentChatService {
     }
 
     private ParsedIntent parseWithTimeout(String message, AgentParseContext context) {
+        ParseCircuitBreaker.Decision decision = parseCircuitBreaker.acquire();
+        if (decision == ParseCircuitBreaker.Decision.REJECT_TIMEOUT) {
+            throw new ParseTimeoutException();
+        }
+        if (decision == ParseCircuitBreaker.Decision.REJECT_UNAVAILABLE) {
+            throw new IntentParserUnavailableException("语义解析熔断中，已降级回退普通筛选");
+        }
         long timeoutMs = Math.max(1, properties.getAgent().getParseTimeoutMs());
         Future<ParsedIntent> future = parserExecutor.submit(() -> intentParser.parse(message, context));
         try {
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            ParsedIntent parsed = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            parseCircuitBreaker.onSuccess();
+            return parsed;
         } catch (TimeoutException ex) {
             future.cancel(true);
+            parseCircuitBreaker.onTimeout();
             throw new ParseTimeoutException();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             future.cancel(true);
+            parseCircuitBreaker.onUnavailable();
             throw new IntentParserUnavailableException("槽位解析被中断", ex);
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause();
             if (cause instanceof IntentParserUnavailableException unavailable) {
+                parseCircuitBreaker.onUnavailable();
                 throw unavailable;
             }
             if (cause instanceof RuntimeException runtime) {
+                parseCircuitBreaker.onOtherFailure();
                 throw runtime;
             }
             if (cause instanceof Error error) {
+                parseCircuitBreaker.onOtherFailure();
                 throw error;
             }
+            parseCircuitBreaker.onUnavailable();
             throw new IntentParserUnavailableException("槽位解析失败", cause);
         }
     }
