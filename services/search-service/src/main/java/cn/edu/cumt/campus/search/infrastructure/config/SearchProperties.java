@@ -22,6 +22,7 @@ public class SearchProperties {
     private Asr asr = new Asr();
     private Geo geo = new Geo();
     private Nearby nearby = new Nearby();
+    private Sort sort = new Sort();
 
     public Auth getAuth() {
         return auth;
@@ -109,6 +110,14 @@ public class SearchProperties {
 
     public void setNearby(Nearby nearby) {
         this.nearby = nearby;
+    }
+
+    public Sort getSort() {
+        return sort;
+    }
+
+    public void setSort(Sort sort) {
+        this.sort = sort;
     }
 
     public static class Auth {
@@ -451,6 +460,12 @@ public class SearchProperties {
     }
 
     public static class Agent {
+        /** NFR-C-012 可替换意图解析器提供者：deterministic（默认）| llm 等外部适配器。 */
+        private String provider = "deterministic";
+        private String model = "";
+        private String modelVersion = "";
+        private String baseUrl = "";
+        private String apiKey = "";
         private int parseTimeoutMs = 3000;
         private int parseCacheTtlSeconds = 600;
         private int maxClarifyRounds = 2;
@@ -461,6 +476,46 @@ public class SearchProperties {
         /** 语义解析熔断：连续超时/不可用达到阈值后快速失败，冷却后放行单个半开探测。 */
         private int parseCircuitFailureThreshold = 3;
         private int parseCircuitOpenMs = 30_000;
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public String getModelVersion() {
+            return modelVersion;
+        }
+
+        public void setModelVersion(String modelVersion) {
+            this.modelVersion = modelVersion;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
 
         public int getParseTimeoutMs() {
             return parseTimeoutMs;
@@ -793,6 +848,22 @@ public class SearchProperties {
 
         public void setStaleTtlSeconds(int staleTtlSeconds) {
             this.staleTtlSeconds = staleTtlSeconds;
+        }
+    }
+
+    /**
+     * NFR-C-012 透明排序规则可替换配置：provider 选择 CandidateSortPort 实现，
+     * 契约冻结的 sort 枚举与 sortRule 文案不随 provider 变化。
+     */
+    public static class Sort {
+        private String provider = "default";
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
         }
     }
 }

@@ -13,7 +13,10 @@ import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.SeatState;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.model.SortOption;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
+import cn.edu.cumt.campus.search.domain.policy.CandidateSortPolicy;
+import cn.edu.cumt.campus.search.domain.port.CandidateSortPort;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -154,6 +158,58 @@ class CandidateQueryServiceTest {
         assertEquals("J1-305", loc.items().get(0).roomId());
         assertEquals("J1-306", loc.items().get(1).roomId());
         assertEquals("J2-201", loc.items().get(2).roomId());
+    }
+
+    @Test
+    void replacedSortPortChangesTieOrderWhileKeepingContractRuleText() {
+        resource.items = List.of(
+                room("J2-201", "J2", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-305", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.frames.put("J2-201", freshFrame("J2-201", 9));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 9));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 2));
+
+        // 替换排序规则：空座数降序不变（null 置末），仅同空座数并列改为 roomId 降序；契约 sortRule 文案不变。
+        CandidateSortPort replacedSort = new CandidateSortPort() {
+            @Override
+            public Comparator<RoomCandidate> comparator(SortOption option) {
+                return Comparator.comparing((RoomCandidate c) -> c.recommendableFree(),
+                                Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(RoomCandidate::roomId, Comparator.reverseOrder());
+            }
+
+            @Override
+            public List<RoomCandidate> sort(List<RoomCandidate> candidates, SortOption option) {
+                candidates.sort(comparator(option));
+                return candidates;
+            }
+
+            @Override
+            public List<RoomCandidate> annotate(List<RoomCandidate> sorted, SortOption option) {
+                return CandidateSortPolicy.annotate(sorted, option);
+            }
+
+            @Override
+            public String ruleText(SortOption option) {
+                return option.ruleText();
+            }
+        };
+        CandidateQueryService replacedService = new CandidateQueryService(resource, monitor, governance,
+                properties, new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory(),
+                replacedSort);
+
+        RoomListResult replaced = replacedService.query(query(null, 0, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(List.of("J2-201", "J1-305", "J1-306"),
+                replaced.items().stream().map(RoomCandidate::roomId).toList());
+        assertEquals(SortOption.FREE_DESC.ruleText(), replaced.sortRule());
+        assertTrue(replaced.items().get(0).sortRule().contains("空座数降序"));
+
+        // 默认实现仍按原并列规则 building/roomNo/roomId 升序，不受替换影响。
+        RoomListResult defaultResult = service.query(query(null, 0, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(List.of("J1-305", "J2-201", "J1-306"),
+                defaultResult.items().stream().map(RoomCandidate::roomId).toList());
     }
 
     @Test

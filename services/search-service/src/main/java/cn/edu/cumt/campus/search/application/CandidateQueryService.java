@@ -18,17 +18,19 @@ import cn.edu.cumt.campus.search.domain.model.SeatEvaluation;
 import cn.edu.cumt.campus.search.domain.model.SortOption;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
-import cn.edu.cumt.campus.search.domain.policy.CandidateSortPolicy;
-import cn.edu.cumt.campus.search.domain.policy.EligibilityPolicy;
-import cn.edu.cumt.campus.search.domain.policy.SeatAvailabilityPolicy;
-import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
+import cn.edu.cumt.campus.search.domain.port.CandidateSortPort;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.domain.policy.EligibilityPolicy;
+import cn.edu.cumt.campus.search.domain.policy.SeatAvailabilityPolicy;
+import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import cn.edu.cumt.campus.search.infrastructure.sort.DefaultCandidateSortPort;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -76,6 +78,7 @@ public class CandidateQueryService {
     private final MonitorQueryPort monitorQueryPort;
     private final GovernanceQueryPort governanceQueryPort;
     private final SearchProperties properties;
+    private final CandidateSortPort candidateSortPort;
     private final BoundedCallRunner callRunner;
     private final ProjectionCache<String, Timed<EligibilitySnapshot>> eligibilityCache;
     private final ProjectionCache<String, Timed<List<BuildingBrief>>> buildingCache;
@@ -96,10 +99,22 @@ public class CandidateQueryService {
                                  GovernanceQueryPort governanceQueryPort,
                                  SearchProperties properties,
                                  ProjectionCacheFactory cacheFactory) {
+        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, properties, cacheFactory,
+                new DefaultCandidateSortPort());
+    }
+
+    @Autowired
+    public CandidateQueryService(ResourceQueryPort resourceQueryPort,
+                                 MonitorQueryPort monitorQueryPort,
+                                 GovernanceQueryPort governanceQueryPort,
+                                 SearchProperties properties,
+                                 ProjectionCacheFactory cacheFactory,
+                                 CandidateSortPort candidateSortPort) {
         this.resourceQueryPort = resourceQueryPort;
         this.monitorQueryPort = monitorQueryPort;
         this.governanceQueryPort = governanceQueryPort;
         this.properties = properties;
+        this.candidateSortPort = candidateSortPort;
         this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
         SearchProperties.Cache cache = properties.getCache();
         int maxEntries = Math.max(16, cache.getMaxEntries());
@@ -224,14 +239,14 @@ public class CandidateQueryService {
         }
 
         SortOption sortOption = SortOption.parse(query.sort());
-        CandidateSortPolicy.sort(candidates, sortOption);
-        String sortRule = sortOption.ruleText();
+        candidateSortPort.sort(candidates, sortOption);
+        String sortRule = candidateSortPort.ruleText(sortOption);
 
         int total = candidates.size();
         long fromLong = ((long) query.page() - 1L) * (long) query.pageSize();
         int fromIndex = (int) Math.min(fromLong, total);
         int toIndex = (int) Math.min((long) fromIndex + query.pageSize(), total);
-        List<RoomCandidate> pageItems = CandidateSortPolicy.annotate(
+        List<RoomCandidate> pageItems = candidateSortPort.annotate(
                 candidates.subList(fromIndex, toIndex), sortOption);
 
         return new RoomListResult(pageItems, query.page(), query.pageSize(), total, sortRule, scopes);
