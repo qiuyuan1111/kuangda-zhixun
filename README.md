@@ -87,7 +87,9 @@ deploy/
 4. PR 模板必须填写 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`、负责人和目标分支层级；缺失或层级不匹配时评审应要求修改。
 5. 每个成员的 AI 开工前必须同步整个 `develop` 并通过本地未跟踪检查点查看上次同步以来所有成员（不只组长）的提交和改动，再将最新 `origin/develop` 合入本人 Feature 分支并重新读取规则、模板、契约和迁移；需要他人知晓的变更必须先经 PR 合入 `develop`，个人 Feature 分支的未合并提交不能作为他人的同步来源。
 
-### 集成窗口与共享变更
+### 集成窗口与共享变更（集成窗口暂缓执行）
+
+> 集成窗口暂缓执行：是否启用及具体时间由组长另行通知，当前不作为合并硬门禁。
 
 - Task/Story 分支合并入本人 Feature 分支可随时评审、合并，不受窗口限制。
 - 个人 Feature 分支合并到 `develop` 固定每半天一个窗口（具体时间由组长通知）；只合并已就绪的个人 Feature 分支。
@@ -108,9 +110,21 @@ deploy/
 | D 数字孪生 | Ye111ow | yayayay11（C） |
 | E 反馈与治理 | qiuyuan1111 | Ye111ow（D） |
 
-- 每人只审查轮值表中的被审查人 PR，不重复审查其他模块 PR；
-- 被审查人按评审意见修改后，只请求指定审查人复审；
+- 轮值审查是默认分工，用于避免重复审查；合并不强制要求批准人必须是轮值表中的指定人，任何非作者的合法 `APPROVED` 均可满足审查要求；
+- 被审查人按评审意见修改后，优先请求指定审查人复审；
 - 作者不得批准或合并自己的 PR。
+
+### 合并门禁（AI 合并原则）
+
+AI 被要求合并 PR 时必须逐项检查，全部通过才可合并；任一不通过就拒绝合并并列出阻塞项：
+
+- 分支目标符合 Task→Story/本人 Feature、Story→本人 Feature、个人 Feature→develop、develop→main（里程碑）层级；禁止 Task/Story→develop 和跨成员/跨模块 base；共享规则/模板 PR 可走快速通道，但不得夹带业务代码；契约/迁移/公共库变更需满足质量门禁和兼容性确认。
+- 至少 1 个非作者有效 `APPROVED`，无未处理 `CHANGES_REQUESTED`，所有 review thread resolved，批准绑定当前 head SHA；轮值审查是默认分工，不强制批准人必须是轮值指定人；作者不得批准或合并自己的 PR。
+- 当前 SHA 的 PL01/G02 质量门禁通过：代码、契约/生成 SDK 差异、SQL/Flyway 迁移验证、单元测试、静态扫描通过，无严重/致命问题；失败、空报告或冲突报告阻止合并；状态回传未接通时由评审人核对同一 SHA 报告并记录核对人和时间；合并产生新 SHA 后不得复用旧报告，须重新验证；兼容性未确认时停止合并，公共库/契约变更覆盖依赖服务。
+- PR 已同步目标分支最新提交且 mergeable clean；目标分支更新后先 rebase/merge 并重新评审/验证。
+- PR 字段（Feature/Story/Task、负责人、Issue、目标分支层级）完整且与 CodeArts 一致；diff 只包含本人模块目录及允许的测试/迁移，不含公共目录、凭据、设计文档或 zip；测试证据真实且对应当前 SHA。
+- Task/Story→Feature/Story 及个人 Feature→develop 用 squash；develop→main 用 merge commit 并打 tag；合并后删除临时分支，个人 Feature 分支保留，Feature→develop 合并后负责人尽快同步最新 develop。
+- 集成窗口暂缓，不按时间窗口拦截；执行合并不得使用管理员权限绕过保护或跳过评审，合并后报告新 SHA 和需补跑验证。
 
 开始任务：
 

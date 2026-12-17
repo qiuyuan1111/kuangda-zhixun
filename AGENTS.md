@@ -73,7 +73,7 @@
   - Task 分支：`feat/<模块>-<任务>`、`fix/<模块>-<任务>`、`docs/<主题>`、`test/<模块>-<任务>`；从所属 Story 分支创建，单 Task 的 Story 可直接从本人 Feature 分支创建；Task 分支只向所属 Story 分支或本人 Feature 分支提 PR，合并后删除。
 - 只有个人 Feature 分支可以向 `develop` 提 PR；禁止 Task/Story 分支直接向 `develop` 提 PR，禁止跨成员、跨模块 feature 分支互相作为 base。PR 目标分支必须符合上述父子关系。
 - 个人 Feature 分支向 `develop` 提 PR 前必须同步 `develop` 最新提交，PR 只能包含本人模块目录及对应测试/迁移，不得混入他人或其他模块提交；合并后先把 `origin/develop` 合并回本人 Feature 分支，再继续后续 Story，确保 5 个人的分层分支始终能通过 `develop` 对齐。
-- 集成窗口（每半天合并一次到 `develop`）：
+- 集成窗口（暂缓执行：是否启用及具体时间由组长另行通知，当前不作为合并硬门禁；以下为启用后的规则）：
   - Task/Story 分支合并入本人 Feature 分支可随时评审与合并，不受窗口限制。
   - 个人 Feature 分支合并到 `develop` 固定每半天一个窗口（具体时间由组长在组内通知）；只合并已就绪的个人 Feature 分支。
   - 窗口前至少 1 小时截止：拟合并的个人 Feature PR 必须已同步最新 `develop`、本模块构建/测试通过、评审通过且所有评审线程已解决；未就绪的顺延至下一窗口，不阻塞其他已就绪 PR。
@@ -83,7 +83,16 @@
 - Commit 信息：`feat(a): ...`、`fix(c): ...`、`docs(contract): ...`、`test(b): ...`。
 - 禁止直接推送 `main` 或 `develop`；所有改动通过 Pull Request 合入。
 - PR 必须填写 `.github/pull_request_template.md`，写明 `CodeArts Feature`、`CodeArts Story`、`CodeArts Task`、负责人、关联 Issue 和目标分支层级，并说明验证方式与影响范围；缺失或层级不匹配不得合并。
-- 审查轮值：`A → B → C → D → E → A`（箭头表示“审查人 → 被审查人”）。A(W1shBottle) 只审查 B(kangjia3483394779-code) 的 PR；B 只审查 C(yayayay11)；C 只审查 D(Ye111ow)；D 只审查 E(qiuyuan1111)；E 只审查 A(W1shBottle)。每人只审查轮值给自己的一个模块，不重复审查其他模块 PR；作者不得批准或合并自己的 PR，被审查人按意见修改后只请求对应审查人复审。
+- 审查轮值：`A → B → C → D → E → A`（箭头表示“审查人 → 被审查人”）。A(W1shBottle) 默认审查 B(kangjia3483394779-code) 的 PR；B 默认审查 C(yayayay11)；C 默认审查 D(Ye111ow)；D 默认审查 E(qiuyuan1111)；E 默认审查 A(W1shBottle)。轮值审查是默认分工，用于避免重复审查；合并不强制要求批准人必须是轮值表中的指定人，任何非作者的合法 `APPROVED` 均可满足审查要求；作者不得批准或合并自己的 PR，被审查人按意见修改后优先请求对应审查人复审。
+- 合并门禁（AI 合并 PR 必须逐项检查，全部通过才可合并）：
+  1. 分支与目标：只允许 Task→Story/本人 Feature、Story→本人 Feature、个人 Feature→develop、develop→main（里程碑）；禁止 Task/Story→develop、跨成员/跨模块 base、直接 push main/develop；共享规则/模板类独立 PR 可走快速通道合入 develop，但不得夹带业务代码；契约/迁移/公共库变更不属普通快速通道，须满足质量门禁与兼容性确认。
+  2. 审查：至少 1 个非作者的有效 `APPROVED`，且无未处理的 `CHANGES_REQUESTED`、所有 review thread 已 resolved；批准必须绑定当前 head SHA；轮值审查是默认分工，不强制要求批准人必须是轮值指定人；作者不得批准或合并自己的 PR。
+  3. 质量门禁：对 PR 当前 SHA 核对 PL01/G02 结果（代码、契约/生成 SDK 差异、SQL/Flyway 迁移验证、单元测试、静态扫描通过，无严重/致命问题）；失败、空报告或冲突报告阻止合并；GitHub 状态回传未接通时，由评审人核对同一 SHA 的 CodeArts 报告并在 PR 记录核对人和时间；合并产生新 SHA 后必须重新验证/按适用流程补跑，不得复用旧报告；兼容性未确认时停止合并，公共库/契约变更需覆盖依赖服务。
+  4. 同步与冲突：PR 必须已同步目标分支最新提交且 mergeable clean；目标分支更新后须先 rebase/merge，旧批准失效需重新评审/验证。
+  5. 信息与范围：PR 模板字段完整（Feature/Story/Task、负责人、关联 Issue、目标分支层级），与 CodeArts 层级一致；diff 只含本人模块目录及允许的测试/迁移，不含 `contracts/`、`libs/`、`gateway/`、`auth/`、`deploy/`、`.github/`、其他模块、凭据、设计文档或 zip；测试证据真实且对应当前 SHA。
+  6. 合并方式与清理：Task/Story→Feature/Story 及个人 Feature→develop 使用 squash；develop→main 使用 merge commit 并由组长打 tag；合并后删除临时 Task/Story/规则分支，个人 Feature 分支保留；Feature→develop 合并后负责人尽快把最新 `origin/develop` 合并回本人 Feature 分支。
+  7. 集成窗口暂缓：当前不按时间窗口拦截合并，是否启用及时间由组长另行通知。
+  8. 执行要求：任一检查不通过不得合并，须列出阻塞项和责任人；不得使用管理员权限绕过保护或跳过评审；被要求合并自己的 PR 时拒绝并让其他成员执行；合并后报告合并提交 SHA 和需补跑/重验事项。
 - 可以使用 AI 或命令行自动执行 clone、建分支、提交、推送和创建 PR；不得自动绕过评审，不得批准或合并自己的 PR，不得直接推送 `main`/`develop`。
 
 ## 7. CodeArts 任务与自动化边界
