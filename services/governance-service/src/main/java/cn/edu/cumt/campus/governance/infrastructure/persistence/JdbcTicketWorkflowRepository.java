@@ -4,7 +4,9 @@ import cn.edu.cumt.campus.governance.domain.AdminTicket;
 import cn.edu.cumt.campus.governance.domain.AdminTicketPage;
 import cn.edu.cumt.campus.governance.domain.AdminTicketSummary;
 import cn.edu.cumt.campus.governance.domain.RestrictionCaseRow;
+import cn.edu.cumt.campus.governance.domain.RestrictionItem;
 import cn.edu.cumt.campus.governance.domain.RestrictionRow;
+import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotState;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
@@ -401,6 +403,37 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
             throw new IllegalStateException("restriction_snapshot_state upsert failed");
         }
         return current;
+    }
+
+    @Override
+    public Optional<RestrictionSnapshotState> findSnapshotState(String roomId, long layoutVersion) {
+        List<RestrictionSnapshotState> rows = jdbcTemplate.query(
+                "SELECT snapshot_version, updated_at FROM restriction_snapshot_state "
+                        + "WHERE room_id = ? AND layout_version = ?",
+                (rs, rowNum) -> new RestrictionSnapshotState(
+                        rs.getLong("snapshot_version"),
+                        instant(rs, "updated_at")),
+                roomId, layoutVersion);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public List<RestrictionItem> findActiveRestrictions(String roomId, long layoutVersion) {
+        return jdbcTemplate.query("""
+                        SELECT room_id, pos_id, layout_version, restricted, reason, version, updated_at
+                        FROM seat_restriction
+                        WHERE room_id = ? AND layout_version = ? AND restricted = TRUE
+                        ORDER BY pos_id ASC
+                        """,
+                (rs, rowNum) -> new RestrictionItem(
+                        rs.getString("room_id"),
+                        rs.getString("pos_id"),
+                        rs.getLong("layout_version"),
+                        rs.getBoolean("restricted"),
+                        rs.getString("reason"),
+                        rs.getLong("version"),
+                        formatInstant(instant(rs, "updated_at"))),
+                roomId, layoutVersion);
     }
 
     @Override

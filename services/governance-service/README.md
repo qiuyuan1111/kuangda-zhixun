@@ -61,6 +61,16 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - 排序：按 `created_at DESC, ticket_no DESC` 稳定排序；支持分页并返回本人（或过滤后）总数。
 - 定位：冻结契约仅定义学生列表接口 IF-E-02，未定义学生端单条详情接口；本切片不新增契约外接口。
 
+## 已实现切片（US-E-005 / TASK-71279126）
+
+C/D 推荐限制同步快照（Issue #336）：
+
+- `GET /api/v1/governance/restrictions`（IF-E-03）：仅 `SERVICE_C`/`SERVICE_D` 可访问；按必填 `roomId`、`layoutVersion` 返回当前生效限制快照 `items[{roomId,posId,layoutVersion,restricted,reason,version,updatedAt}]`、`roomId`、`layoutVersion`、`snapshotVersion`、`asOf`。
+- 仅返回 `restricted=true` 的生效限制，已解除限制不返回；`items=[]` 表示已确认无生效限制。
+- 快照水位读取 `restriction_snapshot_state`，与核实（`verify`）和修复（`repair`）同事务递增；无快照水位记录时返回 `503/50301`，不得将未知视作无故障。
+- `restriction.changed` outbox 载荷的 `snapshotVersion` 与快照接口水位一致；核实/修复仍由既有管理员工单接口完成。
+- 本切片不包含 IF-E-05/IF-E-06 外部维修授权查询与维修回传（工作区详细设计注明 IF-E-06 可选、首版可延期），待后续任务/联调确认；测试占位新增 `test-service-c-token`/`test-service-d-token` 仅用于测试配置。
+
 ## 配置与验证
 
 本地需配置数据库、测试/运行令牌与上下文密钥，密钥与口令仅放在本机环境变量或系统凭据管理器中，不提交仓库：
