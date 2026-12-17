@@ -275,9 +275,10 @@ public class NearbySearchService {
             }
             CachedNearbySnapshot snapshot = outcome.snapshot();
             if (snapshot == null || !isSnapshotFresh(snapshot, resumedNow)) {
-                // 等待共享结果期间快照已过期：不得继续作为实测返回，按当前时间重算（令牌桶耗尽时走过载降级）。
+                // 等待共享结果期间快照已过期：不得继续作为实测返回，按当前时间重算（令牌桶耗尽时走过载降级）；
+                // 过期后的重算同样按 baseKey 单飞合并，避免多个等待者各自重算并覆盖会话结果。
                 return computeFreshAfterExpiredShared(query, start, byId, matrix, matrixFresh,
-                        resumedNow, traceId, versionVector, sessionKey, baseKey, freshCache);
+                        traceId, versionVector, sessionKey, baseKey, freshCache);
             }
             NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
             nearbySessionCache.put(sessionKey, new CachedSessionResult(result, resumedNow, snapshot.validUntil()));
@@ -339,23 +340,95 @@ public class NearbySearchService {
                                                         Map<String, BuildingBrief> byId,
                                                         TravelTimeMatrix matrix,
                                                         boolean matrixFresh,
-                                                        Instant now,
                                                         String traceId,
                                                         String versionVector,
                                                         String sessionKey,
                                                         String baseKey,
                                                         ProjectionCache<String, CachedNearbySnapshot> freshCache) {
-        NearbyOutcome outcome = computeWithGuard(
-                query, start, byId, matrix, matrixFresh, now, traceId, versionVector);
-        if (outcome.overloaded()) {
-            return resolveOverloadFallback(sessionKey, baseKey);
+        while (true) {
+            Instant now = clock.instant();
+            // 每个等待者恢复后先复查自己的会话结果：同一会话只应返回同一个 recommendId。
+            Optional<CachedSessionResult> replay = nearbySessionCache.get(sessionKey);
+            if (replay.isPresent() && isSessionReplayValid(replay.get(), now)) {
+                return replay.get().result();
+            }
+            Optional<CachedNearbySnapshot> freshBase = freshCache.get(baseKey);
+            if (freshBase.isPresent()) {
+                if (isSnapshotFresh(freshBase.get(), now)) {
+                    CachedNearbySnapshot snapshot = freshBase.get();
+                    NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+                    nearbySessionCache.put(sessionKey,
+                            new CachedSessionResult(result, now, snapshot.validUntil()));
+                    return result;
+                }
+                freshCache.remove(baseKey);
+            }
+
+            CompletableFuture<NearbyOutcome> created = new CompletableFuture<>();
+            CompletableFuture<NearbyOutcome> existing = inFlightNearby.putIfAbsent(baseKey, created);
+            if (existing != null) {
+                NearbyOutcome outcome = awaitNearby(existing);
+                Instant resumedNow = clock.instant();
+                if (outcome.overloaded()) {
+                    return resolveOverloadFallback(sessionKey, baseKey);
+                }
+                Optional<CachedSessionResult> replayAfter = nearbySessionCache.get(sessionKey);
+                if (replayAfter.isPresent() && isSessionReplayValid(replayAfter.get(), resumedNow)) {
+                    return replayAfter.get().result();
+                }
+                CachedNearbySnapshot snapshot = outcome.snapshot();
+                if (snapshot == null || !isSnapshotFresh(snapshot, resumedNow)) {
+                    // 可能仍是上一轮已完成的过期 future 尚未从 map 移除，让出后重试并使用当前时钟重新合并。
+                    Thread.yield();
+                    continue;
+                }
+                NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+                nearbySessionCache.put(sessionKey, new CachedSessionResult(result, resumedNow, snapshot.validUntil()));
+                return result;
+            }
+
+            try {
+                // 获得过期后重算权后，按当前时钟再次复查会话结果与基础缓存。
+                Instant claimNow = clock.instant();
+                Optional<CachedSessionResult> replayAfterClaim = nearbySessionCache.get(sessionKey);
+                if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), claimNow)) {
+                    CachedNearbySnapshot snapshot =
+                            snapshotFromSessionResult(replayAfterClaim.get(), versionVector);
+                    created.complete(NearbyOutcome.normal(snapshot));
+                    return replayAfterClaim.get().result();
+                }
+                Optional<CachedNearbySnapshot> baseAfterClaim = freshCache.get(baseKey);
+                if (baseAfterClaim.isPresent()) {
+                    CachedNearbySnapshot snapshot = baseAfterClaim.get();
+                    if (isSnapshotFresh(snapshot, claimNow)) {
+                        NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+                        nearbySessionCache.put(sessionKey,
+                                new CachedSessionResult(result, claimNow, snapshot.validUntil()));
+                        created.complete(NearbyOutcome.normal(snapshot));
+                        return result;
+                    }
+                    freshCache.remove(baseKey);
+                }
+                NearbyOutcome outcome = computeWithGuard(
+                        query, start, byId, matrix, matrixFresh, claimNow, traceId, versionVector);
+                if (outcome.overloaded()) {
+                    created.complete(outcome);
+                    return resolveOverloadFallback(sessionKey, baseKey);
+                }
+                CachedNearbySnapshot snapshot = outcome.snapshot();
+                freshCache.put(baseKey, snapshot);
+                nearbyStaleCache.put(baseKey, snapshot);
+                NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+                nearbySessionCache.put(sessionKey, new CachedSessionResult(result, claimNow, snapshot.validUntil()));
+                created.complete(outcome);
+                return result;
+            } catch (RuntimeException | Error ex) {
+                created.completeExceptionally(ex);
+                throw ex;
+            } finally {
+                inFlightNearby.remove(baseKey, created);
+            }
         }
-        CachedNearbySnapshot snapshot = outcome.snapshot();
-        freshCache.put(baseKey, snapshot);
-        nearbyStaleCache.put(baseKey, snapshot);
-        NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
-        nearbySessionCache.put(sessionKey, new CachedSessionResult(result, now, snapshot.validUntil()));
-        return result;
     }
 
     private List<Reach> orderedReaches(NearbyQuery query,
@@ -533,13 +606,15 @@ public class NearbySearchService {
             for (int i = 0; i < arrivalEligible.size(); i++) {
                 RoomEligibility room = arrivalEligible.get(i);
                 SeatEvaluation evaluation = evaluations.get(i);
-                if (evaluation.latestCaptureTime() != null) {
+                Integer freeSeatNow = evaluation.recommendableFree();
+                if (freeSeatNow != null && evaluation.latestCaptureTime() != null) {
+                    // 仅实测结果受 B 采集时刻 + freshThreshold 的有效时限约束；已降级为未知的过期帧
+                    // 本身不作为实测返回，不应把降级结果的有效期缩短到当前时刻之前导致同参数重复重算。
                     Instant captured = evaluation.latestCaptureTime().toInstant();
                     if (earliestCapture == null || captured.isBefore(earliestCapture)) {
                         earliestCapture = captured;
                     }
                 }
-                Integer freeSeatNow = evaluation.recommendableFree();
                 String basis = "REALTIME".equals(horizon) && freeSeatNow != null ? "MEASURED" : "HISTORICAL";
                 buildingItems.add(new NearbyRoomItem(
                         room.roomId(),

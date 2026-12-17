@@ -432,6 +432,56 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
+    void twoSameSessionWaitersRecomputeOnceAndReturnSameRecommendIdAfterSharedSnapshotExpires() throws Exception {
+        properties.getNearby().setRealtimeExpiresSeconds(5);
+        properties.getMonitor().setFreshThresholdSeconds(3);
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        factory.armPutBlockOnce("v2|nearby|");
+        NearbyQuery leaderQuery = new NearbyQuery("D1", arriveAt, null, false, "anon-wait-leader");
+        NearbyQuery followerQuery = new NearbyQuery("D1", arriveAt, null, false, "anon-wait-pair");
+        factory.watchPrefix("sess|v2|" + sha256("anon-wait-pair") + "|");
+
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            Future<NearbyResult> leaderFuture = pool.submit(() -> service.query(leaderQuery, TRACE));
+            assertTrue(factory.putBlocked.await(5, TimeUnit.SECONDS),
+                    "leader 计算出快照后应在写入基础缓存前暂停");
+            Future<NearbyResult> follower1 = pool.submit(() -> service.query(followerQuery, TRACE));
+            Future<NearbyResult> follower2 = pool.submit(() -> service.query(followerQuery, TRACE));
+            assertTrue(factory.twoFollowersSeen.await(5, TimeUnit.SECONDS),
+                    "两个同会话请求均应读取会话缓存后进入单飞等待");
+            Thread.sleep(80);
+
+            // leader 快照 generatedAt=04:00:00、validUntil=04:00:05；两个等待者同时恢复前推进到 04:00:10。
+            clock.advance(Duration.ofSeconds(10));
+            factory.putRelease.countDown();
+            NearbyResult leaderResult = leaderFuture.get(5, TimeUnit.SECONDS);
+            NearbyResult result1 = follower1.get(5, TimeUnit.SECONDS);
+            NearbyResult result2 = follower2.get(5, TimeUnit.SECONDS);
+
+            assertNotEquals(leaderResult.recommendId(), result1.recommendId(),
+                    "共享快照已过期后不得沿用旧 recommendId");
+            assertEquals(result1.recommendId(), result2.recommendId(),
+                    "两个同会话等待者同时恢复时过期重算必须按键合并，返回相同 recommendId");
+            assertEquals(clock.instant(), result1.generatedAt().toInstant());
+            assertEquals(result1.generatedAt(), result2.generatedAt());
+            assertNull(result1.items().get(0).freeSeatNow(),
+                    "过期重算时 B 帧已超过 freshThreshold，不得沿用旧实测空座");
+            assertNull(result2.items().get(0).freeSeatNow());
+            assertTrue(result1.degradeReason().contains("NO_LIVE_STATE"));
+            assertEquals(2, resource.arrivalChecks.get(),
+                    "leader 计算一次 + 两个等待者合并后仅重算一次");
+            assertEquals(1, monitor.calls.get(), "重算复用缓存 B 帧，不重复请求上游");
+            assertEquals(1, resource.listRoomEligibilityCalls.get());
+        } finally {
+            factory.putRelease.countDown();
+            factory.release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void overloadFallbackDoesNotLeakLeaderSessionResultToDifferentSession() throws Exception {
         properties.getNearby().setGlobalQps(1);
         properties.getNearby().setGlobalBurstCapacity(1);
@@ -592,6 +642,7 @@ class NearbyCacheAndOverloadTest {
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicReference<String> watchPrefix = new AtomicReference<>();
         final CountDownLatch followerSeen = new CountDownLatch(1);
+        final CountDownLatch twoFollowersSeen = new CountDownLatch(2);
         final AtomicReference<String> postMissThread = new AtomicReference<>();
         final CountDownLatch postMissCaptured = new CountDownLatch(1);
         final AtomicReference<String> putBlockPrefix = new AtomicReference<>();
@@ -627,6 +678,7 @@ class NearbyCacheAndOverloadTest {
                         String watch = watchPrefix.get();
                         if (watch != null && s.startsWith(watch)) {
                             followerSeen.countDown();
+                            twoFollowersSeen.countDown();
                         }
                         String prefix = blockPrefix.get();
                         if (prefix != null && s.startsWith(prefix)) {
