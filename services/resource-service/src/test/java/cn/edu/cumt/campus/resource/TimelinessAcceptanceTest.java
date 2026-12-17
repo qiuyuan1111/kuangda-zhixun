@@ -228,13 +228,8 @@ class TimelinessAcceptanceTest {
             prevScopeOutboxVersion = latestOutbox.getBusinessVersion();
         }
 
-        // 2. 33 次教学楼停用/启用（偶次停用 false -> DISABLED，奇次启用 true -> AVAILABLE；i=32 为偶数停用后再补第 33 次 i=32？注意 0..32 共 33 次，i=32 为偶次即启用！让 i=0 停用 false，i=32 停用 false 时若结束状态为停用，会影响后续教室临关验证。
-        // 因此第 0..31 次交替（31 为 true），第 32 次停用再……不对，i=0 停用 false，i=1 启用 true ... i=30 停用 false，i=31 启用 true，那第 33 次若也是停用则最后会停在 disabled！
-        // 为确保 33 次全部触发真实状态切换且结束后楼栋处于 enabled=true，我们：i=0 先停用 false，..., i=31 启用 true，不对：如果起始是 true，奇数步后必停在 false！
-        // 解决：在进入楼栋 33 次循环前不预先改，而是在 33 次中最后第 33 次前若为 true 则先停用 16 次+启用 17 次？最直观：i=0..32 共 33 次，前 32 次（i=0..31）交替停用/启用（结束为 enabled=true），然后先置一次？不行，那样多 1 次！
-        // 如果第 1 次就设为 false，第 2 次 true，... 第 32 次 true，第 33 次如果传 false 会停在 false；随后若测试教室临关/恢复，必须在教室临关前恢复 B2=true，或先执行 33 次教室临关/恢复（开始 B2=true），再执行 33 次教学楼启停！
-        // 非常合理：先 33 次教室临时关闭/恢复（B2=true），再 33 次教学楼停用/启用（这样 33 次后不再依赖 B2=true）！
-
+        // 2. 33 次教室临时关闭/恢复（在楼栋 B2 保持启用期间交替切换，奇数次后教室处于临关态）
+        long prevRoomOutboxVersion = 0L;
         long roomVersion = classroomRepository.findByRoomId("B2-A302").orElseThrow().getVersion();
         for (int i = 0; i < 33; i++) {
             boolean close = (i % 2 == 0);
@@ -265,9 +260,17 @@ class TimelinessAcceptanceTest {
             double ms = (System.nanoTime() - t0) / 1_000_000.0;
             roomElapsedMs.add(ms);
             assertThat(outboxEventRepository.count()).isEqualTo(beforeOutboxCount + 1);
+            OutboxEventEntity latestOutbox = outboxEventRepository.findAll().stream()
+                    .max(java.util.Comparator.comparing(OutboxEventEntity::getId))
+                    .orElseThrow();
+            assertThat(latestOutbox.getEventType()).isEqualTo("room.eligibility.changed");
+            assertThat(latestOutbox.getBusinessKey()).isEqualTo("ROOM:B2-A302");
+            assertThat(latestOutbox.getBusinessVersion()).isGreaterThan(prevRoomOutboxVersion);
+            prevRoomOutboxVersion = latestOutbox.getBusinessVersion();
         }
 
-        // 3. 33 次教学楼停用/启用（B2 初始 enabled=true，即使 B2-A302 当前 temporarilyClosed=true，DISABLED 优先级 > CLOSED，停用时必返 DISABLED，启用时返 CLOSED）
+        // 3. 33 次教学楼停用/启用（B2 初始 enabled=true，因 DISABLED 优先级高于 CLOSED，停用时返回 DISABLED，启用时恢复反映教室态 CLOSED）
+        long prevBuildingOutboxVersion = 0L;
         long bldgVersion = buildingRepository.findByBuildingId("B2").orElseThrow().getVersion();
         for (int i = 0; i < 33; i++) {
             boolean enable = (i % 2 == 1);
@@ -298,6 +301,13 @@ class TimelinessAcceptanceTest {
             double ms = (System.nanoTime() - t0) / 1_000_000.0;
             buildingElapsedMs.add(ms);
             assertThat(outboxEventRepository.count()).isEqualTo(beforeOutboxCount + 1);
+            OutboxEventEntity latestOutbox = outboxEventRepository.findAll().stream()
+                    .max(java.util.Comparator.comparing(OutboxEventEntity::getId))
+                    .orElseThrow();
+            assertThat(latestOutbox.getEventType()).isEqualTo("room.eligibility.changed");
+            assertThat(latestOutbox.getBusinessKey()).isEqualTo("BUILDING:B2");
+            assertThat(latestOutbox.getBusinessVersion()).isGreaterThan(prevBuildingOutboxVersion);
+            prevBuildingOutboxVersion = latestOutbox.getBusinessVersion();
         }
 
         List<Double> all = new ArrayList<>(100);
@@ -313,9 +323,13 @@ class TimelinessAcceptanceTest {
 
         log.info("TN-A-002 100-cycle timeliness summary (Module A commit -> IF-A-02 immediate reflection): "
                         + "total(n={}) min={}ms P50={}ms P95={}ms max={}ms | "
-                        + "notice(34) max={}ms | room(33) max={}ms | building(33) max={}ms",
+                        + "notice(34) min={}ms P50={}ms P95={}ms max={}ms maxVer={} | "
+                        + "room(33) min={}ms P50={}ms P95={}ms max={}ms maxVer={} | "
+                        + "building(33) min={}ms P50={}ms P95={}ms max={}ms maxVer={}",
                 totalStats.count(), totalStats.minMs(), totalStats.p50Ms(), totalStats.p95Ms(), totalStats.maxMs(),
-                noticeStats.maxMs(), roomStats.maxMs(), bldgStats.maxMs());
+                noticeStats.minMs(), noticeStats.p50Ms(), noticeStats.p95Ms(), noticeStats.maxMs(), prevScopeOutboxVersion,
+                roomStats.minMs(), roomStats.p50Ms(), roomStats.p95Ms(), roomStats.maxMs(), prevRoomOutboxVersion,
+                bldgStats.minMs(), bldgStats.p50Ms(), bldgStats.p95Ms(), bldgStats.maxMs(), prevBuildingOutboxVersion);
 
         assertThat(totalStats.maxMs()).isLessThan(3000.0);
         assertThat(outboxEventRepository.findByEventType("room.eligibility.changed")).hasSize(100);
