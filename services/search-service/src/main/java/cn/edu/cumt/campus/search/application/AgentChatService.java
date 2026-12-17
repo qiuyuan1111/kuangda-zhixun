@@ -86,8 +86,32 @@ public class AgentChatService {
     private final ProjectionCache<String, IdempotentResult> idempotencyCache;
     private final ExecutorService parserExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentHashMap<String, Object> idempotencyLocks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Object> sessionLocks = new ConcurrentHashMap<>();
+    /** 会话级引用计数锁：同一会话的所有读改写始终使用同一锁对象串行执行，最后一个持有/等待者退出后才移除。 */
+    private final ConcurrentHashMap<String, SessionLock> sessionLocks = new ConcurrentHashMap<>();
     private final Deque<Long> globalQpsWindow = new ArrayDeque<>();
+
+    private static final class SessionLock {
+        private final Object mutex = new Object();
+        private int references;
+    }
+
+    private SessionLock acquireSessionLock(String sessionKey) {
+        return sessionLocks.compute(sessionKey, (key, existing) -> {
+            SessionLock lock = existing == null ? new SessionLock() : existing;
+            lock.references++;
+            return lock;
+        });
+    }
+
+    private void releaseSessionLock(String sessionKey, SessionLock lock) {
+        sessionLocks.computeIfPresent(sessionKey, (key, existing) -> {
+            if (existing != lock) {
+                return existing;
+            }
+            existing.references--;
+            return existing.references <= 0 ? null : existing;
+        });
+    }
 
     public AgentChatService(IntentParserPort intentParser,
                             ResourceQueryPort resourceQueryPort,
@@ -166,9 +190,9 @@ public class AgentChatService {
         }
 
         String sessionKey = operatorId + "|" + sessionId;
-        Object sessionLock = sessionLocks.computeIfAbsent(sessionKey, k -> new Object());
+        SessionLock sessionLock = acquireSessionLock(sessionKey);
         try {
-            synchronized (sessionLock) {
+            synchronized (sessionLock.mutex) {
                 SessionState state = sessionCache.get(sessionKey).orElse(SessionState.empty());
                 AgentSlots slots = state.slots().copy();
                 int round = state.clarifyRound();
@@ -325,7 +349,7 @@ public class AgentChatService {
                 return events;
             }
         } finally {
-            sessionLocks.remove(sessionKey, sessionLock);
+            releaseSessionLock(sessionKey, sessionLock);
         }
     }
 
