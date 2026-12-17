@@ -160,8 +160,9 @@ public class NoticeReviewUseCase {
                 .sorted(Comparator.comparing(NoticeEntity::getCreatedAt).reversed())
                 .toList();
 
-        int from = Math.min((page - 1) * pageSize, filtered.size());
-        int to = Math.min(from + pageSize, filtered.size());
+        long offset = (long) (page - 1) * pageSize;
+        int from = offset >= filtered.size() ? filtered.size() : (int) offset;
+        int to = (int) Math.min((long) from + pageSize, filtered.size());
         List<NoticeListItem> items = filtered.subList(from, to).stream()
                 .map(this::toNoticeListItem)
                 .toList();
@@ -234,13 +235,33 @@ public class NoticeReviewUseCase {
         return new DownloadedFile(target.getOriginalFilename(), target.getContentType(), bytes);
     }
 
+    public PatchRowRequest parsePatchRowRequest(JsonNode rawBody) {
+        if (rawBody == null || !rawBody.isObject()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请求体必须为 JSON 对象");
+        }
+        int reviewVersion = requirePositiveIntField(rawBody, "reviewVersion");
+        String correctionReason = requireTextField(rawBody, "correctionReason");
+        String draftVenueName = optionalTextField(rawBody, "draftVenueName");
+        String matchedRoomId = optionalTextField(rawBody, "matchedRoomId");
+        Integer academicSeatCount = null;
+        if (rawBody.hasNonNull("academicSeatCount")) {
+            JsonNode seatNode = rawBody.get("academicSeatCount");
+            if (!seatNode.isIntegralNumber() || !seatNode.canConvertToInt() || seatNode.intValue() < 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "academicSeatCount 必须为非负整数");
+            }
+            academicSeatCount = seatNode.intValue();
+        }
+        return new PatchRowRequest(reviewVersion, correctionReason, draftVenueName, matchedRoomId, academicSeatCount);
+    }
+
     /** IF-A-10d：手工修正待审明细行并重新校验（原值只读，递增 reviewVersion，冲突返 40901，支持 Idempotency-Key 幂等） */
     @Transactional
     public PatchRowResponse patchNoticeRow(String noticeId, String rowId, PatchRowRequest req,
                                            String idempotencyKey,
                                            String operatorId, String operatorRole, String traceId) {
-        if (req == null || req.reviewVersion() == null || req.correctionReason() == null || req.correctionReason().isBlank()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "reviewVersion 与 correctionReason 为必填项");
+        if (req == null || req.reviewVersion() == null || req.reviewVersion() < 1
+                || req.correctionReason() == null || req.correctionReason().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "reviewVersion(正整数) 与 correctionReason 为必填项");
         }
         String endpointKey = "PATCH:/api/v1/resource/notices/" + noticeId + "/rows/" + rowId;
         String reqHash = idempotencyService.canonicalHash(req);
@@ -393,15 +414,16 @@ public class NoticeReviewUseCase {
         if (!"RESOURCE_ADMIN".equals(operatorRole)) {
             throw new BizException(ErrorCode.FORBIDDEN, "仅资源管理员可核验发布或驳回公告（40301）");
         }
-        String action = body.hasNonNull("action") ? body.get("action").asText() : null;
+        if (body == null || !body.isObject()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请求体必须为 JSON 对象");
+        }
+        JsonNode actionNode = body.get("action");
+        String action = (actionNode != null && actionNode.isTextual()) ? actionNode.asText() : null;
         if (!"CONFIRM".equals(action) && !"REJECT".equals(action)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "action 必须为 CONFIRM 或 REJECT");
         }
-        if (!body.hasNonNull("reviewVersion")) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "reviewVersion 为必填项");
-        }
-        int reviewVersion = body.get("reviewVersion").asInt();
-        String remark = body.hasNonNull("remark") ? body.get("remark").asText() : null;
+        int reviewVersion = requirePositiveIntField(body, "reviewVersion");
+        String remark = optionalBoundedTextField(body, "remark", 512);
 
         // 幂等检查（优先于状态与版本校验，确保同键重试返回首次结果；使用键序无关规范摘要）
         String endpointKey = "POST:/api/v1/resource/notices/" + noticeId + "/verify";
@@ -449,10 +471,8 @@ public class NoticeReviewUseCase {
                         "清单仍有 " + notice.getUnresolvedErrorCount() + " 行未解决错误，阻断发布（40001）");
             }
 
-            String comparedNoticeVersion = body.get("comparedNoticeVersion").isNull()
-                    ? null : body.get("comparedNoticeVersion").asText();
-            String baseVersion = (body.has("baseVersion") && !body.get("baseVersion").isNull())
-                    ? body.get("baseVersion").asText() : null;
+            String comparedNoticeVersion = optionalBoundedTextField(body, "comparedNoticeVersion", 36);
+            String baseVersion = optionalBoundedTextField(body, "baseVersion", 36);
 
             NoticeScopeStateEntity scopeState = scopeStateRepository
                     .findByCampusAndBuildingIdAndVenueCategoryAndTargetDateAndPeriodPair(
@@ -700,6 +720,41 @@ public class NoticeReviewUseCase {
         } catch (Exception e) {
             throw new IllegalStateException("写入核验审计日志失败", e);
         }
+    }
+
+    private static int requirePositiveIntField(JsonNode body, String field) {
+        JsonNode node = body.get(field);
+        if (node == null || !node.isIntegralNumber() || !node.canConvertToInt() || node.intValue() < 1) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 必须为正整数");
+        }
+        return node.intValue();
+    }
+
+    private static String requireTextField(JsonNode body, String field) {
+        JsonNode node = body.get(field);
+        if (node == null || !node.isTextual() || node.asText().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "缺少必填字符串字段: " + field);
+        }
+        return node.asText();
+    }
+
+    private static String optionalTextField(JsonNode body, String field) {
+        if (!body.has(field) || body.get(field).isNull()) {
+            return null;
+        }
+        JsonNode node = body.get(field);
+        if (!node.isTextual()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 必须为字符串或 null");
+        }
+        return node.asText();
+    }
+
+    private static String optionalBoundedTextField(JsonNode body, String field, int maxLen) {
+        String val = optionalTextField(body, field);
+        if (val != null && val.length() > maxLen) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 长度超过上限（" + maxLen + "）");
+        }
+        return val;
     }
 
     private String toIso(Instant instant) {

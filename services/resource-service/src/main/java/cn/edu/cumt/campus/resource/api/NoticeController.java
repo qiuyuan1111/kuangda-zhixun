@@ -147,8 +147,9 @@ public class NoticeController {
             @PathVariable("noticeId") String noticeId,
             @PathVariable("rowId") String rowId,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
-            @RequestBody NoticeReviewUseCase.PatchRowRequest request) {
+            @RequestBody JsonNode rawBody) {
         AuthContext.Principal p = requireAdmin();
+        NoticeReviewUseCase.PatchRowRequest request = noticeReviewUseCase.parsePatchRowRequest(rawBody);
         return ApiResponse.ok(p.traceId(),
                 noticeReviewUseCase.patchNoticeRow(noticeId, rowId, request, idempotencyKey,
                         p.operatorId(), p.role(), p.traceId()));

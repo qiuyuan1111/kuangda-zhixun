@@ -295,6 +295,44 @@ class NoticeReviewIntegrationTest {
         assertThat(env2.path("aggregateKey").asText()).isEqualTo(expectedScopeKey);
         assertThat(env2.path("aggregateVersion").asLong()).isEqualTo(v2);
         assertThat(env2.path("payload").path("version").asLong()).isEqualTo(v2);
+
+        // 严格校验 IF-A-07b reviewVersion 必须为正整数（拒绝小数截断、字符串强转、非正数及 int 溢出）
+        String pendingId = uploadSample("2026-12-16T10:00:00+08:00", List.of(3, 4),
+                List.of(new AcademicExcelProcessor.SampleRoomRow("博2-A302", "110", "40", 3)), "IDEM-UP-1000-BADVER");
+        String detailJson = mockMvc.perform(get("/api/v1/resource/notices/" + pendingId)
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String firstRowId = objectMapper.readTree(detailJson).path("data").path("rows").get(0).path("rowId").asText();
+
+        for (String badVer : List.of("1.5", "\"1\"", "0", "-1", "2147483648")) {
+            mockMvc.perform(post("/api/v1/resource/notices/" + pendingId + "/verify")
+                            .header("Authorization", "Bearer admin-token")
+                            .header("Idempotency-Key", "IDEM-BAD-VER-" + badVer.hashCode())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"action\":\"CONFIRM\",\"reviewVersion\":" + badVer
+                                    + ",\"comparedNoticeVersion\":\"NTC-ANY\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(40001));
+        }
+        assertThat(noticeRepository.findByNoticeId(pendingId).orElseThrow().getStatus()).isEqualTo("PENDING_REVIEW");
+
+        // IF-A-10d 同样拒绝小数 reviewVersion: 1.5
+        mockMvc.perform(patch("/api/v1/resource/notices/" + pendingId + "/rows/" + firstRowId)
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "IDEM-PATCH-FLOAT-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewVersion\":1.5,\"correctionReason\":\"测试小数版本号拦截\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        // IF-A-10a 大页码分页不发生 int 乘法溢出
+        mockMvc.perform(get("/api/v1/resource/notices")
+                        .header("Authorization", "Bearer admin-token")
+                        .param("page", "100000000")
+                        .param("pageSize", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
     }
 
     private String uploadSample(String capturedAt, List<Integer> periods,
