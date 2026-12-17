@@ -4,8 +4,8 @@
 
 ## 平台分工
 
-- **GitHub**：唯一代码仓库与权威契约来源；所有代码通过 PR 合入 `develop`，里程碑由 `develop -> main`。
-- **CodeArts**：项目管理（Req/Task/Bug）、测试计划（TestPlan）、流水线（PL01–PL04）、部署与环境运维。
+- **GitHub**：唯一代码仓库与权威契约来源；代码按 `Task/Story 分支 → 个人 Feature 分支 → develop` 分层 PR 合入，里程碑由 `develop -> main`。
+- **CodeArts**：项目管理（Feature / Story / Task / Bug）、测试计划（TestPlan）、流水线（PL01–PL04）、部署与环境运维；每位成员对应一个 Feature，Feature 下建 Story，Story 下建 Task。
 - **CodeArts Repo**：仅按需作为流水线的单向镜像；流水线第一步核对 GitHub 与 Repo 的同一提交 SHA。两侧不得作为独立写入源。
 
 ## 当前状态
@@ -23,12 +23,15 @@
 
 ## 任务同步自动化
 
-- 任务流：`CodeArts Task → GitHub Issue → 分支/PR → 评审 → develop → 里程碑 PR → main`。
-- 默认只保留一个同步入口（组长或其同步脚本/代理），按 `CodeArts Task: TASK-xxx` 查重创建 Issue，避免多人重复创建。
-- 组员 AI 默认从 GitHub Issue 获取任务；如直接访问 CodeArts，必须使用各自本机凭据并遵循同一去重规则。
-- CodeArts 账号、密码、Token、AK/SK 只放在运行同步脚本的本机环境变量或系统凭据管理器中，仓库只允许出现变量名和说明，不允许出现真实值；不要在执行日志中打印凭据。
+- 层级与任务流：`AI 向成员索要授权 → CodeArts Feature（每人一个）→ CodeArts Story → CodeArts Task → 校验层级 → GitHub Issue → 分支/PR → 评审 → 个人 Feature 分支 → develop → 里程碑 PR → main`。
+- 层级必须严格：每个 Task 必须挂在 Story 下，每个 Story 必须挂在对应成员的 Feature 下；GitHub Issue/PR 必须记录实际的 Feature、Story、Task 编号。
+- 每位成员只创建和维护自己的 Feature/Story/Task 及对应 GitHub Issue，不得替他人创建；创建前按 `CodeArts Task: TASK-xxx` 查重，一个 Task 只对应一个 Issue。
+- 组员 AI 开工前必须向对应成员请求 CodeArts 访问授权；成员仅在本机通过浏览器登录或配置个人凭据完成授权，AI 获得授权后自行读取该成员自己的 Feature/Story/Task、校验层级并创建或核对 GitHub Issue；未获授权或登录失败时必须停下来请成员在本机授权，禁止在聊天、Issue、PR、仓库或日志中传递、回显凭据，禁止操作他人工作项。
+- 每次开工前，AI 还必须先同步整个 `develop`：通过本地未跟踪检查点查看上次同步以来所有成员（不只组长）的提交与改动，将最新 `origin/develop` 合入本人 Feature 分支并重新读取根规则、模板、契约和迁移；需要其他成员知晓的变更必须先经 PR 合入 `develop`。
+- CodeArts 账号、密码、Token、AK/SK 只放在成员本机环境变量或系统凭据管理器中，仓库只允许出现变量名和说明，不允许出现真实值；不要在执行日志中打印凭据。
 - 需要接入的变量按实际 CodeArts API 方式在本地配置，例如 `CODEARTS_BASE_URL`、`CODEARTS_PROJECT_ID`、`CODEARTS_REGION`、`CODEARTS_TOKEN` 或 AK/SK；具体以 CodeArts 控制台授权方式和接口文档为准。若只能用账号密码登录，同样只允许放在本机凭据配置中，且 MFA/验证码需人工完成一次。
-- PR 合并后回写 CodeArts Task：PR 链接、提交 SHA、测试/流水线 `run_id` 与真实结果。
+- PR 合并后由对应 Task 负责人（或同步入口）回写 CodeArts：PR 链接、提交 SHA、测试/流水线 `run_id` 与真实结果。
+- 成员本人的 AI 自动回写规则：**每次开工前**及日常检查中查看本人 PR 状态；PR 获 `APPROVED` 但未合入时在 Task 记录“待合入”与 PR/commit 信息；合入目标分支并核验 Feature → Story → Task 层级后，补充 PR 链接、commit SHA、测试证据并推进 Task 到完成态，Story/Feature 按全部子项完成情况逐级推进；`CHANGES_REQUESTED` 先处理评审意见。同步必须幂等、只使用成员本机授权、不得操作他人工作项或记录凭据。
 
 ## 测试与结果留痕
 
