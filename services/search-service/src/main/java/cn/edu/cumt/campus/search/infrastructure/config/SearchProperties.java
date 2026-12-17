@@ -19,6 +19,7 @@ public class SearchProperties {
     private Query query = new Query();
     private Cache cache = new Cache();
     private Agent agent = new Agent();
+    private Asr asr = new Asr();
 
     public Auth getAuth() {
         return auth;
@@ -82,6 +83,14 @@ public class SearchProperties {
 
     public void setAgent(Agent agent) {
         this.agent = agent;
+    }
+
+    public Asr getAsr() {
+        return asr;
+    }
+
+    public void setAsr(Asr asr) {
+        this.asr = asr;
     }
 
     public static class Auth {
@@ -309,6 +318,111 @@ public class SearchProperties {
      * IF-C-02 智能寻座（FR-C-008 / FR-C-009 / FR-C-016）配置：
      * 槽位解析硬超时 3 秒、同句 10 分钟缓存、澄清最多 2 轮、幂等结果 10 分钟、解析档限流 50 QPS。
      */
+    /**
+     * IF-C-03 语音转写（FR-C-010 / NFR-C-012）配置：可替换适配器、音频边界与幂等 TTL。
+     */
+    public static class Asr {
+        private String provider = "http";
+        private String baseUrl = "";
+        private String transcribePath = "/v1/asr/transcribe";
+        private String apiKey = "";
+        private String language = "zh-CN";
+        private int maxDurationMs = 10_000;
+        private int maxAudioBytes = 1_048_576;
+        private int connectTimeoutMs = 200;
+        private int requestTimeoutMs = 1_500;
+        private int idempotencyTtlSeconds = 600;
+        private double confidenceWarningThreshold = 0.60;
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getTranscribePath() {
+            return transcribePath;
+        }
+
+        public void setTranscribePath(String transcribePath) {
+            this.transcribePath = transcribePath;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getLanguage() {
+            return language;
+        }
+
+        public void setLanguage(String language) {
+            this.language = language;
+        }
+
+        public int getMaxDurationMs() {
+            return maxDurationMs;
+        }
+
+        public void setMaxDurationMs(int maxDurationMs) {
+            this.maxDurationMs = maxDurationMs;
+        }
+
+        public int getMaxAudioBytes() {
+            return maxAudioBytes;
+        }
+
+        public void setMaxAudioBytes(int maxAudioBytes) {
+            this.maxAudioBytes = maxAudioBytes;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getRequestTimeoutMs() {
+            return requestTimeoutMs;
+        }
+
+        public void setRequestTimeoutMs(int requestTimeoutMs) {
+            this.requestTimeoutMs = requestTimeoutMs;
+        }
+
+        public int getIdempotencyTtlSeconds() {
+            return idempotencyTtlSeconds;
+        }
+
+        public void setIdempotencyTtlSeconds(int idempotencyTtlSeconds) {
+            this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public double getConfidenceWarningThreshold() {
+            return confidenceWarningThreshold;
+        }
+
+        public void setConfidenceWarningThreshold(double confidenceWarningThreshold) {
+            this.confidenceWarningThreshold = confidenceWarningThreshold;
+        }
+    }
+
     public static class Agent {
         private int parseTimeoutMs = 3000;
         private int parseCacheTtlSeconds = 600;

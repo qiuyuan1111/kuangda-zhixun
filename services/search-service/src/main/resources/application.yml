@@ -53,3 +53,16 @@ campus:
       idempotency-ttl-seconds: ${AGENT_IDEMPOTENCY_TTL_SECONDS:600}
       parse-qps: ${AGENT_PARSE_QPS:50}
       service-version: ${AGENT_SERVICE_VERSION:1.0.0}
+    asr:
+      # IF-C-03 普通话语音转写：默认 HTTP 适配器，地址为空时按 50301 回退；api-key 仅环境变量注入
+      provider: ${ASR_PROVIDER:http}
+      base-url: ${ASR_BASE_URL:}
+      transcribe-path: ${ASR_TRANSCRIBE_PATH:/v1/asr/transcribe}
+      api-key: ${ASR_API_KEY:}
+      language: ${ASR_LANGUAGE:zh-CN}
+      max-duration-ms: ${ASR_MAX_DURATION_MS:10000}
+      max-audio-bytes: ${ASR_MAX_AUDIO_BYTES:1048576}
+      connect-timeout-ms: ${ASR_CONNECT_TIMEOUT_MS:200}
+      request-timeout-ms: ${ASR_REQUEST_TIMEOUT_MS:1500}
+      idempotency-ttl-seconds: ${ASR_IDEMPOTENCY_TTL_SECONDS:600}
+      confidence-warning-threshold: ${ASR_CONFIDENCE_WARNING_THRESHOLD:0.60}

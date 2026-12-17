@@ -35,3 +35,10 @@
   - `FREE_DESC`：`可推荐空座数降序；并列按教学楼编码、房间号升序；未知置末`
   - `LOCATION_ASC`：`教学楼编码、楼层、房间号升序`
 - 排序为纯计算（`CandidateSortPolicy`），不写回监测状态，不改变 `eligibility` / `stale` / `latestCaptureTime`；前端界面标注展示由前端读取 `sortRule` 实现（本仓库无前端代码，未执行）。
+
+## 普通话语音转写（FR-C-010 / IF-C-03）
+
+- 接口：`POST /api/v1/search/asr`（`multipart/form-data`，`audio` 分片，`Idempotency-Key` 必填，仅 `STUDENT`），按 `module-c.yaml` 返回 `{text, confidence, durationMs}`；**只做转写与回显，不自动发起寻座、不调用槽位解析**。学生确认/修改后的文本再以 `message` 调用 IF-C-02，与直接文字输入走同一链路。
+- 音频边界：16 kHz、单声道、PCM WAV（8/16/24/32 bit），解码后时长 1~10000 ms；空文件、不可解码、非 WAV/PCM、采样率/声道不符、超过 10 s 统一返回 40001。上传硬上限 `campus.search.asr.max-audio-bytes`（默认 1 MiB，仅防护）。
+- 适配器解耦（NFR-C-012）：业务层依赖 `domain.port.AsrPort`，默认 `HttpAsrAdapter`（`campus.search.asr.provider=http`）以 multipart `audio` 调用配置的 ASR 统一响应服务；替换引擎只需提供新的 `AsrPort` Bean 并切换配置，不改 Controller/Service/IF-C-02。地址为空、超时、非 2xx、响应非法均映射为 50301，前端回退文字输入/普通筛选；`api-key` 仅由环境变量注入，不写入主配置或日志。
+- 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存为进程内 TTL（`campus.search.asr.idempotency-ttl-seconds`，默认 600 s，持久化方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。

@@ -16,6 +16,9 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 import java.time.format.DateTimeParseException;
 
@@ -41,7 +44,10 @@ public class GlobalExceptionHandler {
             DateTimeParseException.class,
             IllegalArgumentException.class,
             HttpMessageNotReadableException.class,
-            HttpMediaTypeNotSupportedException.class
+            HttpMediaTypeNotSupportedException.class,
+            MissingServletRequestPartException.class,
+            MultipartException.class,
+            MaxUploadSizeExceededException.class
     })
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(Exception ex, HttpServletRequest request) {
         String traceId = resolveTraceId(request);
@@ -55,6 +61,12 @@ public class GlobalExceptionHandler {
                 ? "请求体缺失或 JSON 格式非法"
                 : (ex instanceof HttpMediaTypeNotSupportedException)
                 ? "不支持的请求内容类型"
+                : (ex instanceof MaxUploadSizeExceededException)
+                ? "音频文件过大，请重录或改用文字输入"
+                : (ex instanceof MissingServletRequestPartException mrsp)
+                ? "缺少必填请求分片: " + mrsp.getRequestPartName()
+                : (ex instanceof MultipartException)
+                ? "multipart 请求格式非法"
                 : "请求参数非法";
         return ResponseEntity
                 .status(HttpStatus.valueOf(ErrorCode.BAD_REQUEST.getHttpStatus()))
