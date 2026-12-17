@@ -84,9 +84,20 @@ class ResourceEligibilityClientTest {
     }
 
     private static String successBody(String eligibility, String traceId, String roomId, String date, String slot) {
+        return successBody(eligibility, "null", traceId, roomId, date, slot);
+    }
+
+    private static String successBody(
+            String eligibility,
+            String reasonJson,
+            String traceId,
+            String roomId,
+            String date,
+            String slot
+    ) {
         return "{\"code\":0,\"message\":\"ok\",\"traceId\":\"" + traceId + "\",\"data\":{"
                 + "\"roomId\":\"" + roomId + "\",\"date\":\"" + date + "\",\"slot\":\"" + slot + "\","
-                + "\"periodPair\":\"3-4\",\"eligibility\":\"" + eligibility + "\",\"reason\":\"OPEN\","
+                + "\"periodPair\":\"3-4\",\"eligibility\":\"" + eligibility + "\",\"reason\":" + reasonJson + ","
                 + "\"noticeVersion\":\"NTC-20261216-000001\",\"ruleVersion\":\"RULE-2026-V1.0\","
                 + "\"validFrom\":\"2026-12-16T10:00:00+08:00\",\"validTo\":\"2026-12-16T10:10:00+08:00\"}}";
     }
@@ -144,9 +155,31 @@ class ResourceEligibilityClientTest {
     @Test
     void unavailableEligibilityReturnsRoomUnavailable() {
         handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
-                successBody("UNAVAILABLE", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
+                successBody("UNAVAILABLE", "\"CLOSED\"", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
 
         assertEquals(EligibilityOutcome.ROOM_UNAVAILABLE, client("service-secret", 500).verify(context(), TRACE_ID));
+    }
+
+    @Test
+    void availableEligibilityRequiresNullReason() {
+        handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
+                successBody("AVAILABLE", "\"OPEN\"", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
+
+        assertEquals(EligibilityOutcome.DEPENDENCY_UNAVAILABLE,
+                client("service-secret", 500).verify(context(), TRACE_ID));
+    }
+
+    @Test
+    void unavailableEligibilityRequiresKnownReason() {
+        handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
+                successBody("UNAVAILABLE", "null", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
+        assertEquals(EligibilityOutcome.DEPENDENCY_UNAVAILABLE,
+                client("service-secret", 500).verify(context(), TRACE_ID));
+
+        handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
+                successBody("UNAVAILABLE", "\"OPEN\"", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
+        assertEquals(EligibilityOutcome.DEPENDENCY_UNAVAILABLE,
+                client("service-secret", 500).verify(context(), TRACE_ID));
     }
 
     @Test

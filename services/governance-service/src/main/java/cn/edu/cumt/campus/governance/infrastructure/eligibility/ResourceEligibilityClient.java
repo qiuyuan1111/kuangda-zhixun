@@ -24,12 +24,15 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class ResourceEligibilityClient implements EligibilityVerifier {
 
     private static final String ELIGIBILITY_PATH = "/api/v1/resource/rooms/{roomId}/eligibility";
+    private static final Set<String> UNAVAILABLE_REASONS = Set.of(
+            "NO_NOTICE", "EXPIRED", "DISABLED", "CLOSED", "NOT_LISTED", "SOURCE_UNAVAILABLE");
 
     private final String baseUrl;
     private final long budgetMs;
@@ -159,18 +162,26 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
                 throw new InvalidResponse();
             }
             requireText(data, "periodPair", 1, 16);
-            requireText(data, "eligibility", 1, 16);
-            requireText(data, "reason", 1, 64);
+            String eligibility = requireText(data, "eligibility", 1, 16);
+            JsonNode reasonNode = data.get("reason");
+            if (!reasonNode.isNull() && (!reasonNode.isTextual() || reasonNode.asText().length() > 64)) {
+                throw new InvalidResponse();
+            }
             optionalText(data, "noticeVersion", 36);
             requireText(data, "ruleVersion", 1, 24);
             optionalDateTime(data, "validFrom");
             optionalDateTime(data, "validTo");
 
-            String eligibility = data.get("eligibility").asText();
             if ("AVAILABLE".equals(eligibility)) {
+                if (!reasonNode.isNull()) {
+                    throw new InvalidResponse();
+                }
                 return EligibilityOutcome.AVAILABLE;
             }
             if ("UNAVAILABLE".equals(eligibility)) {
+                if (!reasonNode.isTextual() || !UNAVAILABLE_REASONS.contains(reasonNode.asText())) {
+                    throw new InvalidResponse();
+                }
                 return EligibilityOutcome.ROOM_UNAVAILABLE;
             }
             return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
