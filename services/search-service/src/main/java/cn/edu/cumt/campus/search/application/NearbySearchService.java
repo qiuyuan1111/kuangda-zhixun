@@ -3,6 +3,7 @@ package cn.edu.cumt.campus.search.application;
 import cn.edu.cumt.campus.search.domain.exception.BizException;
 import cn.edu.cumt.campus.search.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
+import cn.edu.cumt.campus.search.domain.model.ArrivalSeatPrediction;
 import cn.edu.cumt.campus.search.domain.model.ArrivalSlot;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.BuildingGeo;
@@ -16,11 +17,13 @@ import cn.edu.cumt.campus.search.domain.model.NearbyRoomItem;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
+import cn.edu.cumt.campus.search.domain.model.RoomTideSample;
 import cn.edu.cumt.campus.search.domain.model.SeatEvaluation;
 import cn.edu.cumt.campus.search.domain.model.TravelLeg;
 import cn.edu.cumt.campus.search.domain.model.TravelMode;
 import cn.edu.cumt.campus.search.domain.model.TravelTimeMatrix;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
+import cn.edu.cumt.campus.search.domain.policy.ArrivalSeatPredictor;
 import cn.edu.cumt.campus.search.domain.policy.EligibilityPolicy;
 import cn.edu.cumt.campus.search.domain.policy.GeoDistancePolicy;
 import cn.edu.cumt.campus.search.domain.policy.NearbySortPolicy;
@@ -30,6 +33,7 @@ import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.domain.port.TideSamplePort;
 import cn.edu.cumt.campus.search.domain.port.TravelTimeMatrixStore;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import jakarta.annotation.PreDestroy;
@@ -98,6 +102,7 @@ public class NearbySearchService {
     private final MonitorQueryPort monitorQueryPort;
     private final GovernanceQueryPort governanceQueryPort;
     private final TravelTimeMatrixStore matrixStore;
+    private final TideSamplePort tideSamplePort;
     private final SearchProperties properties;
     private final Clock clock;
     private final BoundedCallRunner callRunner;
@@ -131,7 +136,6 @@ public class NearbySearchService {
         return locks;
     }
 
-    @Autowired
     public NearbySearchService(ResourceQueryPort resourceQueryPort,
                                MonitorQueryPort monitorQueryPort,
                                GovernanceQueryPort governanceQueryPort,
@@ -139,7 +143,19 @@ public class NearbySearchService {
                                SearchProperties properties,
                                ProjectionCacheFactory cacheFactory) {
         this(resourceQueryPort, monitorQueryPort, governanceQueryPort, matrixStore, properties,
-                cacheFactory, Clock.systemUTC());
+                cacheFactory, (roomId, date, slot, traceId) -> List.of(), Clock.systemUTC());
+    }
+
+    @Autowired
+    public NearbySearchService(ResourceQueryPort resourceQueryPort,
+                               MonitorQueryPort monitorQueryPort,
+                               GovernanceQueryPort governanceQueryPort,
+                               TravelTimeMatrixStore matrixStore,
+                               SearchProperties properties,
+                               ProjectionCacheFactory cacheFactory,
+                               TideSamplePort tideSamplePort) {
+        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, matrixStore, properties,
+                cacheFactory, tideSamplePort, Clock.systemUTC());
     }
 
     NearbySearchService(ResourceQueryPort resourceQueryPort,
@@ -149,10 +165,23 @@ public class NearbySearchService {
                         SearchProperties properties,
                         ProjectionCacheFactory cacheFactory,
                         Clock clock) {
+        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, matrixStore, properties,
+                cacheFactory, (roomId, date, slot, traceId) -> List.of(), clock);
+    }
+
+    NearbySearchService(ResourceQueryPort resourceQueryPort,
+                        MonitorQueryPort monitorQueryPort,
+                        GovernanceQueryPort governanceQueryPort,
+                        TravelTimeMatrixStore matrixStore,
+                        SearchProperties properties,
+                        ProjectionCacheFactory cacheFactory,
+                        TideSamplePort tideSamplePort,
+                        Clock clock) {
         this.resourceQueryPort = resourceQueryPort;
         this.monitorQueryPort = monitorQueryPort;
         this.governanceQueryPort = governanceQueryPort;
         this.matrixStore = matrixStore;
+        this.tideSamplePort = tideSamplePort;
         this.properties = properties;
         this.clock = clock;
         this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
@@ -584,6 +613,7 @@ public class NearbySearchService {
         List<NearbyBuilding> targets = new ArrayList<>();
         List<NearbyRoomItem> items = List.of();
         Set<String> degrade = new LinkedHashSet<>();
+        boolean roomInsufficientSample = false;
         Set<UnavailableScope> unavailableScopes = new LinkedHashSet<>();
         String horizonForExpiry = "SAME_DAY";
         Instant earliestCapture = null;
@@ -674,7 +704,13 @@ public class NearbySearchService {
                         earliestCapture = captured;
                     }
                 }
-                String basis = "REALTIME".equals(horizon) && freeSeatNow != null ? "MEASURED" : "HISTORICAL";
+List<RoomTideSample> history = loadRoomHistory(
+                        room.roomId(), arrival.date(), arrival.slot(), traceId);
+                ArrivalSeatPrediction prediction = ArrivalSeatPredictor.predict(
+                        freeSeatNow, history, now, arrivalInstant);
+                if (ArrivalSeatPrediction.INSUFFICIENT.equals(prediction.seatProbability())) {
+                    roomInsufficientSample = true;
+                }
                 buildingItems.add(new NearbyRoomItem(
                         room.roomId(),
                         room.buildingId(),
@@ -682,11 +718,11 @@ public class NearbySearchService {
                         room.roomNo(),
                         RoomEligibility.AVAILABLE,
                         freeSeatNow,
-                        null,
-                        null,
-                        "INSUFFICIENT",
-                        horizon,
-                        basis,
+                        prediction.freeSeatLow(),
+                        prediction.freeSeatHigh(),
+                        prediction.seatProbability(),
+                        prediction.horizon(),
+                        prediction.basis(),
                         0,
                         NearbySortPolicy.SORT_RULE
                 ));
@@ -704,8 +740,10 @@ public class NearbySearchService {
             break;
         }
 
-        // 历史样本/预测集成本轮未接入：如实标注样本不足，绝不以默认值补空。
-        degrade.add("NO_SAMPLE");
+        // 历史样本不足时如实标注 NO_SAMPLE，绝不以默认值补空；数据源可用时由引擎输出 P25/P75 与概率档。
+        if (items.isEmpty() || roomInsufficientSample) {
+            degrade.add("NO_SAMPLE");
+        }
         List<String> orderedDegrade = orderDegrade(degrade);
         Instant generated = now;
         OffsetDateTime generatedAt = generated.atZone(CAMPUS_ZONE).toOffsetDateTime();
@@ -1344,20 +1382,23 @@ public class NearbySearchService {
                 frame, restrictions, restrictionsUnavailable, evaluatedAt, freshThreshold);
     }
 
+    private List<RoomTideSample> loadRoomHistory(String roomId, LocalDate arrivalDate,
+                                                  String slot, String traceId) {
+        if (tideSamplePort == null) {
+            return List.of();
+        }
+        try {
+            List<RoomTideSample> samples = tideSamplePort.listRoomHistory(roomId, arrivalDate, slot, traceId);
+            return samples == null ? List.of() : samples;
+        } catch (RuntimeException ex) {
+            log.warn("nearby_tide_history_failed traceId={} roomId={} error={}",
+                    traceId, roomId, ex.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
     private String horizon(Instant arrival, Instant now) {
-        Duration diff = Duration.between(now, arrival);
-        if (diff.isNegative()) {
-            diff = Duration.ZERO;
-        }
-        if (diff.getSeconds() <= REALTIME_WINDOW_SECONDS) {
-            return "REALTIME";
-        }
-        LocalDate arrivalDate = arrival.atZone(CAMPUS_ZONE).toLocalDate();
-        LocalDate nowDate = now.atZone(CAMPUS_ZONE).toLocalDate();
-        if (!arrivalDate.equals(nowDate) || diff.getSeconds() > FOUR_HOURS) {
-            return "OUT_OF_RANGE";
-        }
-        return "SAME_DAY";
+        return ArrivalSeatPredictor.horizon(arrival, now);
     }
 
     private static List<String> orderDegrade(Set<String> degrade) {
