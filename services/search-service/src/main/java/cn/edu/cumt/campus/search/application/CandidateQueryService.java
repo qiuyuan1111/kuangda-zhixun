@@ -247,15 +247,15 @@ public class CandidateQueryService {
         }
 
         SortOption sortOption = SortOption.parse(query.sort());
-        candidateSortPort.sort(candidates, sortOption);
+        List<RoomCandidate> sorted = candidateSortPort.sort(candidates, sortOption);
         String sortRule = candidateSortPort.ruleText(sortOption);
 
-        int total = candidates.size();
+        int total = sorted.size();
         long fromLong = ((long) query.page() - 1L) * (long) query.pageSize();
         int fromIndex = (int) Math.min(fromLong, total);
         int toIndex = (int) Math.min((long) fromIndex + query.pageSize(), total);
         List<RoomCandidate> pageItems = candidateSortPort.annotate(
-                candidates.subList(fromIndex, toIndex), sortOption);
+                sorted.subList(fromIndex, toIndex), sortOption);
 
         return new RoomListResult(pageItems, query.page(), query.pageSize(), total, sortRule, scopes);
     }
