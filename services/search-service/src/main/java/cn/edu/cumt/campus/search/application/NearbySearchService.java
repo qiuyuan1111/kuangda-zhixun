@@ -241,19 +241,20 @@ public class NearbySearchService {
         // 避免同一结果未过期时跨分桶边界被重算并签发新 recommendId（IF-C-04 同参数重复 GET 返回原推荐结果）。
         String sessionKey = "sess|v2|" + anonymousHash + "|" + requestHash + "|" + versionVector;
 
+        Instant cacheCheckNow = clock.instant();
         Optional<CachedSessionResult> sessionHit = nearbySessionCache.get(sessionKey);
-        if (sessionHit.isPresent() && isSessionReplayValid(sessionHit.get(), now)) {
+        if (sessionHit.isPresent() && isSessionReplayValid(sessionHit.get(), cacheCheckNow)) {
             return sessionHit.get().result();
         }
 
-        boolean realtime = "REALTIME".equals(horizon(referenceArrivalInstant, now));
+        boolean realtime = "REALTIME".equals(horizon(referenceArrivalInstant, cacheCheckNow));
         ProjectionCache<String, CachedNearbySnapshot> freshCache = realtime ? nearbyNearCache : nearbyFarCache;
         Optional<CachedNearbySnapshot> baseHit = freshCache.get(baseKey);
         if (baseHit.isPresent()) {
-            if (isSnapshotFresh(baseHit.get(), now)) {
+            if (isSnapshotFresh(baseHit.get(), cacheCheckNow)) {
                 NearbyResult result = materializeFresh(baseHit.get(), NearbyResult.DEFAULT_MESSAGE);
                 nearbySessionCache.put(sessionKey,
-                        new CachedSessionResult(result, now, baseHit.get().validUntil()));
+                        new CachedSessionResult(result, cacheCheckNow, baseHit.get().validUntil()));
                 return result;
             }
             freshCache.remove(baseKey);
@@ -263,49 +264,56 @@ public class NearbySearchService {
         CompletableFuture<NearbyOutcome> existing = inFlightNearby.putIfAbsent(baseKey, created);
         if (existing != null) {
             NearbyOutcome outcome = awaitNearby(existing);
+            Instant resumedNow = clock.instant();
             // 单飞 follower 只复用共享的基础计算结果/过载信号，绝不返回 leader 自己的会话结果（防跨匿名会话泄漏）。
             if (outcome.overloaded()) {
                 return resolveOverloadFallback(sessionKey, baseKey);
             }
             Optional<CachedSessionResult> replay = nearbySessionCache.get(sessionKey);
-            if (replay.isPresent() && isSessionReplayValid(replay.get(), now)) {
+            if (replay.isPresent() && isSessionReplayValid(replay.get(), resumedNow)) {
                 return replay.get().result();
             }
             CachedNearbySnapshot snapshot = outcome.snapshot();
+            if (snapshot == null || !isSnapshotFresh(snapshot, resumedNow)) {
+                // 等待共享结果期间快照已过期：不得继续作为实测返回，按当前时间重算（令牌桶耗尽时走过载降级）。
+                return computeFreshAfterExpiredShared(query, start, byId, matrix, matrixFresh,
+                        resumedNow, traceId, versionVector, sessionKey, baseKey, freshCache);
+            }
             NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
-            nearbySessionCache.put(sessionKey, new CachedSessionResult(result, now, snapshot.validUntil()));
+            nearbySessionCache.put(sessionKey, new CachedSessionResult(result, resumedNow, snapshot.validUntil()));
             return result;
         }
 
         try {
             // 抢占计算权后复查缓存：覆盖“读取两层缓存均未命中后暂停、其他请求完成计算并移除 future”的窗口；
-            // 若此时已命中，必须正确完成共享 future，避免等待 follower 悬挂，也避免同一会话重算签发新 recommendId。
+            // 复查与后续计算都必须以当前时钟为准，避免暂停期间过期的实时观测被旧 now 放行。
+            Instant claimNow = clock.instant();
             Optional<CachedSessionResult> replayAfterClaim = nearbySessionCache.get(sessionKey);
             Optional<CachedNearbySnapshot> baseAfterClaim = freshCache.get(baseKey);
             if (baseAfterClaim.isPresent()) {
                 CachedNearbySnapshot snapshot = baseAfterClaim.get();
-                if (!isSnapshotFresh(snapshot, now)) {
+                if (!isSnapshotFresh(snapshot, claimNow)) {
                     freshCache.remove(baseKey);
                 } else {
                     NearbyResult result;
-                    if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), now)) {
+                    if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), claimNow)) {
                         result = replayAfterClaim.get().result();
                     } else {
                         result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
                         nearbySessionCache.put(sessionKey,
-                                new CachedSessionResult(result, now, snapshot.validUntil()));
+                                new CachedSessionResult(result, claimNow, snapshot.validUntil()));
                     }
                     created.complete(NearbyOutcome.normal(snapshot));
                     return result;
                 }
             }
-            if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), now)) {
+            if (replayAfterClaim.isPresent() && isSessionReplayValid(replayAfterClaim.get(), claimNow)) {
                 CachedNearbySnapshot snapshot = snapshotFromSessionResult(replayAfterClaim.get(), versionVector);
                 created.complete(NearbyOutcome.normal(snapshot));
                 return replayAfterClaim.get().result();
             }
             NearbyOutcome outcome = computeWithGuard(
-                    query, start, byId, matrix, matrixFresh, now, traceId, versionVector);
+                    query, start, byId, matrix, matrixFresh, claimNow, traceId, versionVector);
             if (outcome.overloaded()) {
                 // 先完成共享 future：follower 依据各自会话快照/同键基础缓存独立回退；leader 自身也走同一回退规则。
                 created.complete(outcome);
@@ -315,7 +323,7 @@ public class NearbySearchService {
             freshCache.put(baseKey, snapshot);
             nearbyStaleCache.put(baseKey, snapshot);
             NearbyResult leaderResult = materializeOriginal(snapshot, NearbyResult.DEFAULT_MESSAGE);
-            nearbySessionCache.put(sessionKey, new CachedSessionResult(leaderResult, now, snapshot.validUntil()));
+            nearbySessionCache.put(sessionKey, new CachedSessionResult(leaderResult, claimNow, snapshot.validUntil()));
             created.complete(outcome);
             return leaderResult;
         } catch (RuntimeException | Error ex) {
@@ -324,6 +332,30 @@ public class NearbySearchService {
         } finally {
             inFlightNearby.remove(baseKey, created);
         }
+    }
+
+    private NearbyResult computeFreshAfterExpiredShared(NearbyQuery query,
+                                                        BuildingBrief start,
+                                                        Map<String, BuildingBrief> byId,
+                                                        TravelTimeMatrix matrix,
+                                                        boolean matrixFresh,
+                                                        Instant now,
+                                                        String traceId,
+                                                        String versionVector,
+                                                        String sessionKey,
+                                                        String baseKey,
+                                                        ProjectionCache<String, CachedNearbySnapshot> freshCache) {
+        NearbyOutcome outcome = computeWithGuard(
+                query, start, byId, matrix, matrixFresh, now, traceId, versionVector);
+        if (outcome.overloaded()) {
+            return resolveOverloadFallback(sessionKey, baseKey);
+        }
+        CachedNearbySnapshot snapshot = outcome.snapshot();
+        freshCache.put(baseKey, snapshot);
+        nearbyStaleCache.put(baseKey, snapshot);
+        NearbyResult result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+        nearbySessionCache.put(sessionKey, new CachedSessionResult(result, now, snapshot.validUntil()));
+        return result;
     }
 
     private List<Reach> orderedReaches(NearbyQuery query,

@@ -64,6 +64,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -343,6 +344,94 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
+    void lateClaimantRecomputesWhenSharedSnapshotExpiresDuringPause() throws Exception {
+        properties.getNearby().setRealtimeExpiresSeconds(5);
+        properties.getMonitor().setFreshThresholdSeconds(3);
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        factory.armPostMissBlock("request-b");
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-race-expired");
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<NearbyResult> lateFuture = pool.submit(() -> {
+                Thread.currentThread().setName("request-b");
+                try {
+                    return service.query(query, TRACE);
+                } finally {
+                    Thread.currentThread().setName("pool-worker-b");
+                }
+            });
+            assertTrue(factory.postMissCaptured.await(5, TimeUnit.SECONDS));
+            Future<NearbyResult> leaderFuture = pool.submit(() -> service.query(query, TRACE));
+            NearbyResult leaderResult = leaderFuture.get(5, TimeUnit.SECONDS);
+
+            // leader 快照 generatedAt=04:00:00、validUntil=04:00:05；暂停期间推进到 04:00:10，
+            // validUntil 落在暂停与恢复之间，复查必须重新取当前时钟并重算。
+            clock.advance(Duration.ofSeconds(10));
+            factory.release.countDown();
+            NearbyResult lateResult = lateFuture.get(5, TimeUnit.SECONDS);
+
+            assertNotEquals(leaderResult.recommendId(), lateResult.recommendId(),
+                    "暂停期间过期的共享快照不得继续作为实测复用，必须重算并重新签发推荐结果");
+            assertTrue(lateResult.generatedAt().toInstant().isAfter(leaderResult.generatedAt().toInstant()));
+            assertNull(lateResult.items().get(0).freeSeatNow(),
+                    "过期观测不得继续作为实测返回；重算时 B 帧已超过 freshThreshold，应降级为空座未知");
+            assertTrue(lateResult.degradeReason().contains("NO_LIVE_STATE"));
+            assertEquals(5, leaderResult.items().get(0).freeSeatNow(), "leader 计算时帧尚在有效期内");
+            assertEquals(2, resource.arrivalChecks.get(), "过期后应重算到达时刻资格复核");
+            assertEquals(1, monitor.calls.get(), "重算复用缓存中的 B 帧并重新判定时效，不重复请求上游");
+            assertEquals(1, resource.listRoomEligibilityCalls.get());
+        } finally {
+            factory.release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void followerRecomputesWhenSharedSnapshotExpiresWhileWaiting() throws Exception {
+        properties.getNearby().setRealtimeExpiresSeconds(5);
+        properties.getMonitor().setFreshThresholdSeconds(3);
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        factory.armPutBlockOnce("v2|nearby|");
+        NearbyQuery leaderQuery = new NearbyQuery("D1", arriveAt, null, false, "anon-wait-leader");
+        NearbyQuery followerQuery = new NearbyQuery("D1", arriveAt, null, false, "anon-wait-follower");
+        factory.watchPrefix("sess|v2|" + sha256("anon-wait-follower") + "|");
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<NearbyResult> leaderFuture = pool.submit(() -> service.query(leaderQuery, TRACE));
+            assertTrue(factory.putBlocked.await(5, TimeUnit.SECONDS),
+                    "leader 计算出快照后应在写入基础缓存前暂停");
+            Future<NearbyResult> followerFuture = pool.submit(() -> service.query(followerQuery, TRACE));
+            assertTrue(factory.followerSeen.await(5, TimeUnit.SECONDS),
+                    "follower 应读取会话缓存并进入单飞等待");
+            Thread.sleep(80);
+
+            // leader 快照 generatedAt=04:00:00、validUntil=04:00:05；等待期间推进到 04:00:10。
+            clock.advance(Duration.ofSeconds(10));
+            factory.putRelease.countDown();
+            NearbyResult leaderResult = leaderFuture.get(5, TimeUnit.SECONDS);
+            NearbyResult followerResult = followerFuture.get(5, TimeUnit.SECONDS);
+
+            assertNotEquals(leaderResult.recommendId(), followerResult.recommendId(),
+                    "follower 等待结束发现共享快照过期，必须重算而非直接返回旧实测");
+            assertEquals(clock.instant(), followerResult.generatedAt().toInstant(),
+                    "重算结果的时间应为等待结束后的当前时钟");
+            assertNull(followerResult.items().get(0).freeSeatNow(),
+                    "follower 重算时 B 帧已过期，不得沿用旧快照的实测空座");
+            assertTrue(followerResult.degradeReason().contains("NO_LIVE_STATE"));
+            assertEquals(2, resource.arrivalChecks.get());
+            assertEquals(1, monitor.calls.get());
+        } finally {
+            factory.putRelease.countDown();
+            factory.release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void overloadFallbackDoesNotLeakLeaderSessionResultToDifferentSession() throws Exception {
         properties.getNearby().setGlobalQps(1);
         properties.getNearby().setGlobalBurstCapacity(1);
@@ -505,6 +594,10 @@ class NearbyCacheAndOverloadTest {
         final CountDownLatch followerSeen = new CountDownLatch(1);
         final AtomicReference<String> postMissThread = new AtomicReference<>();
         final CountDownLatch postMissCaptured = new CountDownLatch(1);
+        final AtomicReference<String> putBlockPrefix = new AtomicReference<>();
+        final AtomicBoolean putBlockArmed = new AtomicBoolean(false);
+        final CountDownLatch putBlocked = new CountDownLatch(1);
+        final CountDownLatch putRelease = new CountDownLatch(1);
 
         private void armBlock(String anonymousHash, int skipsBeforeBlock) {
             blockPrefix.set("sess|v2|" + anonymousHash + "|");
@@ -517,6 +610,11 @@ class NearbyCacheAndOverloadTest {
 
         private void watchPrefix(String prefix) {
             watchPrefix.set(prefix);
+        }
+
+        private void armPutBlockOnce(String prefix) {
+            putBlockPrefix.set(prefix);
+            putBlockArmed.set(true);
         }
 
         @Override
@@ -561,6 +659,17 @@ class NearbyCacheAndOverloadTest {
 
                 @Override
                 public void put(K key, V value) {
+                    if (key instanceof String s) {
+                        String prefix = putBlockPrefix.get();
+                        if (prefix != null && s.startsWith(prefix) && putBlockArmed.compareAndSet(true, false)) {
+                            putBlocked.countDown();
+                            try {
+                                putRelease.await(5, TimeUnit.SECONDS);
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                    }
                     delegate.put(key, value);
                 }
 
