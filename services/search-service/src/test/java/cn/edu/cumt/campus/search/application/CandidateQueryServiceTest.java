@@ -273,6 +273,21 @@ class CandidateQueryServiceTest {
     }
 
     @Test
+    void failedEligibilitySnapshotIsNotCachedAsMixedOrStaleList() {
+        resource.fail = true;
+        assertThrows(BizException.class, () -> service.query(query(null, 0, null, 1, 20), TRACE));
+        assertEquals(1, resource.eligibilityCalls.get());
+
+        resource.fail = false;
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        assertEquals("J1-306", result.items().get(0).roomId());
+        assertEquals(2, resource.eligibilityCalls.get());
+    }
+
+    @Test
     void dateOutsideOpenWeekIsBadRequest() {
         resource.calendar = Optional.empty();
         BizException ex = assertThrows(BizException.class,
