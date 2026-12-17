@@ -482,6 +482,50 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
+    void concurrentFirstRequestsForSameSessionShareSingleRecommendIdAcrossSessionWriteGap() throws Exception {
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        NearbyResult warm = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-warm-base"), TRACE);
+        assertEquals(1, resource.arrivalChecks.get());
+
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-same-gap");
+        factory.armPutBlockOnce("sess|v2|" + sha256("anon-same-gap") + "|");
+        factory.watchPrefix("v2|nearby|");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<NearbyResult> firstFuture = pool.submit(() -> service.query(query, TRACE));
+            assertTrue(factory.putBlocked.await(5, TimeUnit.SECONDS),
+                    "同会话首个请求应在写入会话缓存前暂停");
+            Future<NearbyResult> secondFuture = pool.submit(() -> service.query(query, TRACE));
+            assertTrue(factory.followerSeen.await(5, TimeUnit.SECONDS),
+                    "第二个同会话请求应命中已预热的基础缓存并进入会话签号入口");
+            Thread.sleep(80);
+            factory.putRelease.countDown();
+
+            NearbyResult first = firstFuture.get(5, TimeUnit.SECONDS);
+            NearbyResult second = secondFuture.get(5, TimeUnit.SECONDS);
+
+            assertNotEquals(warm.recommendId(), first.recommendId(),
+                    "新匿名会话命中他人预热的基础缓存时应独立签发 recommendId");
+            assertEquals(first.recommendId(), second.recommendId(),
+                    "首个请求未写会话缓存前到达的同会话请求必须合并签发同一 recommendId");
+            assertEquals(first.generatedAt(), second.generatedAt());
+            assertEquals(1, resource.arrivalChecks.get(), "基础缓存命中不得重新计算");
+            assertEquals(1, monitor.calls.get());
+
+            NearbyResult replay = service.query(query, TRACE);
+            assertEquals(first.recommendId(), replay.recommendId(),
+                    "会话写回后的后续同参数请求应重放同一 recommendId");
+            assertEquals(first.generatedAt(), replay.generatedAt());
+            assertEquals(1, resource.arrivalChecks.get());
+        } finally {
+            factory.putRelease.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void overloadFallbackDoesNotLeakLeaderSessionResultToDifferentSession() throws Exception {
         properties.getNearby().setGlobalQps(1);
         properties.getNearby().setGlobalBurstCapacity(1);
