@@ -559,6 +559,37 @@ class NearbySearchServiceTest {
     }
 
     @Test
+    void missingCoordinateStartKeepsSameBuildingCandidatesAndMarksNoCoordForBothModes() {
+        resource.buildings = List.of(
+                new BuildingBrief("J1", "教一", "TEACHING"),
+                new BuildingBrief("J2", "教二", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING),
+                        geo("J2", "教二", "TEACHING", 117.02, 34.00)),
+                Map.of()));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                        room("J2-201", "J2", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J2-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.freeSeats.put("J2-201", 8);
+        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+
+        for (boolean sameBuildingOnly : new boolean[]{true, false}) {
+            NearbyResult result = service.query(
+                    new NearbyQuery("J1", arriveAt, null, sameBuildingOnly, "anon-coord-" + sameBuildingOnly), TRACE);
+
+            assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
+                    "起点缺坐标且 sameBuildingOnly=" + sameBuildingOnly + " 时保留本楼候选");
+            assertEquals(List.of("J1-101"), result.items().stream().map(NearbyRoomItem::roomId).toList());
+            assertEquals("FALLBACK", result.targetBuildings().get(0).pathSource());
+            assertTrue(result.degradeReason().contains("NO_COORD"),
+                    "起点缺坐标且 sameBuildingOnly=" + sameBuildingOnly + " 时必须标注 NO_COORD 降级");
+        }
+    }
+
+    @Test
     void missingCoordinateRestrictsToSameBuildingEvenWhenOtherBuildingHasCoordinates() {
         resource.buildings = List.of(
                 new BuildingBrief("J1", "教一", "TEACHING"),
