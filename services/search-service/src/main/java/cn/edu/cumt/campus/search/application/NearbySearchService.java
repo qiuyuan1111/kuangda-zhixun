@@ -336,11 +336,12 @@ public class NearbySearchService {
                                          TravelTimeMatrix matrix,
                                          boolean matrixFresh) {
         List<Reach> ordered = new ArrayList<>();
+        boolean startMissingCoordinate = !hasCoordinate(matrix, start.buildingId());
         if (query.sameBuildingOnly()) {
             ordered.add(startReach);
-            return new ReachSelection(ordered, false);
+            return new ReachSelection(ordered, startMissingCoordinate);
         }
-        if (!hasCoordinate(matrix, start.buildingId())) {
+        if (startMissingCoordinate) {
             // 起点缺坐标：按契约仅检索本楼并标估算，不做跨楼比较。
             ordered.add(startReach);
             return new ReachSelection(ordered, true);
