@@ -92,3 +92,9 @@
 - 组员 AI 在开工前必须向该成员请求 CodeArts 访问授权；成员仅在本机完成登录或配置个人凭据，AI 获得授权后自行读取该成员自己的 Feature/Story/Task 并创建/核对对应 GitHub Issue。未获授权或登录失败时必须先停下来请成员在本机授权，不得猜测编号、不得绕过权限、不得使用他人凭据。
 - CodeArts 的账号、密码、Token、AK/SK 和项目凭据只能由负责人在本机环境变量或系统凭据管理器中配置，严禁写入仓库、`AGENTS.md`、Issue、PR、脚本、日志或任何提交文件；AI 不得输出、回显或提交这些凭据。
 - 合并 PR 后，由该 Task 负责人（或同步入口）把 PR 链接、提交 SHA 和真实测试结果回写到对应 CodeArts Task；未实际运行的测试或流水线不得标记为通过。
+- AI 自动回写 CodeArts（仅操作本人工作项）：
+  - 每位成员的 AI 定期检查作者为本人、且关联本人 Feature/Story/Task 的 PR；
+  - PR 获得 `APPROVED` 但尚未合入时，在对应 Task 评论记录 PR 链接、提交 SHA、评审结果和“待合入”，不得提前标记完成；
+  - PR 已 `APPROVED` 且已合入目标分支后，先在 CodeArts 核验 Task 属于 Story、Story 属于本人 Feature，再在 Task 评论补充 PR 链接、commit SHA 和测试证据，并将 Task 推进到项目完成态；Story 下全部 Task 完成后再推进 Story；Feature 下全部 Story 完成且个人 Feature 分支已合入 `develop` 后再推进 Feature；
+  - 自动同步必须幂等（按 PR/commit 去重），只使用成员本机授权，不得更新他人工作项，不得在日志、PR、仓库或脚本中写入凭据；
+  - PR 缺少或写错 Feature/Story/Task 编号、层级不匹配时不得自动完成，应记录提醒并由负责人修正。

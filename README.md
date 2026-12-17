@@ -131,6 +131,13 @@ git push -u origin feat/a-任务名
 
 详情见 [`deploy/codearts/README.md`](deploy/codearts/README.md)。
 
+### AI 自动回写 CodeArts
+
+- 每位成员的 AI 定期检查作者为本人、且关联本人 Feature/Story/Task 的 PR。
+- PR 获得 `APPROVED` 但尚未合入时，只在对应 Task 评论记录 PR 链接、commit SHA、评审结果和“待合入”，不提前标记完成。
+- PR 已 `APPROVED` 且合入目标分支后，先核验 Feature → Story → Task 层级，再在 Task 评论补充 PR 链接、commit SHA 和测试证据，并推进到项目完成态；Story/Feature 按全部子项完成情况逐级推进。
+- 自动同步必须幂等、仅使用成员本机授权、不得更新他人工作项或记录凭据；字段/层级缺失或错误时不得自动完成，先提醒负责人修正。
+
 ## AI 辅助开发规则
 
 所有成员和 AI 工具开始前先阅读根目录 [`AGENTS.md`](AGENTS.md)。核心要求：
