@@ -291,3 +291,14 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=ExpiryWarningAcceptanceTest,FeedbackContextAcceptanceTest test` 通过 14 项（`ExpiryWarningAcceptanceTest` 1 项、`FeedbackContextAcceptanceTest` 13 项，0 failures/errors/skipped）；全量 `mvn -B -ntp clean verify` 通过 169 项（0 failures/errors/skipped）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`。
 
 未执行项：真实 SSE/前端页面点击、1 秒内展示实测与截图判读、模块 E 反馈页联调、与模块 C 真实服务比对、真实 MySQL/Redis/Kafka、CodeArts 测试计划录入/回写及组长签审均“未执行”。
+
+### D-NFR-08-T1 学生越权操作拒绝验收（D 服务范围）
+
+`StudentAdminAttemptsAcceptanceTest` 验证学生账号调用 D 服务接口：
+
+- 访问非空闲教室详情：IF-D-01 返回 403 与业务码 40302，统一错误信封 `data=null`、无 `X-Page-Id`，资格未通过时不读取布局，记录 `ROOM_UNAVAILABLE` 脱敏审计。
+- 调用管理员历史回放：IF-D-03 返回 403 与业务码 40301，统一错误信封、无 `X-Page-Id`，记录 `FORBIDDEN` 脱敏审计且不触发历史帧/历史布局查询。
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=StudentAdminAttemptsAcceptanceTest test` 通过 1 项（0 failures/errors/skipped）；全量 `mvn -B -ntp clean verify` 通过 162 项（0 failures/errors/skipped）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`。
+
+未执行项：学生账号尝试修改布局/修改监测（属模块 A/B 管理接口，D 仓库无对应实现，需跨模块联调/系统集成环境验证）；真实认证网关与令牌校验、真实 MySQL/Redis 与前端页面越权访问、CodeArts 测试计划录入及组长签审均“未执行”。
