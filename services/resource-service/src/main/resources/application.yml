@@ -55,6 +55,9 @@ campus:
     outbox:
       kafka-enabled: ${KAFKA_ENABLED:false}
       poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:3000}
+    review:
+      overdue-check-interval-ms: ${REVIEW_OVERDUE_CHECK_INTERVAL_MS:60000}
+      overdue-initial-delay-ms: ${REVIEW_OVERDUE_INITIAL_DELAY_MS:60000}
     collector:
       enabled: ${COLLECTOR_ENABLED:true}
       # 可选：mock | http | playwright

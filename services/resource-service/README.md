@@ -18,6 +18,7 @@
 | `RESOURCE_DB_USER` / `RESOURCE_DB_PASSWORD` | `svc_resource_app` / 空 | 数据库账号与密码（禁止硬编码提交） |
 | `FLYWAY_ENABLED` | `false` | 是否启用应用内 Flyway（生产默认由部署统一迁移） |
 | `KAFKA_BOOTSTRAP_SERVERS` / `KAFKA_ENABLED` | `127.0.0.1:9092` / `false` | Kafka 集群地址与 Outbox 中继开关 |
+| `REVIEW_OVERDUE_CHECK_INTERVAL_MS` | `60000` | 待审公告 60 分钟核验逾期扫描间隔（毫秒） |
 | `AUTH_JWKS_URI` | 空 | 统一认证中心 JWKS 地址（`GET /api/v1/auth/jwks`），非空时互斥启用 RS256 验签 |
 | `AUTH_ISSUER` | 空 | 启用 JWKS 时必填，强制校验 JWT `iss` |
 | `AUTH_AUDIENCE` | 空 | 启用 JWKS 时必填，强制校验 JWT `aud`（支持逗号分隔多受众，兼容字符串/数组 `aud`） |

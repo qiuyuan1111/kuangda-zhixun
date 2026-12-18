@@ -83,7 +83,9 @@ public class NoticeEntity {
     @Column(name = "review_due_at", nullable = false)
     private Instant reviewDueAt;
 
-    @Column(name = "overdue_notified", nullable = false)
+    // BR-A-021：overdue_notified 仅由 NoticeRepository.markOverdueNotifiedIfPending 专用条件更新维护，
+    // 不参与实体整行更新，避免扫描已置 true 后被并发加载的旧草稿实体覆盖回 false。
+    @Column(name = "overdue_notified", nullable = false, updatable = false)
     private boolean overdueNotified = false;
 
     @Column(name = "reviewed_by", length = 64)
