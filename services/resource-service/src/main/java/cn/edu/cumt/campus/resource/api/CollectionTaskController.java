@@ -80,7 +80,7 @@ public class CollectionTaskController {
 
     private AuthContext.Principal requireCollectorOrAdmin() {
         AuthContext.Principal p = AuthContext.get();
-        if (p == null || (!"COLLECTOR_SVC".equals(p.role()) && !"RESOURCE_ADMIN".equals(p.role()))) {
+        if (p == null || (!p.hasRole("COLLECTOR_SVC") && !p.hasRole("RESOURCE_ADMIN"))) {
             throw new BizException(ErrorCode.FORBIDDEN, "仅采集服务或资源管理员可访问该接口（40301）");
         }
         return p;

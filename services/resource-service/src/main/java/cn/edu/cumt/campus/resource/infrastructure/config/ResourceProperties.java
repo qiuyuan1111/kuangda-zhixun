@@ -38,36 +38,67 @@ public class ResourceProperties {
     }
 
     public static class Storage {
+        private String type = "local";
         private String localRoot = "./data/obs";
         private String bucket = "campus-resource-obs";
+        private String endpoint = "";
+        private String region = "cn-east-3";
+        private String accessKey = "";
+        private String secretKey = "";
 
-        public String getLocalRoot() {
-            return localRoot;
-        }
-
-        public void setLocalRoot(String localRoot) {
-            this.localRoot = localRoot;
-        }
-
-        public String getBucket() {
-            return bucket;
-        }
-
-        public void setBucket(String bucket) {
-            this.bucket = bucket;
-        }
+        public String getType() { return type; }
+        public void setType(String type) { this.type = type; }
+        public String getLocalRoot() { return localRoot; }
+        public void setLocalRoot(String localRoot) { this.localRoot = localRoot; }
+        public String getBucket() { return bucket; }
+        public void setBucket(String bucket) { this.bucket = bucket; }
+        public String getEndpoint() { return endpoint; }
+        public void setEndpoint(String endpoint) { this.endpoint = endpoint; }
+        public String getRegion() { return region; }
+        public void setRegion(String region) { this.region = region; }
+        public String getAccessKey() { return accessKey; }
+        public void setAccessKey(String accessKey) { this.accessKey = accessKey; }
+        public String getSecretKey() { return secretKey; }
+        public void setSecretKey(String secretKey) { this.secretKey = secretKey; }
     }
 
     public static class Auth {
+        private String jwksUri = "";
+        private String issuer = "";
+        private String audience = "";
+        private long jwksCacheSeconds = 300;
+        private long jwksMaxStaleSeconds = 300;
+        private long jwksFailureBackoffSeconds = 30;
+        private Map<String, String> roleAliases = new HashMap<>(Map.of(
+                "COLLECTOR", "COLLECTOR_SVC"
+        ));
+        private Map<String, String> serviceClientRoles = new HashMap<>(Map.of(
+                "monitor-service", "SERVICE_B",
+                "recommendation-service", "SERVICE_C",
+                "student-query-service", "SERVICE_D",
+                "governance-service", "SERVICE_E",
+                "collector-service", "COLLECTOR_SVC"
+        ));
         private Map<String, TokenPrincipal> tokens = new HashMap<>();
 
-        public Map<String, TokenPrincipal> getTokens() {
-            return tokens;
-        }
-
-        public void setTokens(Map<String, TokenPrincipal> tokens) {
-            this.tokens = tokens;
-        }
+        public String getJwksUri() { return jwksUri; }
+        public void setJwksUri(String jwksUri) { this.jwksUri = jwksUri; }
+        public String getIssuer() { return issuer; }
+        public void setIssuer(String issuer) { this.issuer = issuer; }
+        public String getAudience() { return audience; }
+        public void setAudience(String audience) { this.audience = audience; }
+        public long getJwksCacheSeconds() { return jwksCacheSeconds; }
+        public void setJwksCacheSeconds(long jwksCacheSeconds) { this.jwksCacheSeconds = jwksCacheSeconds; }
+        public long getJwksMaxStaleSeconds() { return jwksMaxStaleSeconds; }
+        public void setJwksMaxStaleSeconds(long jwksMaxStaleSeconds) { this.jwksMaxStaleSeconds = jwksMaxStaleSeconds; }
+        public long getJwksFailureBackoffSeconds() { return jwksFailureBackoffSeconds; }
+        public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) { this.jwksFailureBackoffSeconds = jwksFailureBackoffSeconds; }
+        public Map<String, String> getRoleAliases() { return roleAliases; }
+        public void setRoleAliases(Map<String, String> roleAliases) { this.roleAliases = roleAliases; }
+        public Map<String, String> getServiceClientRoles() { return serviceClientRoles; }
+        public void setServiceClientRoles(Map<String, String> serviceClientRoles) { this.serviceClientRoles = serviceClientRoles; }
+        public Map<String, TokenPrincipal> getTokens() { return tokens; }
+        public void setTokens(Map<String, TokenPrincipal> tokens) { this.tokens = tokens; }
     }
 
     public static class TokenPrincipal {

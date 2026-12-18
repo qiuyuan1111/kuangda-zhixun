@@ -82,7 +82,7 @@ public class ResourceManagementUseCase {
     @Transactional(readOnly = true)
     public Map<String, Object> listBuildings(boolean includeDisabled) {
         AuthContext.Principal principal = requireRole(BUILDING_LIST_ALLOWED_ROLES, "无权访问楼栋名称清单");
-        if (includeDisabled && !"RESOURCE_ADMIN".equals(principal.role())) {
+        if (includeDisabled && !principal.hasRole("RESOURCE_ADMIN")) {
             throw new BizException(ErrorCode.FORBIDDEN, "仅 RESOURCE_ADMIN 允许传 includeDisabled=true");
         }
         List<Map<String, Object>> items = buildingRepository.findAll().stream()
@@ -566,7 +566,7 @@ public class ResourceManagementUseCase {
 
     private AuthContext.Principal requireRole(Set<String> roles, String msg) {
         AuthContext.Principal principal = AuthContext.get();
-        if (principal == null || !roles.contains(principal.role())) {
+        if (principal == null || !principal.hasAnyRole(roles)) {
             throw new BizException(ErrorCode.FORBIDDEN, msg);
         }
         return principal;

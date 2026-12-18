@@ -14,16 +14,21 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import java.util.UUID;
 
 @Component
 public class SimpleBearerAuthFilter extends OncePerRequestFilter {
 
     private final ResourceProperties properties;
+    private final JwtJwksVerifier jwksVerifier;
     private final ObjectMapper objectMapper;
 
-    public SimpleBearerAuthFilter(ResourceProperties properties, ObjectMapper objectMapper) {
+    public SimpleBearerAuthFilter(ResourceProperties properties,
+                                  JwtJwksVerifier jwksVerifier,
+                                  ObjectMapper objectMapper) {
         this.properties = properties;
+        this.jwksVerifier = jwksVerifier;
         this.objectMapper = objectMapper;
     }
 
@@ -47,15 +52,38 @@ public class SimpleBearerAuthFilter extends OncePerRequestFilter {
             return;
         }
         String token = authHeader.substring("Bearer ".length()).trim();
-        ResourceProperties.TokenPrincipal configured = properties.getAuth().getTokens().get(token);
-        if (configured == null) {
+
+        String operatorId = null;
+        String role = null;
+        java.util.Set<String> roles = java.util.Set.of();
+
+        // 1. 启用 JWKS 时互斥走统一认证中心 JWT 验签，严禁回退到静态令牌表（防静态凭据旁路）
+        if (jwksVerifier.isEnabled()) {
+            Optional<JwtJwksVerifier.VerifiedClaims> verified = jwksVerifier.verify(token);
+            if (verified.isPresent()) {
+                operatorId = verified.get().operatorId();
+                role = verified.get().role();
+                roles = verified.get().roles();
+            }
+        } else {
+            // 2. 仅未启用 JWKS 的测试 profile 允许使用测试令牌映射（主配置 tokens 为空）
+            ResourceProperties.TokenPrincipal configured = properties.getAuth().getTokens().get(token);
+            if (configured != null) {
+                operatorId = configured.getOperatorId();
+                role = configured.getRole();
+                roles = role != null && !role.isBlank() ? java.util.Set.of(role) : java.util.Set.of();
+            }
+        }
+
+        if (operatorId == null || role == null) {
             writeUnauthorized(response, traceId, "令牌无效或已过期");
             return;
         }
 
         AuthContext.set(new AuthContext.Principal(
-                configured.getOperatorId(),
-                configured.getRole(),
+                operatorId,
+                role,
+                roles,
                 traceId,
                 request.getRemoteAddr()
         ));

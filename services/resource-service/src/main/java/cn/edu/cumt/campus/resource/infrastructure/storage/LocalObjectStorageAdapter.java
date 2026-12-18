@@ -4,6 +4,7 @@ import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -18,6 +19,7 @@ import java.util.HexFormat;
  * 私有对象存储本地适配器（模拟华为云 OBS 私有桶，防路径穿越，生产替换为 OBS SDK）。
  */
 @Service
+@ConditionalOnProperty(prefix = "campus.resource.storage", name = "type", havingValue = "local", matchIfMissing = true)
 public class LocalObjectStorageAdapter implements ObjectStoragePort {
 
     private final ResourceProperties properties;
