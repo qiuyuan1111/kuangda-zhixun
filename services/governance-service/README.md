@@ -21,6 +21,16 @@
 - 落库：同一事务写入 `idempotency_record`、`feedback_ticket`、`ticket_audit_log`；工单号规则 `FB-YYYYMMDD-<16位大写十六进制>`（UTC 日期）；不触发座位限制。
 - 契约对齐说明：D 签发的上下文需包含 `date`、`slot` 供 A 资格核验；`observedAt/source` 可为空依赖新迁移 `V20261217_009__allow_null_feedback_observation.sql`，该迁移已由组长于 2026-12-16 确认（记录见 PR #13），尚未在真实 MySQL 执行。
 
+## 已实现切片（IF-E-02）
+
+`GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：
+
+- 认证：`Bearer` 令牌占位实现要求 `STUDENT` 角色；只按认证主体 `student_id` 过滤，不接受客户端传入用户标识。
+- 查询参数：`page` 默认 1 且 `>=1`；`pageSize` 默认 20 且 `1..100`；`status` 可选，仅接受 `PENDING/PROCESSING/MANUAL_REVIEW/REPAIRED/CLOSED`；非法参数返回 `400/40001`。
+- 响应：`items[{ticketNo,status,type,description,createdAt,updatedAt}]、page、pageSize、total`；不返回 `room_id`、`pos_id`、`layout_version`、`student_id`、审计或证据信息。
+- 排序：按 `created_at DESC, ticket_no DESC` 稳定排序；支持分页并返回本人（或过滤后）总数。
+- 定位：冻结契约仅定义学生列表接口 IF-E-02，未定义学生端单条详情接口；本切片不新增契约外接口。
+
 ## 配置与验证
 
 本地需配置数据库、测试/运行令牌与上下文密钥，密钥与口令仅放在本机环境变量或系统凭据管理器中，不提交仓库：
