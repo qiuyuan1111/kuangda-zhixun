@@ -216,3 +216,18 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=StateAccuracyAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
 
 未执行项：与模块 C 真实服务联调比对观测时间与可用数、真实 Kafka/MySQL/Redis 与前端页面验证均未执行。
+
+### D-NFR-08-T2 越权请求拒绝核验
+
+对应任务 TASK-71279239、验收用例 D-NFR-08-T2：核验越权请求 100% 被拒绝且不访问布局、不签发页面。
+
+| 步骤 | 输入与操作 | 预期 |
+| --- | --- | --- |
+| 1 | 依次发起 7 类越权详情请求：未认证（无 Principal，同时伪造 `X-User-Id`/`X-Role`/`X-Operator-Ref`/`X-Room-Allowed` 头）、非学生角色（TEACHER）、学生缺对象授权、无资格结果、资格状态 `CLOSED`、请求时段 `S2` 与资格时段 `S1` 不匹配、资格已过 `validTo` | 7/7 全部拒绝（100%）：未认证返回 HTTP 401/业务码 40101，其余返回 HTTP 403/40301 或 40302 |
+| 2 | 检查每个拒绝响应 | 响应体仅含 `code/message/traceId/data` 且 `data=null`，回传 `X-Trace-Id`，无 `X-Page-Id`，不包含 `seatKey` 或内部 `posId` |
+| 3 | 检查链路副作用 | 布局台账 `Catalog` 查询次数为 0、页面映射为空，7 条拒绝均写入脱敏审计且业务码与房间匹配，未认证记录 `caller=null` |
+| 4 | 发起已授权学生请求作为正向对照 | 返回 HTTP 200、业务码 0，签发 `X-Page-Id` 与 2 个 `seatKey`，布局台账查询 1 次，审计条数不增加 |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=UnauthorizedAccessAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：真实认证网关/令牌校验联调、真实 MySQL 审计表写入与前端页面越权访问验证均未执行。
