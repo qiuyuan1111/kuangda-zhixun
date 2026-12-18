@@ -1,3 +1,5 @@
+import json
+import logging
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -5,6 +7,7 @@ import httpx
 import pytest
 
 from monitor.api import PATH
+from monitor.domain import Fault
 
 pytestmark = pytest.mark.anyio
 
@@ -17,6 +20,29 @@ async def client(api_for):
     async with api_for(store) as api:
         api.store = store
         yield api
+
+
+@pytest.mark.parametrize(
+    ("code", "level", "wire_level"),
+    [
+        (0, logging.INFO, "INFO"),
+        (40901, logging.WARNING, "WARN"),
+        (50301, logging.ERROR, "ERROR"),
+    ],
+)
+async def test_submit_log_level(client, headers, examples, caplog, code, level, wire_level):
+    if code:
+        client.store.create.side_effect = Fault(code)
+    with caplog.at_level(logging.INFO, logger="monitor"):
+        response = await client.post(PATH, json=examples["video"], headers=headers)
+
+    assert response.json()["code"] == code
+    (record,) = [item for item in caplog.records if item.name == "monitor"]
+    assert record.levelno == level
+    event = json.loads(record.getMessage())
+    assert event["level"] == wire_level
+    assert event["traceId"] == response.headers["X-Trace-Id"]
+    assert event["code"] == code
 
 
 @pytest.mark.parametrize(

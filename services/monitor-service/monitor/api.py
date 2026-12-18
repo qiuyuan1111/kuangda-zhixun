@@ -110,7 +110,7 @@ def create_app(
             json.dumps(
                 {
                     "timestamp": datetime.now(UTC).isoformat(),
-                    "level": logging.getLevelName(level),
+                    "level": "WARN" if level == logging.WARNING else logging.getLevelName(level),
                     "service": "monitor-service",
                     "environment": environment,
                     "traceId": trace,
