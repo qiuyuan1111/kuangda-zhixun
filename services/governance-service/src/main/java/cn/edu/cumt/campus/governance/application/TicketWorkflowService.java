@@ -11,6 +11,7 @@ import cn.edu.cumt.campus.governance.domain.RestrictionRow;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.TicketDetailView;
+import cn.edu.cumt.campus.governance.domain.TicketTransferRow;
 import cn.edu.cumt.campus.governance.domain.TicketTransitionResult;
 import cn.edu.cumt.campus.governance.domain.VerifyTransitionResult;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
@@ -28,7 +29,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -420,6 +424,257 @@ public class TicketWorkflowService {
         }
     }
 
+    public TicketTransitionResult close(
+            String authorization,
+            String idempotencyKey,
+            String ticketNo,
+            Long version,
+            String conclusion,
+            String closeReason,
+            String traceId
+    ) {
+        StudentPrincipal admin = requireAdmin(authorization);
+        validateIdempotencyKey(idempotencyKey);
+        requireText(ticketNo, 64);
+        long expectedVersion = requireVersion(version);
+        requireText(conclusion, Integer.MAX_VALUE);
+        requireText(closeReason, Integer.MAX_VALUE);
+        String operation = "POST:tickets:close";
+        String requestHash = hashRequest(
+                "close", "ticketNo", ticketNo, "version", expectedVersion,
+                "conclusion", conclusion, "closeReason", closeReason);
+        Optional<StoredIdempotency> existing = repository.findIdempotency(
+                admin.userId(), operation, idempotencyKey);
+        if (existing.isPresent()) {
+            return replay(existing.get(), requestHash);
+        }
+        try {
+            TicketTransitionResult result = transactionTemplate.execute(status -> {
+                AdminTicket ticket = requireTicketForUpdate(ticketNo);
+                if (ticket.version() != expectedVersion || "CLOSED".equals(ticket.status())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                if (repository.countActiveCasesForTicket(ticketNo) > 0) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                Instant now = now();
+                String handlerId = ticket.handlerId() == null ? admin.userId() : ticket.handlerId();
+                AdminTicket updated = ticket.closed(conclusion, closeReason, handlerId, now);
+                if (!repository.updateTicket(updated, ticket.version())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                Map<String, Object> afterSnapshot = new LinkedHashMap<>();
+                afterSnapshot.put("status", updated.status());
+                afterSnapshot.put("closeReason", closeReason);
+                repository.insertAudit(ticketNo, admin.userId(), "CLOSE", ticket.status(), updated.status(),
+                        jsonMap("status", ticket.status()),
+                        toJson(afterSnapshot),
+                        conclusion, now, traceId);
+                TicketTransitionResult transition = new TicketTransitionResult(
+                        ticketNo, updated.status(), updated.version());
+                repository.insertIdempotency(
+                        admin.userId(), operation, idempotencyKey, requestHash,
+                        serializeResult(transition), now);
+                return transition;
+            });
+            logSuccess("ticket_close", "/api/v1/governance/tickets/{ticketNo}/close", traceId);
+            return result;
+        } catch (DuplicateKeyException duplicate) {
+            return replayDuplicate(admin.userId(), operation, idempotencyKey, requestHash);
+        }
+    }
+
+    public TicketTransitionResult handover(
+            String authorization,
+            String idempotencyKey,
+            String ticketNo,
+            Long version,
+            String noticeVersion,
+            String dateText,
+            String slot,
+            String evidence,
+            String traceId
+    ) {
+        StudentPrincipal admin = requireAdmin(authorization);
+        validateIdempotencyKey(idempotencyKey);
+        requireText(ticketNo, 64);
+        long expectedVersion = requireVersion(version);
+        requireText(noticeVersion, 36);
+        LocalDate targetDate = parseDate(dateText);
+        requireText(slot, 16);
+        requireText(evidence, Integer.MAX_VALUE);
+        String operation = "POST:tickets:handover";
+        String requestHash = hashRequest(
+                "handover", "ticketNo", ticketNo, "version", expectedVersion,
+                "noticeVersion", noticeVersion, "date", targetDate.toString(),
+                "slot", slot, "evidence", evidence);
+        Optional<StoredIdempotency> existing = repository.findIdempotency(
+                admin.userId(), operation, idempotencyKey);
+        if (existing.isPresent()) {
+            return replay(existing.get(), requestHash);
+        }
+        try {
+            TicketTransitionResult result = transactionTemplate.execute(status -> {
+                AdminTicket ticket = requireTicketForUpdate(ticketNo);
+                if (ticket.version() != expectedVersion) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                if (!"PROCESSING".equals(ticket.status()) && !"MANUAL_REVIEW".equals(ticket.status())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                Instant now = now();
+                TicketTransferRow current = repository.findTransferForUpdate(ticketNo).orElse(null);
+                if (current == null) {
+                    repository.insertTransfer(new TicketTransferRow(
+                            null,
+                            ticketNo,
+                            ticket.roomId(),
+                            targetDate,
+                            slot,
+                            noticeVersion,
+                            evidence,
+                            admin.userId(),
+                            null,
+                            "PENDING",
+                            now,
+                            null,
+                            null,
+                            null,
+                            null,
+                            1,
+                            expectedVersion));
+                } else {
+                    if (!"PENDING".equals(current.transferStatus())) {
+                        throw new ApiException(ErrorCode.CONFLICT);
+                    }
+                    TicketTransferRow updatedTransfer = new TicketTransferRow(
+                            current.transferId(),
+                            ticketNo,
+                            ticket.roomId(),
+                            targetDate,
+                            slot,
+                            noticeVersion,
+                            evidence,
+                            admin.userId(),
+                            null,
+                            "PENDING",
+                            now,
+                            null,
+                            null,
+                            null,
+                            null,
+                            current.version() + 1,
+                            expectedVersion);
+                    if (!repository.updateTransfer(updatedTransfer, current.version())) {
+                        throw new ApiException(ErrorCode.CONFLICT);
+                    }
+                }
+                Map<String, Object> afterSnapshot = new LinkedHashMap<>();
+                afterSnapshot.put("status", ticket.status());
+                afterSnapshot.put("noticeVersion", noticeVersion);
+                afterSnapshot.put("date", targetDate.toString());
+                afterSnapshot.put("slot", slot);
+                afterSnapshot.put("transferStatus", "PENDING");
+                repository.insertAudit(ticketNo, admin.userId(), "HANDOVER",
+                        ticket.status(), ticket.status(),
+                        jsonMap("status", ticket.status()),
+                        toJson(afterSnapshot),
+                        evidence, now, traceId);
+                TicketTransitionResult transition = new TicketTransitionResult(
+                        ticketNo, ticket.status(), ticket.version());
+                repository.insertIdempotency(
+                        admin.userId(), operation, idempotencyKey, requestHash,
+                        serializeResult(transition), now);
+                return transition;
+            });
+            logSuccess("ticket_handover", "/api/v1/governance/tickets/{ticketNo}/handover", traceId);
+            return result;
+        } catch (DuplicateKeyException duplicate) {
+            return replayDuplicate(admin.userId(), operation, idempotencyKey, requestHash);
+        }
+    }
+
+    public TicketTransitionResult handoverReceipt(
+            String authorization,
+            String idempotencyKey,
+            String ticketNo,
+            Long version,
+            String receiverId,
+            String receivedAtText,
+            String conclusion,
+            String newNoticeVersion,
+            String traceId
+    ) {
+        StudentPrincipal principal = requireServiceA(authorization);
+        validateIdempotencyKey(idempotencyKey);
+        requireText(ticketNo, 64);
+        long expectedVersion = requireVersion(version);
+        requireText(receiverId, 64);
+        Instant receivedAt = parseInstant(receivedAtText);
+        requireText(conclusion, Integer.MAX_VALUE);
+        String normalizedNewNoticeVersion = newNoticeVersion == null ? null : requireText(newNoticeVersion, 36);
+        String operation = "POST:tickets:handover-receipt";
+        String requestHash = hashRequest(
+                "handover-receipt", "ticketNo", ticketNo, "version", expectedVersion,
+                "receiverId", receiverId, "receivedAt", DateTimeFormatter.ISO_INSTANT.format(receivedAt),
+                "conclusion", conclusion, "newNoticeVersion", normalizedNewNoticeVersion);
+        Optional<StoredIdempotency> existing = repository.findIdempotency(
+                principal.userId(), operation, idempotencyKey);
+        if (existing.isPresent()) {
+            return replay(existing.get(), requestHash);
+        }
+        try {
+            TicketTransitionResult result = transactionTemplate.execute(status -> {
+                AdminTicket ticket = requireTicketForUpdate(ticketNo);
+                TicketTransferRow transfer = repository.findTransferForUpdate(ticketNo)
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+                if (!"PENDING".equals(transfer.transferStatus())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                if (ticket.version() != expectedVersion
+                        || transfer.expectedTicketVersion() != expectedVersion) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                Instant now = now();
+                if (!repository.completeTransfer(
+                        transfer.transferId(),
+                        receiverId,
+                        receivedAt,
+                        conclusion,
+                        normalizedNewNoticeVersion,
+                        now,
+                        transfer.version(),
+                        expectedVersion)) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                Map<String, Object> beforeSnapshot = new LinkedHashMap<>();
+                beforeSnapshot.put("status", ticket.status());
+                beforeSnapshot.put("transferStatus", "PENDING");
+                Map<String, Object> afterSnapshot = new LinkedHashMap<>();
+                afterSnapshot.put("status", ticket.status());
+                afterSnapshot.put("transferStatus", "COMPLETED");
+                afterSnapshot.put("receiverId", receiverId);
+                afterSnapshot.put("receivedAt", DateTimeFormatter.ISO_INSTANT.format(receivedAt));
+                afterSnapshot.put("newNoticeVersion", normalizedNewNoticeVersion);
+                repository.insertAudit(ticketNo, receiverId, "HANDOVER_RECEIPT",
+                        ticket.status(), ticket.status(),
+                        toJson(beforeSnapshot),
+                        toJson(afterSnapshot),
+                        conclusion, now, traceId);
+                TicketTransitionResult transition = new TicketTransitionResult(
+                        ticketNo, ticket.status(), ticket.version());
+                repository.insertIdempotency(
+                        principal.userId(), operation, idempotencyKey, requestHash,
+                        serializeResult(transition), now);
+                return transition;
+            });
+            logSuccess("ticket_handover_receipt", "/api/v1/governance/tickets/{ticketNo}/handover-receipt", traceId);
+            return result;
+        } catch (DuplicateKeyException duplicate) {
+            return replayDuplicate(principal.userId(), operation, idempotencyKey, requestHash);
+        }
+    }
+
     private String applyVerificationRestriction(AdminTicket ticket, String adminId, Instant now, String traceId) {
         String reason = ticket.problemType();
         RestrictionRow restriction = repository.incrementRestrictionForVerify(
@@ -502,6 +757,36 @@ public class TicketWorkflowService {
         return principal;
     }
 
+    private StudentPrincipal requireServiceA(String authorization) {
+        StudentPrincipal principal = authenticator.authenticate(authorization);
+        if (!"SERVICE_A".equals(principal.role())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        return principal;
+    }
+
+    private LocalDate parseDate(String value) {
+        if (value == null || value.isBlank()) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        try {
+            return LocalDate.parse(value);
+        } catch (DateTimeParseException e) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+    }
+
+    private Instant parseInstant(String value) {
+        if (value == null || value.isBlank()) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        try {
+            return OffsetDateTime.parse(value).toInstant();
+        } catch (DateTimeParseException e) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+    }
+
     private void requireWorkflowState(AdminTicket ticket, long expectedVersion) {
         if (ticket.version() != expectedVersion) {
             throw new ApiException(ErrorCode.CONFLICT);
@@ -513,6 +798,11 @@ public class TicketWorkflowService {
 
     private AdminTicket requireTicket(String ticketNo) {
         return repository.findTicket(ticketNo)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+    }
+
+    private AdminTicket requireTicketForUpdate(String ticketNo) {
+        return repository.findTicketForUpdate(ticketNo)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
     }
 

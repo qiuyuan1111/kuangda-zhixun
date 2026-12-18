@@ -48,4 +48,10 @@ public record AdminTicket(
                 newStatus, observedAt, source, handlerId, affectsUse, conclusion, closeReason,
                 verifiedAt, closedAt, createdAt, now, version + 1, traceId);
     }
+
+    public AdminTicket closed(String newConclusion, String newCloseReason, String newHandlerId, Instant now) {
+        return new AdminTicket(ticketNo, studentId, roomId, layoutVersion, posId, problemType, description,
+                "CLOSED", observedAt, source, newHandlerId, affectsUse, newConclusion, newCloseReason,
+                verifiedAt, now, createdAt, now, version + 1, traceId);
+    }
 }

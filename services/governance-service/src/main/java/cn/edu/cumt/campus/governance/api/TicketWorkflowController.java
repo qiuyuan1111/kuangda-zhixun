@@ -45,6 +45,27 @@ public class TicketWorkflowController {
     ) {
     }
 
+    public record CloseRequest(Long version, String conclusion, String closeReason) {
+    }
+
+    public record HandoverRequest(
+            Long version,
+            String noticeVersion,
+            String date,
+            String slot,
+            String evidence
+    ) {
+    }
+
+    public record HandoverReceiptRequest(
+            Long version,
+            String receiverId,
+            String receivedAt,
+            String conclusion,
+            String newNoticeVersion
+    ) {
+    }
+
     @GetMapping(path = "/api/v1/governance/tickets", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<AdminTicketPage>> list(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -156,6 +177,72 @@ public class TicketWorkflowController {
         TicketTransitionResult result = ticketWorkflowService.layoutMapping(
                 authorization, idempotencyKey, ticketNo, request.version(), request.newLayoutVersion(),
                 request.newPosId(), request.reliable(), request.evidence(), traceId);
+        return ok(traceId, result);
+    }
+
+    @PostMapping(
+            path = "/api/v1/governance/tickets/{ticketNo}/close",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<ApiResponse<TicketTransitionResult>> close(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @PathVariable("ticketNo") String ticketNo,
+            @RequestBody(required = false) CloseRequest request,
+            HttpServletRequest servletRequest
+    ) {
+        String traceId = TraceIdSupport.resolve(servletRequest);
+        if (request == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        TicketTransitionResult result = ticketWorkflowService.close(
+                authorization, idempotencyKey, ticketNo, request.version(),
+                request.conclusion(), request.closeReason(), traceId);
+        return ok(traceId, result);
+    }
+
+    @PostMapping(
+            path = "/api/v1/governance/tickets/{ticketNo}/handover",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<ApiResponse<TicketTransitionResult>> handover(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @PathVariable("ticketNo") String ticketNo,
+            @RequestBody(required = false) HandoverRequest request,
+            HttpServletRequest servletRequest
+    ) {
+        String traceId = TraceIdSupport.resolve(servletRequest);
+        if (request == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        TicketTransitionResult result = ticketWorkflowService.handover(
+                authorization, idempotencyKey, ticketNo, request.version(), request.noticeVersion(),
+                request.date(), request.slot(), request.evidence(), traceId);
+        return ok(traceId, result);
+    }
+
+    @PostMapping(
+            path = "/api/v1/governance/tickets/{ticketNo}/handover-receipt",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<ApiResponse<TicketTransitionResult>> handoverReceipt(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @PathVariable("ticketNo") String ticketNo,
+            @RequestBody(required = false) HandoverReceiptRequest request,
+            HttpServletRequest servletRequest
+    ) {
+        String traceId = TraceIdSupport.resolve(servletRequest);
+        if (request == null) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        TicketTransitionResult result = ticketWorkflowService.handoverReceipt(
+                authorization, idempotencyKey, ticketNo, request.version(), request.receiverId(),
+                request.receivedAt(), request.conclusion(), request.newNoticeVersion(), traceId);
         return ok(traceId, result);
     }
 

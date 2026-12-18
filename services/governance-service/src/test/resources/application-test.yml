@@ -38,6 +38,9 @@ campus:
         test-service-d-token:
           user-id: service-d-001
           role: SERVICE_D
+        test-service-a-token:
+          user-id: service-a-001
+          role: SERVICE_A
     eligibility:
       base-url: http://127.0.0.1:1
       connect-timeout-ms: 200

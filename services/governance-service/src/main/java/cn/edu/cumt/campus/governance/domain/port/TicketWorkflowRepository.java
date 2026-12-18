@@ -8,6 +8,7 @@ import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotData;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
+import cn.edu.cumt.campus.governance.domain.TicketTransferRow;
 
 import java.time.Instant;
 import java.util.List;
@@ -16,6 +17,8 @@ import java.util.Optional;
 public interface TicketWorkflowRepository {
 
     Optional<AdminTicket> findTicket(String ticketNo);
+
+    Optional<AdminTicket> findTicketForUpdate(String ticketNo);
 
     AdminTicketPage searchTickets(String roomId, String status, String type, int page, int pageSize);
 
@@ -74,6 +77,8 @@ public interface TicketWorkflowRepository {
 
     int countActiveCases(String roomId, long layoutVersion, String posId);
 
+    int countActiveCasesForTicket(String ticketNo);
+
     long nextSnapshotVersion(String roomId, long layoutVersion, Instant now);
 
     Optional<RestrictionSnapshotData> findRestrictionSnapshot(String roomId, long layoutVersion);
@@ -103,5 +108,24 @@ public interface TicketWorkflowRepository {
             String reviewerId,
             Instant createdAt,
             Instant reviewedAt
+    );
+
+    Optional<TicketTransferRow> findTransfer(String ticketNo);
+
+    Optional<TicketTransferRow> findTransferForUpdate(String ticketNo);
+
+    void insertTransfer(TicketTransferRow row);
+
+    boolean updateTransfer(TicketTransferRow row, long expectedVersion);
+
+    boolean completeTransfer(
+            Long transferId,
+            String receiverId,
+            Instant receivedAt,
+            String conclusion,
+            String newNoticeVersion,
+            Instant completedAt,
+            long expectedTransferVersion,
+            long expectedTicketVersion
     );
 }
