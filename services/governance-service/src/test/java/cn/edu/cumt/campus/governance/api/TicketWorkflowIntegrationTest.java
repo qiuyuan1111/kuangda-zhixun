@@ -1,7 +1,7 @@
 package cn.edu.cumt.campus.governance.api;
 
 import cn.edu.cumt.campus.governance.application.TicketWorkflowService;
-import cn.edu.cumt.campus.governance.domain.TicketTransitionResult;
+import cn.edu.cumt.campus.governance.domain.VerifyTransitionResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,6 +108,33 @@ class TicketWorkflowIntegrationTest {
                 UUID.randomUUID().toString());
     }
 
+    private void insertTicketWithoutObservation(
+            String ticketNo,
+            String roomId,
+            String posId,
+            long layoutVersion,
+            String type,
+            String status,
+            Instant createdAt
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO feedback_ticket
+                            (ticket_no, student_id, room_id, layout_version, pos_id, problem_type, description,
+                             ticket_status, observed_at, source, created_at, updated_at, version, trace_id)
+                        VALUES (?, 'stu-001', ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 1, ?)
+                        """,
+                ticketNo,
+                roomId,
+                layoutVersion,
+                posId,
+                type,
+                "描述-" + ticketNo,
+                status,
+                LocalDateTime.ofInstant(createdAt, ZoneOffset.UTC),
+                LocalDateTime.ofInstant(createdAt, ZoneOffset.UTC),
+                UUID.randomUUID().toString());
+    }
+
     private ResultActions postJson(
             String path,
             String authorization,
@@ -189,6 +216,14 @@ class TicketWorkflowIntegrationTest {
         JsonNode data = assertSuccess(postJson(
                 TICKETS + "/" + ticketNo + "/verify",
                 ADMIN_TOKEN, "verify-" + ticketNo + "-" + version, traceId, body), traceId);
+        assertEquals(4, data.size());
+        assertTrue(data.has("conditionId"));
+        if (affectsUse) {
+            assertTrue(data.get("conditionId").isTextual());
+            assertFalse(data.get("conditionId").asText().isBlank());
+        } else {
+            assertTrue(data.get("conditionId").isNull());
+        }
         return data.get("status").asText();
     }
 
@@ -283,9 +318,11 @@ class TicketWorkflowIntegrationTest {
         String body = "{\"version\":2,\"affectsUse\":true,\"conclusion\":\"确认损坏影响使用\","
                 + "\"evidence\":\"现场证据-001\"}";
         JsonNode data = assertSuccess(postJson(path, ADMIN_TOKEN, "k-verify", TRACE_1, body), TRACE_1);
-        assertEquals(3, data.size());
+        assertEquals(4, data.size());
         assertEquals("PROCESSING", data.get("status").asText());
         assertEquals(3, data.get("version").asLong());
+        assertTrue(data.get("conditionId").isTextual());
+        assertFalse(data.get("conditionId").asText().isBlank());
 
         Map<String, Object> ticket = jdbcTemplate.queryForMap(
                 "SELECT affects_use, conclusion, verified_at, version FROM feedback_ticket WHERE ticket_no = ?",
@@ -308,6 +345,7 @@ class TicketWorkflowIntegrationTest {
         assertEquals("DAMAGED", condition.get("fault_type"));
         assertEquals(true, condition.get("restricted"));
         assertEquals("gov-admin-001", condition.get("verifier_id"));
+        assertEquals(condition.get("condition_id"), data.get("conditionId").asText());
         assertEquals(1L, jdbcTemplate.queryForObject(
                 "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
 
@@ -328,6 +366,7 @@ class TicketWorkflowIntegrationTest {
 
         JsonNode replay = assertSuccess(postJson(path, ADMIN_TOKEN, "k-verify", TRACE_2, body), TRACE_2);
         assertEquals(data.get("version"), replay.get("version"));
+        assertEquals(data.get("conditionId"), replay.get("conditionId"));
         assertEquals(1, count("ticket_evidence"));
         assertEquals(1, count("seat_restriction_case"));
         assertEquals(1, count("outbox_event"));
@@ -344,6 +383,9 @@ class TicketWorkflowIntegrationTest {
                 "{\"version\":2,\"affectsUse\":false,\"conclusion\":\"不影响使用\",\"evidence\":\"核实证据\"}"),
                 TRACE_1);
         assertEquals("PROCESSING", noRestriction.get("status").asText());
+        assertEquals(4, noRestriction.size());
+        assertTrue(noRestriction.has("conditionId"));
+        assertTrue(noRestriction.get("conditionId").isNull());
         assertEquals(false, jdbcTemplate.queryForObject(
                 "SELECT affects_use FROM feedback_ticket WHERE ticket_no = ?", Boolean.class, ticketNo2));
         assertEquals(1, count("seat_restriction"));
@@ -402,24 +444,28 @@ class TicketWorkflowIntegrationTest {
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         try {
-            Callable<TicketTransitionResult> task1 = () -> {
+            Callable<VerifyTransitionResult> task1 = () -> {
                 ready.countDown();
                 start.await();
                 return ticketWorkflowService.verify(
                         ADMIN_TOKEN, "k-conc-1", ticket1, 2L, true, "结论1", "证据1", TRACE_1);
             };
-            Callable<TicketTransitionResult> task2 = () -> {
+            Callable<VerifyTransitionResult> task2 = () -> {
                 ready.countDown();
                 start.await();
                 return ticketWorkflowService.verify(
                         ADMIN_TOKEN, "k-conc-2", ticket2, 2L, true, "结论2", "证据2", TRACE_1);
             };
-            Future<TicketTransitionResult> future1 = pool.submit(task1);
-            Future<TicketTransitionResult> future2 = pool.submit(task2);
+            Future<VerifyTransitionResult> future1 = pool.submit(task1);
+            Future<VerifyTransitionResult> future2 = pool.submit(task2);
             assertTrue(ready.await(5, TimeUnit.SECONDS));
             start.countDown();
-            assertEquals(3L, future1.get(15, TimeUnit.SECONDS).version());
-            assertEquals(3L, future2.get(15, TimeUnit.SECONDS).version());
+            VerifyTransitionResult result1 = future1.get(15, TimeUnit.SECONDS);
+            VerifyTransitionResult result2 = future2.get(15, TimeUnit.SECONDS);
+            assertEquals(3L, result1.version());
+            assertEquals(3L, result2.version());
+            assertNotNull(result1.conditionId());
+            assertNotNull(result2.conditionId());
         } finally {
             pool.shutdownNow();
         }
@@ -588,6 +634,30 @@ class TicketWorkflowIntegrationTest {
                 "{\"version\":2,\"newLayoutVersion\":2,\"newPosId\":\"P-NEW-2\","
                         + "\"reliable\":true,\"evidence\":\"重复映射\"}"), 409, 40901, TRACE_1);
         assertEquals(2, count("ticket_layout_mapping"));
+    }
+
+    @Test
+    @DisplayName("tickets 列表与详情：可空观测字段按契约返回 null 且字段保留")
+    void ticketListAndDetailAllowNullObservation() throws Exception {
+        String ticketNo = "FB-20261216-0000000000000463";
+        insertTicketWithoutObservation(ticketNo, "B2-A302", "P-63", 1, "DAMAGED", "PENDING", T0);
+
+        JsonNode list = assertSuccess(getJson(TICKETS + "?roomId=B2-A302", ADMIN_TOKEN, TRACE_1), TRACE_1);
+        assertEquals(1, list.get("total").asInt());
+        JsonNode item = list.get("items").get(0);
+        assertEquals(ticketNo, item.get("ticketNo").asText());
+        assertTrue(item.has("observedAt"));
+        assertTrue(item.get("observedAt").isNull());
+        assertTrue(item.has("source"));
+        assertTrue(item.get("source").isNull());
+
+        JsonNode detail = assertSuccess(getJson(TICKETS + "/" + ticketNo, ADMIN_TOKEN, TRACE_1), TRACE_1);
+        JsonNode detailTicket = detail.get("ticket");
+        assertEquals(ticketNo, detailTicket.get("ticketNo").asText());
+        assertTrue(detailTicket.has("observedAt"));
+        assertTrue(detailTicket.get("observedAt").isNull());
+        assertTrue(detailTicket.has("source"));
+        assertTrue(detailTicket.get("source").isNull());
     }
 
     @Test

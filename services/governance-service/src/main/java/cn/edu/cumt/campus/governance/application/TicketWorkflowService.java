@@ -12,6 +12,7 @@ import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.TicketDetailView;
 import cn.edu.cumt.campus.governance.domain.TicketTransitionResult;
+import cn.edu.cumt.campus.governance.domain.VerifyTransitionResult;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
 import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -152,7 +153,7 @@ public class TicketWorkflowService {
         }
     }
 
-    public TicketTransitionResult verify(
+    public VerifyTransitionResult verify(
             String authorization,
             String idempotencyKey,
             String ticketNo,
@@ -178,10 +179,10 @@ public class TicketWorkflowService {
         Optional<StoredIdempotency> existing = repository.findIdempotency(
                 admin.userId(), operation, idempotencyKey);
         if (existing.isPresent()) {
-            return replay(existing.get(), requestHash);
+            return replayVerify(existing.get(), requestHash);
         }
         try {
-            TicketTransitionResult result = transactionTemplate.execute(status -> {
+            VerifyTransitionResult result = transactionTemplate.execute(status -> {
                 AdminTicket ticket = requireTicket(ticketNo);
                 requireWorkflowState(ticket, expectedVersion);
                 if (ticket.verifiedAt() != null || ticket.affectsUse() != null) {
@@ -205,8 +206,8 @@ public class TicketWorkflowService {
                         jsonMap("status", ticket.status()),
                         toJson(afterSnapshot),
                         conclusion, now, traceId);
-                TicketTransitionResult transition = new TicketTransitionResult(
-                        ticketNo, updated.status(), updated.version());
+                VerifyTransitionResult transition = new VerifyTransitionResult(
+                        ticketNo, updated.status(), updated.version(), conditionId);
                 repository.insertIdempotency(
                         admin.userId(), operation, idempotencyKey, requestHash,
                         serializeResult(transition), now);
@@ -215,7 +216,7 @@ public class TicketWorkflowService {
             logSuccess("ticket_verify", "/api/v1/governance/tickets/{ticketNo}/verify", traceId);
             return result;
         } catch (DuplicateKeyException duplicate) {
-            return replayDuplicate(admin.userId(), operation, idempotencyKey, requestHash);
+            return replayVerifyDuplicate(admin.userId(), operation, idempotencyKey, requestHash);
         }
     }
 
@@ -550,7 +551,7 @@ public class TicketWorkflowService {
         }
     }
 
-    private String serializeResult(TicketTransitionResult result) {
+    private String serializeResult(Object result) {
         try {
             return objectMapper.writeValueAsString(result);
         } catch (Exception e) {
@@ -593,6 +594,51 @@ public class TicketWorkflowService {
         StoredIdempotency stored = repository.findIdempotency(callerId, operation, idempotencyKey)
                 .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_ERROR));
         return replay(stored, requestHash);
+    }
+
+    private VerifyTransitionResult replayVerify(StoredIdempotency stored, String requestHash) {
+        if (!stored.requestHash().equals(requestHash)) {
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
+        if (stored.responseJson() == null) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+        try {
+            JsonNode root = objectMapper.readTree(stored.responseJson());
+            if (root == null || !root.isObject()
+                    || !root.hasNonNull("ticketNo") || !root.get("ticketNo").isTextual()
+                    || !root.hasNonNull("status") || !root.get("status").isTextual()
+                    || !root.hasNonNull("version") || !root.get("version").isIntegralNumber()
+                    || !root.has("conditionId")
+                    || !(root.get("conditionId").isNull() || root.get("conditionId").isTextual())) {
+                throw new ApiException(ErrorCode.INTERNAL_ERROR);
+            }
+            JsonNode conditionNode = root.get("conditionId");
+            String conditionId = conditionNode.isNull() ? null : conditionNode.asText();
+            if (conditionId != null && (conditionId.isEmpty() || conditionId.length() > 64)) {
+                throw new ApiException(ErrorCode.INTERNAL_ERROR);
+            }
+            return new VerifyTransitionResult(
+                    root.get("ticketNo").asText(),
+                    root.get("status").asText(),
+                    root.get("version").asLong(),
+                    conditionId);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+    }
+
+    private VerifyTransitionResult replayVerifyDuplicate(
+            String callerId,
+            String operation,
+            String idempotencyKey,
+            String requestHash
+    ) {
+        StoredIdempotency stored = repository.findIdempotency(callerId, operation, idempotencyKey)
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_ERROR));
+        return replayVerify(stored, requestHash);
     }
 
     private String jsonMap(Object... pairs) {

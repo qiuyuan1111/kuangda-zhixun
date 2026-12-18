@@ -6,6 +6,7 @@ import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.TicketDetailView;
 import cn.edu.cumt.campus.governance.domain.TicketTransitionResult;
+import cn.edu.cumt.campus.governance.domain.VerifyTransitionResult;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -97,7 +98,7 @@ public class TicketWorkflowController {
             consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE
     )
-    public ResponseEntity<ApiResponse<TicketTransitionResult>> verify(
+    public ResponseEntity<ApiResponse<VerifyTransitionResult>> verify(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @PathVariable("ticketNo") String ticketNo,
@@ -108,7 +109,7 @@ public class TicketWorkflowController {
         if (request == null) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
-        TicketTransitionResult result = ticketWorkflowService.verify(
+        VerifyTransitionResult result = ticketWorkflowService.verify(
                 authorization, idempotencyKey, ticketNo, request.version(), request.affectsUse(),
                 request.conclusion(), request.evidence(), traceId);
         return ok(traceId, result);
@@ -161,6 +162,15 @@ public class TicketWorkflowController {
     private ResponseEntity<ApiResponse<TicketTransitionResult>> ok(
             String traceId,
             TicketTransitionResult result
+    ) {
+        return ResponseEntity.ok()
+                .header(TraceIdSupport.HEADER, traceId)
+                .body(new ApiResponse<>(0, "ok", traceId, result));
+    }
+
+    private ResponseEntity<ApiResponse<VerifyTransitionResult>> ok(
+            String traceId,
+            VerifyTransitionResult result
     ) {
         return ResponseEntity.ok()
                 .header(TraceIdSupport.HEADER, traceId)
