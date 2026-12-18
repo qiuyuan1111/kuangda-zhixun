@@ -1,37 +1,21 @@
 """IF-B-05 HTTP 入口。"""
 
-import json
-import logging
 from collections import deque
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import date
 from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .application import Principal, Submit
 from .domain import Fault, Task
+from .http_response import request_trace, respond
 
 PATH = "/api/v1/monitor/tasks"
-MESSAGES = {
-    0: "ok",
-    40001: "参数错误",
-    40101: "未认证",
-    40301: "无权访问此对象",
-    40302: "教室不可用",
-    40401: "资源不存在",
-    40901: "布局版本或幂等键冲突",
-    42901: "请求过于频繁",
-    50001: "服务内部错误",
-    50301: "依赖暂不可用",
-}
-log = logging.getLogger("monitor")
 Identifier = Annotated[str, Field(min_length=1, max_length=64)]
 
 
@@ -98,53 +82,14 @@ def create_app(
     )
     limit = RateLimit()
 
-    def respond(request: Request, code: int, data=None) -> JSONResponse:
-        status = code // 100 if code else 200
-        trace = request.state.trace
-        headers = {"X-Trace-Id": trace}
-        if code == 42901:
-            headers["Retry-After"] = "1"
-        level = logging.ERROR if status >= 500 else logging.WARNING if code else logging.INFO
-        log.log(
-            level,
-            json.dumps(
-                {
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "level": "WARN" if level == logging.WARNING else logging.getLevelName(level),
-                    "service": "monitor-service",
-                    "environment": environment,
-                    "traceId": trace,
-                    "event": "monitor.task.submit",
-                    "route": PATH,
-                    "status": status,
-                    "code": code,
-                    "durationMs": round(1000 * (monotonic() - request.state.started), 2),
-                    "outcome": "DENIED"
-                    if status in (401, 403, 429)
-                    else "FAILURE"
-                    if code
-                    else "SUCCESS",
-                }
-            ),
-        )
-        return JSONResponse(
-            {"code": code, "message": MESSAGES[code], "traceId": trace, "data": data},
-            status_code=status,
-            headers=headers,
-        )
+    app.state.environment = environment
 
     @app.middleware("http")
     async def trace_request(request: Request, call_next):
-        request.state.started = monotonic()
-        request.state.trace = str(uuid4())
-        if "x-trace-id" in request.headers:
-            raw = request.headers["x-trace-id"]
-            try:
-                if len(raw) != 36 or str(UUID(raw)) != raw.lower():
-                    raise ValueError
-            except ValueError:
-                return respond(request, 40001)
-            request.state.trace = raw
+        try:
+            request_trace(request)
+        except ValueError:
+            return respond(request, 40001)
         try:
             return await call_next(request)
         except Exception:

@@ -3,6 +3,7 @@
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -12,13 +13,16 @@ from .api import create_app
 from .application import Submit
 from .infrastructure.access import AdminAccess
 from .infrastructure.mysql import MySQL
+from .infrastructure.query_access import CAMPUS, QueryAccess, QueryPolicy
 from .infrastructure.resource import ResourceClient
+from .readback import FrameReader, read_router
 
 
 def build():
     env = os.environ
+    keys = PyJWKClient(env["B_JWKS_URL"], timeout=2)
     access = AdminAccess(
-        PyJWKClient(env["B_JWKS_URL"], timeout=2),
+        keys,
         env["B_ISSUER"],
         env["B_AUDIENCE"],
         Path(env["B_CATALOG"]),
@@ -45,4 +49,20 @@ def build():
             yield
 
     logging.getLogger("monitor").setLevel(logging.INFO)
-    return create_app(Submit(db, ResourceClient(client)), access, env["B_ENV"], lifespan=lifespan)
+    resources = ResourceClient(client)
+    policy = env.get("B_QUERY_POLICY")
+    authorize = QueryAccess(
+        keys, env["B_ISSUER"], env.get("B_SERVICE_AUDIENCE", env["B_AUDIENCE"]), policy
+    )
+
+    def clock():
+        return datetime.now(CAMPUS)
+
+    def active(room, trace):
+        now = clock()
+        slot = QueryPolicy.read(policy).slot(now)
+        return resources.current_layout(room, trace, now, slot)
+
+    app = create_app(Submit(db, resources), access, env["B_ENV"], lifespan=lifespan)
+    app.include_router(read_router(FrameReader(db), authorize, active, clock=clock))
+    return app

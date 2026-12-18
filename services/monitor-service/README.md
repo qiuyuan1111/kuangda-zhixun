@@ -45,6 +45,8 @@ python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
 | `B_DB_HOST`、`B_DB_PORT`、`B_DB_USER`、`B_DB_PASSWORD` | B 的 MySQL 连接，默认端口 3306 |
 | `B_IDEMPOTENCY_HOURS` | 幂等保留小时数，正整数，由部署方设置 |
 | `B_ISSUER`、`B_AUDIENCE`、`B_JWKS_URL` | Auth 的用户令牌签发者、受众和可信公钥地址 |
+| `B_SERVICE_AUDIENCE` | B 查询接口接受的服务令牌受众，缺省沿用 `B_AUDIENCE` |
+| `B_QUERY_POLICY` | 查询权限及校园节次的只读 JSON 文件路径。对外提供查询时配置，未配置不影响管理员提交任务 |
 | `B_RESOURCE_URL`、`B_SERVICE_TOKEN` | A 服务根地址及受控注入的 SERVICE_B 令牌，轮换时更新服务配置 |
 | `B_CATALOG` | 只读的 B 授权素材目录文件路径。请求时重新加载，授权信息缺失时拒绝访问 |
 
@@ -67,7 +69,37 @@ python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
 
 本用例接受检测器提供的观测。持续轮询调度、实际模型推理和日常状态事件发布由后续任务接入。测试中的合成观测只验证状态判定逻辑。
 
-### 本地验证
+## B-02 座位查询
+
+通过同一个 `monitor.main:build` 入口提供以下接口。请求和响应示例见 [B 接口契约](../../contracts/openapi/module-b.yaml)。
+
+| 调用方 | GET 路径 | 用途 |
+| --- | --- | --- |
+| C、D | `/api/v1/monitor/rooms/{roomId}/states/latest` | 核验 A 的当期开放资格与当前布局后读取 B 快照。无快照返回 40401，超出 90 秒或已失效的帧保留原时间并将各座位置为 UNKNOWN |
+| D、E | `/api/v1/monitor/rooms/{roomId}/states/history` | D 管理回放、E 工单核查。带时区的 `at` 或 `from` 和 `to` 必选一组，按帧分页。历史查询不刷新当前状态 |
+
+B 通过 JWKS 验证 RS256 签名、签发者、受众、时效、主体及令牌编号。服务令牌需有 `tokenType=SERVICE`、`clientId` 和 `scope`（以空格分隔的字符串或数组）。服务身份、教室和用途由本地授权文件限定。历史请求须完整落在单条授权的左闭右开时段内，E 还须绑定工单。不要给不同工单复用同一个授权范围。
+
+`B_QUERY_POLICY` 的虚拟示例如下。联调前与 Auth 确认客户端标识、受众及范围值，与 A 确认北京时间的实际单节作息。配置由部署方维护，保存在仓库外，撤销授权时原子替换文件。每次请求重新读取。
+
+```json
+{
+  "slots": {"S3": ["10:10", "11:00"]},
+  "clients": {
+    "demo-c": {"principal": "SERVICE_C", "latest": {"B3-B101": "read-b101"}},
+    "demo-d": {"principal": "SERVICE_D", "latest": {"B3-B101": "read-b101"},
+      "history": [{"scope": "replay-b101", "roomId": "B3-B101",
+        "start": "2026-12-16T10:00:00+08:00", "end": "2026-12-16T11:00:00+08:00"}]},
+    "demo-e": {"principal": "SERVICE_E",
+      "history": [{"scope": "check-demo-1", "ticketId": "demo-1", "roomId": "B3-B101",
+        "start": "2026-12-16T10:12:00+08:00", "end": "2026-12-16T10:13:00+08:00"}]}
+  }
+}
+```
+
+最新状态通过 IF-A-02 查询当前单节，再通过 IF-A-03 查询当期布局。教室关闭返回 40302，无法核实资格或权限配置时返回 50301。历史查询按授权时段读取已发布的历史帧。未携带身份的请求返回 40101，越权访问返回 40301。
+
+## 本地验证
 
 ```text
 python -m pip install -r requirements-test.txt
