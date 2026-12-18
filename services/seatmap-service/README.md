@@ -280,3 +280,14 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=DeliveryChecklistAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`；`git diff --check` 通过。
 
 未执行项：洁净环境独立部署前端与同步服务（D-NFR-11-T1）、交付检查表外部归档（D-NFR-11-T3）、真实 MySQL/Redis/Kafka 与前端页面核对、CodeArts 测试计划录入均“未执行”。
+
+### D-04-T3 过期警示与选座传参验收（TC-D-005/006/010）
+
+在 D-API-05 与详情快照链路上补充组合验收用例：
+
+- `ExpiryWarningAcceptanceTest`（TC-D-005/010）：采集时间早于当前超过 90 秒时详情返回 `invalid.type=STALE`、`since=过期时刻`、全部座位 `UNCONFIRMED` 且 `FREE=0`，重复读取不延长有效期；采集时刻恰好 90 秒时保持四态且无 `invalid`；发送 `STREAM_LOST` 信号后从应用到详情响应实测 < 1000ms，展示 `invalid` 且全部降级；仅收到恢复信号后 `invalid` 清除但座位仍为 `UNCONFIRMED`，必须收到采集时间晚于恢复信号的新有效帧才恢复四态。
+- `FeedbackContextAcceptanceTest#tcD006SelectingDifferentSeatsRestoresRoomLayoutPositionAndObservationTimeAndClosedRoomHasNoEntry`（TC-D-006）：同一页面选择两个不同 `seatKey` 签发的上下文分别还原对应内部位置、教室、布局版本、真实观测时间与来源；教室不可用时返回 40302 且不签发上下文、不新增签发记录。
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=ExpiryWarningAcceptanceTest,FeedbackContextAcceptanceTest test` 通过 14 项（`ExpiryWarningAcceptanceTest` 1 项、`FeedbackContextAcceptanceTest` 13 项，0 failures/errors/skipped）；全量 `mvn -B -ntp clean verify` 通过 169 项（0 failures/errors/skipped）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`。
+
+未执行项：真实 SSE/前端页面点击、1 秒内展示实测与截图判读、模块 E 反馈页联调、与模块 C 真实服务比对、真实 MySQL/Redis/Kafka、CodeArts 测试计划录入/回写及组长签审均“未执行”。
