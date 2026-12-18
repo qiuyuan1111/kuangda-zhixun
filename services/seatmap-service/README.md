@@ -314,3 +314,14 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 | D-NFR-05-T4 观测时间、可用数与来源 | `test/d-source-observation` @ `17c9d0c` | 1 项通过 | 5 个场景来源/时间/可用数/四态均 5/5 匹配 |
 
 未执行项：真实模块 C 联调、真实 MySQL/Redis/Kafka、前端页面四态展示与去色辨识、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-06-T3 TN-D-006 失效提示可靠性验收归档
+
+归档运行编号 `20261217-d-tn-d-006`，本地归档目录 `04-测试/20261217-d-tn-d-006/`（含 `TN-D-006.md`、两组定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库）。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-06-T1 失效/恢复信号 | `test/d-invalid-signal` @ `a2f9509` | 6 项通过 | 四类 `monitor.invalid` 均展示 `invalid` 并降级 `UNCONFIRMED`、`FREE=0`；未映射机位保守降级整室；恢复信号后需新有效帧才恢复四态 |
+| D-NFR-06-T2 90 秒边界与 1 秒提示 | `test/d-invalid-latency` @ `a58738a` | 2 项通过 | 恰好 90 秒仍有效；超过 1ms 返回 `STALE` 与过期起点、`FREE=0`；`STREAM_LOST` 应用至详情响应 < 1000ms，连续 5 次读取保持失效提示 |
+
+未执行项：真实 SSE/前端页面 1 秒内提示与截图判读、真实 Kafka/B 服务联调、真实 MySQL/Redis 时延与十间教室并发部署压测、CodeArts 测试计划录入/回写及组长签审均“未执行”。
