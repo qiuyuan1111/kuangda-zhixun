@@ -7,4 +7,5 @@ import java.util.Optional;
 
 public interface OpeningRuleRepository extends JpaRepository<OpeningRuleEntity, Long> {
     Optional<OpeningRuleEntity> findFirstByCurrentTrueOrderByVersionSeqDesc();
+    Optional<OpeningRuleEntity> findByRuleVersion(String ruleVersion);
 }
