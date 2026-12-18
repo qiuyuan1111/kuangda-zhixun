@@ -130,3 +130,17 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行命令：`mvn -B -ntp -Dtest=LegendConsistencyAcceptanceTest test`。2026-12-16 本地执行记录：该用例 `Tests run: 4, Failures: 0, Errors: 0, Skipped: 0`，模块全量 `mvn -B -ntp clean verify` 为 `Tests run: 180, Failures: 0, Errors: 0, Skipped: 0`，SpotBugs `BugInstance size is 0` / `Error size is 0`。
 
 未执行项：四态语义与颜色的前端图例组件、普通/去色截图人工辨识判读（TC-D-002 人工项）、真实 A/B/E 服务与 MySQL/Kafka 联调，以及 CodeArts 测试计划结果录入均未在本地默认测试执行（本仓库无 `frontend/` 源码，且禁止修改 `frontend/`）。
+
+### D-NFR-05-T1 四态切换、乱序帧与换版一致性验收
+
+`StateConsistencyAcceptanceTest` 使用内存 H2、真实 `JdbcProjectionEventStore`/`JdbcLayoutProjection`、`ProjectionSyncService`、`DetailSnapshotReader` 与 MockMvc（IF-D-01）对固定数据执行 TN-D-005 后端验收。角色 `STUDENT`，教室 `B2-B305`，教学日 `2026-12-16`，时段 `S2`（公告 `3-4`，`10:00-12:00+08:00`），时钟固定为 `2026-12-16T02:30:00Z`。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 四态切换与重复/乱序 | V1 布局 4 座连续发送 5 帧四态轮换（`AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN(valid=false)`），每帧经详情接口逐座断言 | 20/20 个座位映射为 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED`，正确率 100%，`latestCaptureTime`/`source` 与当前帧一致 |
+| 重复与乱序零覆盖 | 先应用较新帧，再发送完全相同事件、更早采集帧、同采集时刻帧；每次重新读取详情 | 返回 `DUPLICATE`/`LATE`/`LATE`，四态与 `latestCaptureTime` 保持不变，被覆盖座位数 0 |
+| 布局换版隔离 | V1 应用一帧后发送 `layout.changed`（v2，6 座），再发送旧版帧与 v2 帧 | 换版后 6 座均为 `UNCONFIRMED` 且无旧观测；旧版帧返回 `STALE` 不写入；v2 帧按新位置四态映射，坐标匹配新布局 |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=StateConsistencyAcceptanceTest test` 通过（`Tests run: 3, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 155, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行（需组长按流程同步）；真实 MySQL/Redis/Kafka/A/B/E 联调环境测试与 C 模块对照比对未执行（本地内存 H2 与时钟模拟）；生产性能/长时间运行测试未执行。
