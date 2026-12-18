@@ -185,3 +185,19 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=LayoutExtensibilityAcceptanceTest test` 通过（`Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 154, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
 
 未执行项：CodeArts 测试计划录入与状态回写未执行；本仓库 `frontend/` 仅含占位说明无页面源码，“前端页面代码零修改渲染”截图/浏览器验收与新增教室配置到显示 ≤10 分钟实测未执行；真实 A 服务 IF-A-03/MySQL 环境与双副本扩容吞吐测试未执行（T1 仅验证两类模拟布局在 D 后端链路的可配置性）。
+
+### D-NFR-04-T2 内部位置映射准确率验收
+
+对应任务 TASK-71279225、验收用例 D-NFR-04-T2：在 100 座布局下核验内部位置（`posId`）与可见座位键（`seatKey`）映射准确率 100%。
+
+| 步骤 | 输入与操作 | 预期 |
+| --- | --- | --- |
+| 1 | 安装 10×10、容量 100 的已发布布局，位置 ID 为 `internal-pos-001` 至 `internal-pos-100`，坐标 `x=col-0.5`、`y=row-1` | 布局与 100 个位置初始化成功 |
+| 2 | 应用一帧覆盖全部 100 座、`SIMULATED` 来源的有效帧，四态按 `AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN` 轮换 | 投影处理返回 `APPLIED` |
+| 3 | 连续两次请求 IF-D-01 座位详情 | 两次返回不同 `X-Page-Id`，各含 100 个随机 `seatKey` 且两页键集合互不重叠 |
+| 4 | 依据每页保存的 `seatKey→posId` 映射逐座核对响应中的 `x`、`y`、`displayState` | 每页 100 个键与 100 个内部位置 1:1 对应；两页共 200 个映射点全部准确（100%） |
+| 5 | 检查响应字段与原文 | `seats` 元素仅含 `seatKey/x/y/displayState`；响应原文不出现任何内部 `posId` |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=MappingAccuracyAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：真实前端页面/DOM 逐座位位置与显示状态比对（本仓库无前端源码，且 `frontend/` 不在可修改范围）未执行；真实 MySQL/Redis/浏览器环境的 100 座联调未执行。
