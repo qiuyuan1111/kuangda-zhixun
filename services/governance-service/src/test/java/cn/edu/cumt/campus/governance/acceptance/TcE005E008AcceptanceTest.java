@@ -220,10 +220,18 @@ class TcE005E008AcceptanceTest {
         insertTicket(restrictedTicket, "DAMAGED", "PENDING");
         accept(restrictedTicket, 1);
         verifyWithRestriction(restrictedTicket, 2);
+        String conditionId = jdbcTemplate.queryForObject(
+                "SELECT condition_id FROM seat_restriction_case WHERE ticket_no = ?", String.class, restrictedTicket);
         assertEquals(1, count("seat_restriction"));
         assertEquals(1, count("outbox_event"));
-        assertSuccess(postJson(TICKETS + "/" + restrictedTicket + "/close", ADMIN_TOKEN, "tc5-close-restricted",
-                TRACE_1, "{\"version\":3,\"conclusion\":\"关闭未修复\",\"closeReason\":\"关闭但保留限制\"}"), TRACE_1);
+        int auditBeforeClose = count("ticket_audit_log");
+        assertError(postJson(TICKETS + "/" + restrictedTicket + "/close", ADMIN_TOKEN, "tc5-close-restricted",
+                TRACE_1, "{\"version\":3,\"conclusion\":\"关闭未修复\",\"closeReason\":\"关闭但保留限制\"}"),
+                409, 40901, TRACE_1);
+        assertEquals("PROCESSING", jdbcTemplate.queryForObject(
+                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = ?", String.class, restrictedTicket));
+        assertEquals(3L, jdbcTemplate.queryForObject(
+                "SELECT version FROM feedback_ticket WHERE ticket_no = ?", Long.class, restrictedTicket).longValue());
         assertEquals(true, jdbcTemplate.queryForObject(
                 "SELECT restricted FROM seat_restriction", Boolean.class));
         assertEquals(1, ((Number) jdbcTemplate.queryForObject(
@@ -231,6 +239,32 @@ class TcE005E008AcceptanceTest {
         assertEquals(true, jdbcTemplate.queryForObject(
                 "SELECT restricted FROM seat_restriction_case", Boolean.class));
         assertEquals(1, count("outbox_event"));
+        assertEquals(auditBeforeClose, count("ticket_audit_log"));
+
+        assertSuccess(postJson(TICKETS + "/" + restrictedTicket + "/repair", ADMIN_TOKEN, "tc5-repair-restricted",
+                TRACE_1, "{\"version\":3,\"conditionId\":\"" + conditionId
+                        + "\",\"evidence\":\"维修完成照片\",\"conclusion\":\"已修复确认\"}"), TRACE_1);
+        assertEquals("REPAIRED", jdbcTemplate.queryForObject(
+                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = ?", String.class, restrictedTicket));
+        assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT restricted FROM seat_restriction", Boolean.class));
+        assertEquals(0, ((Number) jdbcTemplate.queryForObject(
+                "SELECT active_case_count FROM seat_restriction", Integer.class)).intValue());
+        assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT restricted FROM seat_restriction_case", Boolean.class));
+        assertEquals(2, count("outbox_event"));
+        assertEquals(2L, jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
+
+        JsonNode closeAfterRepair = assertSuccess(postJson(TICKETS + "/" + restrictedTicket + "/close",
+                ADMIN_TOKEN, "tc5-close-restricted-after-repair", TRACE_1,
+                "{\"version\":4,\"conclusion\":\"修复后关闭\",\"closeReason\":\"处理完成\"}"), TRACE_1);
+        assertEquals("CLOSED", closeAfterRepair.get("status").asText());
+        assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT restricted FROM seat_restriction", Boolean.class));
+        assertEquals(2, count("outbox_event"));
+        assertEquals(2L, jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
     }
 
     @Test
