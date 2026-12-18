@@ -10,6 +10,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -59,16 +60,18 @@ public class CollectionTaskController {
         }
         LocalDate parsedDate = (date != null && !date.isBlank()) ? LocalDate.parse(date) : null;
         Page<CollectionTaskEntity> result = taskUseCase.listTasks(roundId, parsedDate, stage, page, pageSize);
-        List<Map<String, Object>> items = result.getContent().stream().map(t -> Map.<String, Object>of(
-                "taskId", t.getTaskId(),
-                "roundId", t.getRoundId(),
-                "targetDate", t.getTargetDate().toString(),
-                "buildingId", t.getBuildingId(),
-                "periodPair", t.getPeriodPair(),
-                "stage", t.getStage(),
-                "uploadIdempotencyKey", t.getUploadIdempotencyKey() == null ? "" : t.getUploadIdempotencyKey(),
-                "fallbackStrategy", t.getFallbackStrategy()
-        )).toList();
+        List<Map<String, Object>> items = result.getContent().stream().map(t -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("taskId", t.getTaskId());
+            item.put("roundId", t.getRoundId());
+            item.put("targetDate", t.getTargetDate().toString());
+            item.put("buildingId", t.getBuildingId());
+            item.put("periodPair", t.getPeriodPair());
+            item.put("stage", t.getStage());
+            item.put("uploadIdempotencyKey", t.getUploadIdempotencyKey());
+            item.put("fallbackStrategy", t.getFallbackStrategy());
+            return item;
+        }).toList();
 
         return ApiResponse.ok(p.traceId(), Map.of(
                 "items", items,

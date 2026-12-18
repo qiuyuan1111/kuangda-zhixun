@@ -52,6 +52,11 @@ public class IdempotencyService implements IdempotencyStore {
             return Optional.empty();
         }
         IdempotencyRecordEntity rec = existing.get();
+        if (rec.getExpiresAt() != null && rec.getExpiresAt().isBefore(Instant.now())) {
+            repository.delete(rec);
+            repository.flush();
+            return Optional.empty();
+        }
         if (!rec.getRequestHash().equals(requestHash)) {
             throw new BizException(ErrorCode.CONFLICT,
                     "同一 Idempotency-Key 被用于不同请求内容，拒绝覆盖（40901）");
@@ -91,6 +96,19 @@ public class IdempotencyService implements IdempotencyStore {
         } catch (Exception e) {
             throw new IllegalStateException("计算规范请求摘要失败", e);
         }
+    }
+
+    @Override
+    public String normalizeKey(String idempotencyKey) {
+        return validateAndNormalizeKey(idempotencyKey);
+    }
+
+    @Override
+    public String deriveUploadTaskKey(String callerId, String apiEndpoint, String idempotencyKey) {
+        String normalized = validateAndNormalizeKey(idempotencyKey);
+        String material = (callerId == null ? "" : callerId) + "|"
+                + (apiEndpoint == null ? "" : apiEndpoint) + "|" + normalized;
+        return sha256Hex(material.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String validateAndNormalizeKey(String rawKey) {

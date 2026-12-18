@@ -127,7 +127,7 @@ class ReliabilityAcceptanceTest {
         rule.setCurrent(true);
         rule.setReviewTimeoutMinutes(60);
         rule.setSlotMappingJson("{}");
-        rule.setValidityPolicyJson("{}");
+        rule.setValidityPolicyJson("{\"expireAtSlotEnd\":false}");
         rule.setDisablePolicyJson("{}");
         rule.setChangeReason("TN-A-004 init");
         rule.setCreatedBy("admin-resource-01");

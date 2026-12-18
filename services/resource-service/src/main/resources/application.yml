@@ -19,6 +19,9 @@ spring:
       hibernate:
         jdbc:
           time_zone: UTC
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
   flyway:
     enabled: ${FLYWAY_ENABLED:false}
   servlet:

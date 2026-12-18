@@ -11,6 +11,7 @@ import java.util.Optional;
 
 public interface CollectionTaskRepository extends JpaRepository<CollectionTaskEntity, Long> {
     Optional<CollectionTaskEntity> findByTaskId(String taskId);
+    Optional<CollectionTaskEntity> findByUploadIdempotencyKey(String uploadIdempotencyKey);
     List<CollectionTaskEntity> findByStageIn(List<String> stages);
     Page<CollectionTaskEntity> findByRoundId(String roundId, Pageable pageable);
     Page<CollectionTaskEntity> findByTargetDate(LocalDate targetDate, Pageable pageable);

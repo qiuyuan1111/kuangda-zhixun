@@ -48,6 +48,15 @@ public class ResourceManagementUseCase {
     private static final Set<String> LAYOUT_READ_ALLOWED_ROLES = Set.of(
             "SERVICE_B", "SERVICE_D", "SERVICE_E", "RESOURCE_ADMIN"
     );
+    private static final Set<String> CREATE_BUILDING_FIELDS = Set.of(
+            "buildingId", "buildingName", "buildingType", "academicBuildingCode", "campus");
+    private static final Set<String> PATCH_BUILDING_FIELDS = Set.of("enabled", "version", "reason");
+    private static final Set<String> CREATE_CLASSROOM_FIELDS = Set.of(
+            "roomId", "buildingId", "floor", "roomNo", "academicVenueName", "venueCategory");
+    private static final Set<String> PATCH_ROOM_FIELDS = Set.of("enabled", "temporarilyClosed", "closeReason", "version");
+    private static final Set<String> PUBLISH_LAYOUT_FIELDS = Set.of(
+            "baseLayoutVersion", "gridRows", "gridCols", "changeSummary", "seats");
+    private static final Set<String> SEAT_POSITION_FIELDS = Set.of("posId", "row", "col", "x", "y", "prevPosId");
 
     private final BuildingRepository buildingRepository;
     private final ClassroomRepository classroomRepository;
@@ -115,19 +124,34 @@ public class ResourceManagementUseCase {
             return existing.get();
         }
 
-        String buildingId = requireNonBlankString(body, "buildingId");
-        String buildingName = requireNonBlankString(body, "buildingName");
-        String buildingType = requireNonBlankString(body, "buildingType");
+        rejectUnknownFields(body, CREATE_BUILDING_FIELDS, "A-API-13");
+        String buildingId = requireNonBlankString(body, "buildingId", 16);
+        String buildingName = requireNonBlankString(body, "buildingName", 64);
+        String buildingType = requireNonBlankString(body, "buildingType", 16);
         if (!VALID_BUILDING_TYPES.contains(buildingType)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "buildingType 必须是 DORM / CANTEEN / TEACHING");
         }
         String academicCode = body.get("academicBuildingCode") != null
                 ? body.get("academicBuildingCode").toString().trim() : null;
+        if (academicCode != null && academicCode.isEmpty()) {
+            academicCode = null;
+        }
+        if (academicCode != null && academicCode.length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "academicBuildingCode 长度不能超过 32");
+        }
         String campus = body.get("campus") != null && !body.get("campus").toString().isBlank()
                 ? body.get("campus").toString().trim() : "南湖校区";
+        if (campus.length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "campus 长度不能超过 32");
+        }
 
         if (buildingRepository.findByBuildingId(buildingId).isPresent()) {
             throw new BizException(ErrorCode.CONFLICT, "buildingId 已存在: " + buildingId);
+        }
+        if (academicCode != null
+                && buildingRepository.findByCampusAndAcademicBuildingCode(campus, academicCode).isPresent()) {
+            throw new BizException(ErrorCode.CONFLICT,
+                    "同校区下 academicBuildingCode 已存在: " + campus + "/" + academicCode);
         }
 
         Instant now = Instant.now();
@@ -175,9 +199,13 @@ public class ResourceManagementUseCase {
             return existing.get();
         }
 
+        rejectUnknownFields(body, PATCH_BUILDING_FIELDS, "IF-A-08");
         Boolean enabled = requireBoolean(body, "enabled");
         Long expectedVersion = requireVersion(body);
         String reason = body.get("reason") != null ? body.get("reason").toString().trim() : null;
+        if (reason != null && reason.length() > 255) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "reason 长度不能超过 255");
+        }
 
         BuildingEntity entity = buildingRepository.findByBuildingId(buildingId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "楼栋不存在: " + buildingId));
@@ -226,12 +254,13 @@ public class ResourceManagementUseCase {
             return existing.get();
         }
 
-        String roomId = requireNonBlankString(body, "roomId");
-        String buildingId = requireNonBlankString(body, "buildingId");
+        rejectUnknownFields(body, CREATE_CLASSROOM_FIELDS, "A-API-14");
+        String roomId = requireNonBlankString(body, "roomId", 64);
+        String buildingId = requireNonBlankString(body, "buildingId", 16);
         int floor = requireExactIntInRange(body, "floor", Short.MIN_VALUE, Short.MAX_VALUE);
-        String roomNo = requireNonBlankString(body, "roomNo");
-        String academicVenueName = requireNonBlankString(body, "academicVenueName");
-        String venueCategory = requireNonBlankString(body, "venueCategory");
+        String roomNo = requireNonBlankString(body, "roomNo", 32);
+        String academicVenueName = requireNonBlankString(body, "academicVenueName", 64);
+        String venueCategory = requireNonBlankString(body, "venueCategory", 32);
 
         buildingRepository.findByBuildingId(buildingId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "所属楼栋不存在: " + buildingId));
@@ -295,12 +324,16 @@ public class ResourceManagementUseCase {
             return existing.get();
         }
 
+        rejectUnknownFields(body, PATCH_ROOM_FIELDS, "IF-A-09");
         Long expectedVersion = requireVersion(body);
         Boolean enabled = body.containsKey("enabled") ? requireBoolean(body, "enabled") : null;
         Boolean temporarilyClosed = body.containsKey("temporarilyClosed")
                 ? requireBoolean(body, "temporarilyClosed") : null;
         if (enabled == null && temporarilyClosed == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "enabled 与 temporarilyClosed 至少需要传一项");
+        }
+        if (body.get("closeReason") != null && body.get("closeReason").toString().trim().length() > 255) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "closeReason 长度不能超过 255");
         }
 
         ClassroomEntity room = classroomRepository.findByRoomId(roomId)
@@ -424,6 +457,7 @@ public class ResourceManagementUseCase {
             return existing.get();
         }
 
+        rejectUnknownFields(body, PUBLISH_LAYOUT_FIELDS, "A-API-16");
         ClassroomEntity room = classroomRepository.findByRoomId(roomId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "教室不存在: " + roomId));
 
@@ -453,7 +487,7 @@ public class ResourceManagementUseCase {
 
         int gridRows = requireExactIntInRange(body, "gridRows", 1, MAX_SMALLINT_UNSIGNED);
         int gridCols = requireExactIntInRange(body, "gridCols", 1, MAX_SMALLINT_UNSIGNED);
-        String changeSummary = requireNonBlankString(body, "changeSummary");
+        String changeSummary = requireNonBlankString(body, "changeSummary", 255);
         Object seatsObj = body.get("seats");
         if (!(seatsObj instanceof List<?> rawSeats) || rawSeats.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "seats 不能为空");
@@ -470,7 +504,8 @@ public class ResourceManagementUseCase {
                 throw new BizException(ErrorCode.BAD_REQUEST, "seats 元素格式错误");
             }
             Map<String, Object> seat = (Map<String, Object>) seatMap;
-            String posId = requireNonBlankString(seat, "posId");
+            rejectUnknownFields(seat, SEAT_POSITION_FIELDS, "A-API-16.seats");
+            String posId = requireNonBlankString(seat, "posId", 64);
             int row = requireExactIntInRange(seat, "row", 1, gridRows);
             int col = requireExactIntInRange(seat, "col", 1, gridCols);
             BigDecimal x = requireDecimal(seat, "x");
@@ -492,7 +527,11 @@ public class ResourceManagementUseCase {
             pos.setCoordX(x);
             pos.setCoordY(y);
             Object prev = seat.get("prevPosId");
-            pos.setPrevPosId(prev == null ? null : prev.toString().trim());
+            String prevPosId = prev == null ? null : prev.toString().trim();
+            if (prevPosId != null && prevPosId.length() > 64) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "prevPosId 长度不能超过 64");
+            }
+            pos.setPrevPosId(prevPosId);
             pos.setCreatedAt(now);
             positions.add(pos);
         }
@@ -592,6 +631,29 @@ public class ResourceManagementUseCase {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必填字段: " + key);
         }
         return v.toString().trim();
+    }
+
+    private static String requireNonBlankString(Map<String, Object> body, String key, int maxLength) {
+        String value = requireNonBlankString(body, key);
+        if (value.length() > maxLength) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "字段 " + key + " 长度不能超过 " + maxLength);
+        }
+        return value;
+    }
+
+    /** 按契约 additionalProperties:false 拒绝未登记字段，统一返回 40001。 */
+    private static void rejectUnknownFields(Map<String, Object> body, Set<String> allowed, String api) {
+        if (body == null) {
+            return;
+        }
+        List<String> unknown = body.keySet().stream()
+                .filter(key -> !allowed.contains(key))
+                .sorted()
+                .toList();
+        if (!unknown.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    api + " 存在未登记字段: " + unknown);
+        }
     }
 
     private static Boolean requireBoolean(Map<String, Object> body, String key) {

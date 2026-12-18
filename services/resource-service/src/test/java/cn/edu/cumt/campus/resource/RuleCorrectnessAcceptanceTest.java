@@ -114,7 +114,7 @@ class RuleCorrectnessAcceptanceTest {
         rule.setVersionSeq(1);
         rule.setCurrent(true);
         rule.setSlotMappingJson("{}");
-        rule.setValidityPolicyJson("{}");
+        rule.setValidityPolicyJson("{\"expireAtSlotEnd\":false}");
         rule.setDisablePolicyJson("{}");
         rule.setChangeReason("TN-A-003 规则基线");
         rule.setCreatedBy("admin-resource-01");

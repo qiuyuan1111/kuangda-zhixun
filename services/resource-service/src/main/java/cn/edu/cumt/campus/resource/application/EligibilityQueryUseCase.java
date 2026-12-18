@@ -95,6 +95,7 @@ public class EligibilityQueryUseCase {
         OpeningRuleEntity activeRule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElse(null);
         String ruleVersion = activeRule != null ? activeRule.getRuleVersion() : DEFAULT_RULE_VERSION;
         String periodPair = EligibilityPolicy.mapSlotToPeriodPair(slot, parseSlotMapping(activeRule));
+        List<String> priorityOrder = parseDisablePriorityOrder(activeRule);
 
         String filterBuildingId = (buildingId != null && !buildingId.isBlank()) ? buildingId.trim() : null;
         if (filterBuildingId != null && filterBuildingId.length() > 16) {
@@ -170,7 +171,8 @@ public class EligibilityQueryUseCase {
                     scopeState != null ? scopeState.getActiveValidFrom() : null,
                     scopeState != null ? scopeState.getActiveValidTo() : null,
                     listedAvailable,
-                    now
+                    now,
+                    priorityOrder
             );
             snapshotFingerprints.put("decision:" + room.getRoomId(),
                     decision.eligibility() + ":" + (decision.reason() == null ? "" : decision.reason())
@@ -249,6 +251,7 @@ public class EligibilityQueryUseCase {
         OpeningRuleEntity activeRule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElse(null);
         String ruleVersion = activeRule != null ? activeRule.getRuleVersion() : DEFAULT_RULE_VERSION;
         String periodPair = EligibilityPolicy.mapSlotToPeriodPair(slot, parseSlotMapping(activeRule));
+        List<String> priorityOrder = parseDisablePriorityOrder(activeRule);
         String normalizedSlot = slot.trim().toUpperCase(Locale.ROOT);
 
         ClassroomEntity room = classroomRepository.findByRoomId(roomId.trim())
@@ -275,7 +278,8 @@ public class EligibilityQueryUseCase {
                 scopeState != null ? scopeState.getActiveValidFrom() : null,
                 scopeState != null ? scopeState.getActiveValidTo() : null,
                 slotElig != null && slotElig.isListedAvailable(),
-                Instant.now()
+                Instant.now(),
+                priorityOrder
         );
 
         Map<String, Object> detail = new LinkedHashMap<>();
@@ -327,6 +331,30 @@ public class EligibilityQueryUseCase {
             log.warn("解析 opening_rule.slot_mapping_json 失败，回退默认双节段映射 ruleVersion={}",
                     rule.getRuleVersion(), ex);
             return Map.of();
+        }
+    }
+
+    /** 解析 disablePolicy.priorityOrder；缺省或非法时回落冻结默认优先级。 */
+    private List<String> parseDisablePriorityOrder(OpeningRuleEntity rule) {
+        if (rule == null || rule.getDisablePolicyJson() == null || rule.getDisablePolicyJson().isBlank()) {
+            return EligibilityPolicy.DEFAULT_PRIORITY_ORDER;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(rule.getDisablePolicyJson());
+            JsonNode priorityNode = root.path("priorityOrder");
+            if (!priorityNode.isArray() || priorityNode.isEmpty()) {
+                return EligibilityPolicy.DEFAULT_PRIORITY_ORDER;
+            }
+            List<String> tokens = new ArrayList<>();
+            priorityNode.forEach(node -> {
+                if (node.isTextual()) {
+                    tokens.add(node.asText());
+                }
+            });
+            return EligibilityPolicy.normalizePriorityOrder(tokens);
+        } catch (Exception e) {
+            log.warn("disablePolicy.priorityOrder 解析失败，回落默认优先级: {}", e.getMessage());
+            return EligibilityPolicy.DEFAULT_PRIORITY_ORDER;
         }
     }
 

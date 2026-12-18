@@ -9,6 +9,7 @@ import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
 import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdapter;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,9 +32,14 @@ public class NoticeUploadUseCase {
     public static final String ENDPOINT_KEY = "POST:/api/v1/resource/notices";
     private static final Logger log = LoggerFactory.getLogger(NoticeUploadUseCase.class);
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
-    /** 正规实体教室命名正则（博1~博5 + 房间号），用于自动识别并忽略“线上教室”等非实体场地 */
-    private static final java.util.regex.Pattern PHYSICAL_ROOM_PATTERN =
-            java.util.regex.Pattern.compile("^博[1-5]-[A-Za-z]\\d{3}[A-Za-z]?$");
+    /** 开放规则未给出时段起止时间时的冻结默认值（与 V20261216_002 基线规则一致） */
+    private static final Map<String, String[]> DEFAULT_SLOT_TIMES = Map.of(
+            "1-2", new String[]{"08:00", "09:50"},
+            "3-4", new String[]{"10:10", "12:00"},
+            "5-6", new String[]{"14:00", "15:50"},
+            "7-8", new String[]{"16:10", "18:00"},
+            "9-10", new String[]{"19:00", "20:50"}
+    );
 
     private final AcademicExcelProcessor excelProcessor;
     private final cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService;
@@ -185,8 +191,9 @@ public class NoticeUploadUseCase {
         Instant capturedInstant = cmd.capturedAt().toInstant();
         Instant reviewDueAt = task.getScheduledAt().plus(Duration.ofMinutes(activeRule.getReviewTimeoutMinutes()));
         ZonedDateTime dayStart = cmd.targetDate().atStartOfDay(CAMPUS_ZONE);
-        Instant validFrom = dayStart.toInstant();
-        Instant validTo = dayStart.plusDays(1).minusSeconds(1).toInstant();
+        ValidityWindow validityWindow = resolveValidityWindow(activeRule, cmd.targetDate(), periodPair, dayStart);
+        Instant validFrom = validityWindow.validFrom();
+        Instant validTo = validityWindow.validTo();
 
         List<NoticeDetailEntity> detailEntities = new ArrayList<>();
         int errorCount = 0;
@@ -312,7 +319,17 @@ public class NoticeUploadUseCase {
         if (cmd.taskId() != null && !cmd.taskId().isBlank()) {
             Optional<CollectionTaskEntity> existing = taskRepository.findByTaskId(cmd.taskId());
             if (existing.isPresent()) {
-                return existing.get();
+                CollectionTaskEntity existingTask = existing.get();
+                boolean sameScope = Objects.equals(existingTask.getTargetDate(), cmd.targetDate())
+                        && Objects.equals(existingTask.getCampus(), cmd.scope().campus())
+                        && Objects.equals(existingTask.getBuildingId(), cmd.scope().buildingId())
+                        && Objects.equals(existingTask.getVenueCategory(), cmd.scope().venueCategory())
+                        && Objects.equals(existingTask.getPeriodPair(), periodPair);
+                if (!sameScope) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "管理员补传关联的 taskId 与上传范围不匹配: " + cmd.taskId());
+                }
+                return existingTask;
             }
         }
         CollectionTaskEntity manual = new CollectionTaskEntity();
@@ -332,7 +349,8 @@ public class NoticeUploadUseCase {
         manual.setPeriodPair(periodPair);
         manual.setStage("UPLOADING");
         manual.setExpectedRowCount(cmd.expectedRowCount());
-        manual.setUploadIdempotencyKey(cmd.idempotencyKey());
+        manual.setUploadIdempotencyKey(idempotencyService.deriveUploadTaskKey(
+                cmd.operatorId(), ENDPOINT_KEY, cmd.idempotencyKey()));
         return taskRepository.save(manual);
     }
 
@@ -362,21 +380,19 @@ public class NoticeUploadUseCase {
         Integer parsedSeat = parseNonNegativeInt(row.rawSeatCountText());
         d.setAcademicSeatCount(parsedSeat);
 
-        // 1.5 非实体教室（如“博5-BC区线上教室”）留痕但自动标记 REMOVED，不进入推荐也不阻断整单核验
-        if (row.rawVenueName() != null && !row.rawVenueName().isBlank()
-                && !PHYSICAL_ROOM_PATTERN.matcher(row.rawVenueName().trim()).matches()) {
-            d.setRowStatus("REMOVED");
-            d.setErrorReason("非实体自习教室，已自动过滤: " + row.rawVenueName().trim());
-            return d;
-        }
-
-        // 2. 在本楼宇 + 场地类别范围内唯一匹配教室
+        // 2. 在本楼宇 + 场地类别范围内唯一匹配教室（按台账动态匹配，支持零代码新增楼栋/教室）
         Optional<ClassroomEntity> matchedOpt = (row.rawVenueName() == null || row.rawVenueName().isBlank())
                 ? Optional.empty()
                 : classroomRepository.findByBuildingIdAndVenueCategoryAndAcademicVenueName(
                         scope.buildingId(), scope.venueCategory(), row.rawVenueName().trim());
 
         if (matchedOpt.isEmpty()) {
+            // 仅“线上教室”等非实体场地自动留痕过滤；其余无法匹配的场地按 ERROR(VENUE_NAME) 阻断核验，禁止静默丢弃
+            if (row.rawVenueName() != null && row.rawVenueName().contains("线上")) {
+                d.setRowStatus("REMOVED");
+                d.setErrorReason("非实体自习教室，已自动过滤: " + row.rawVenueName().trim());
+                return d;
+            }
             d.setRowStatus("ERROR");
             d.setErrorField("VENUE_NAME");
             d.setErrorReason("在范围(" + scope.buildingId() + "/" + scope.venueCategory() + ")内无法匹配教室: " + row.rawVenueName());
@@ -486,6 +502,73 @@ public class NoticeUploadUseCase {
                 annHash
         );
         return LocalObjectStorageAdapter.sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private record ValidityWindow(Instant validFrom, Instant validTo) {
+    }
+
+    /**
+     * 公告有效期计算：读取开放规则 slotMapping.doubleSlots.{periodPair}.start/end 与
+     * validityPolicy.expireAtSlotEnd。expireAtSlotEnd=true 时有效期为 [时段开始, 时段结束]；
+     * false 时整日有效 [当日 00:00:00, 当日 23:59:59]；规则缺失时段时回落默认时段或整日。
+     */
+    private ValidityWindow resolveValidityWindow(OpeningRuleEntity activeRule, LocalDate targetDate,
+                                                 String periodPair, ZonedDateTime dayStart) {
+        Instant dayStartInstant = dayStart.toInstant();
+        Instant dayEndInstant = dayStart.plusDays(1).minusSeconds(1).toInstant();
+        boolean expireAtSlotEnd = parseExpireAtSlotEnd(
+                activeRule != null ? activeRule.getValidityPolicyJson() : null);
+        if (!expireAtSlotEnd) {
+            return new ValidityWindow(dayStartInstant, dayEndInstant);
+        }
+        String[] times = resolveSlotTimes(
+                activeRule != null ? activeRule.getSlotMappingJson() : null, periodPair);
+        if (times == null) {
+            return new ValidityWindow(dayStartInstant, dayEndInstant);
+        }
+        try {
+            LocalTime start = LocalTime.parse(times[0].trim());
+            LocalTime end = LocalTime.parse(times[1].trim());
+            return new ValidityWindow(
+                    targetDate.atTime(start).atZone(CAMPUS_ZONE).toInstant(),
+                    targetDate.atTime(end).atZone(CAMPUS_ZONE).toInstant());
+        } catch (Exception e) {
+            log.warn("开放规则时段起止时间格式非法，回落整日有效期 periodPair={} times={}",
+                    periodPair, Arrays.toString(times), e);
+            return new ValidityWindow(dayStartInstant, dayEndInstant);
+        }
+    }
+
+    private boolean parseExpireAtSlotEnd(String validityPolicyJson) {
+        if (validityPolicyJson == null || validityPolicyJson.isBlank()) {
+            return true;
+        }
+        try {
+            JsonNode flag = objectMapper.readTree(validityPolicyJson).path("expireAtSlotEnd");
+            if (flag.isBoolean()) {
+                return flag.asBoolean();
+            }
+        } catch (Exception e) {
+            log.warn("validityPolicy.expireAtSlotEnd 解析失败，回落默认 true: {}", e.getMessage());
+        }
+        return true;
+    }
+
+    private String[] resolveSlotTimes(String slotMappingJson, String periodPair) {
+        if (slotMappingJson != null && !slotMappingJson.isBlank()) {
+            try {
+                JsonNode slot = objectMapper.readTree(slotMappingJson).path("doubleSlots").path(periodPair);
+                JsonNode start = slot.path("start");
+                JsonNode end = slot.path("end");
+                if (start.isTextual() && end.isTextual()
+                        && !start.asText().isBlank() && !end.asText().isBlank()) {
+                    return new String[]{start.asText(), end.asText()};
+                }
+            } catch (Exception e) {
+                log.warn("slotMapping.doubleSlots 解析失败 periodPair={}: {}", periodPair, e.getMessage());
+            }
+        }
+        return DEFAULT_SLOT_TIMES.get(periodPair);
     }
 
     private OpeningRuleEntity defaultFallbackRule() {

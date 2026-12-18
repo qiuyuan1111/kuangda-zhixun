@@ -8,5 +8,6 @@ import java.util.Optional;
 
 public interface BuildingRepository extends JpaRepository<BuildingEntity, Long> {
     Optional<BuildingEntity> findByBuildingId(String buildingId);
+    Optional<BuildingEntity> findByCampusAndAcademicBuildingCode(String campus, String academicBuildingCode);
     List<BuildingEntity> findByBuildingIdIn(List<String> buildingIds);
 }

@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.resource.application;
 
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,47 +28,74 @@ public class CollectionScheduler {
 
     private final ResourceProperties properties;
     private final CollectionOrchestrator orchestrator;
+    private final OpeningRuleRepository openingRuleRepository;
 
     public CollectionScheduler(ResourceProperties properties,
-                               CollectionOrchestrator orchestrator) {
+                               CollectionOrchestrator orchestrator,
+                               OpeningRuleRepository openingRuleRepository) {
         this.properties = properties;
         this.orchestrator = orchestrator;
+        this.openingRuleRepository = openingRuleRepository;
     }
 
-    /** 08:00 至 20:00 每小时整点（13 轮），各查当天 25 项 */
+    /** 当前开放规则配置的次日预取小时（prefetchHourLocal，缺省 21）。 */
+    public int resolvePrefetchHour() {
+        return openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc()
+                .map(OpeningRuleEntity::getPrefetchHourLocal)
+                .filter(hour -> hour >= 0 && hour <= 23)
+                .orElse(21);
+    }
+
+    public boolean isPrefetchHour(int hour) {
+        return hour == resolvePrefetchHour();
+    }
+
+    /** 08:00 至 20:00 每小时整点（13 轮），各查当天 25 项；若配置的预取小时落在该区间，由预取轮次统一执行 */
     @Scheduled(cron = "0 0 8-20 * * *", zone = "Asia/Shanghai")
     public void runHourlyTodayRound() {
         if (!properties.getCollector().isEnabled()) {
             return;
         }
         ZonedDateTime now = ZonedDateTime.now(CAMPUS_ZONE);
+        if (isPrefetchHour(now.getHour())) {
+            log.info("当前整点 {} 与开放规则 prefetchHourLocal 相同，跳过普通整点轮次，交由预取轮次执行", now.getHour());
+            return;
+        }
         LocalDate today = now.toLocalDate();
         String roundId = CollectionOrchestrator.buildRoundId(today, now.getHour(), false);
         log.info("触发整点采集轮次 roundId={} targetDate={}", roundId, today);
         orchestrator.executeRoundForDate(today, roundId, "SCHEDULED");
     }
 
-    /** 21:00 整点（第 14 轮），查当天 25 项 + 预取次日 25 项 */
-    @Scheduled(cron = "0 0 21 * * *", zone = "Asia/Shanghai")
-    public void runEveningTodayAndNextDayRound() {
+    /**
+     * 按开放规则 prefetchHourLocal 动态触发末轮预取：每小时整点检查一次当前小时是否等于配置的预取小时，
+     * 命中时查当天 25 项 + 预取次日 25 项（默认 21:00 即第 14 轮）。
+     */
+    @Scheduled(cron = "0 0 * * * *", zone = "Asia/Shanghai")
+    public void runConfiguredPrefetchHourRound() {
         if (!properties.getCollector().isEnabled()) {
             return;
         }
-        LocalDate today = ZonedDateTime.now(CAMPUS_ZONE).toLocalDate();
+        ZonedDateTime now = ZonedDateTime.now(CAMPUS_ZONE);
+        if (!isPrefetchHour(now.getHour())) {
+            return;
+        }
+        LocalDate today = now.toLocalDate();
         runEveningTodayAndNextDayRoundFor(today);
     }
 
-    /** 21:00 双日轮次核心执行逻辑（先查当天 25 项，再预取次日 25 项，共 50 项） */
+    /** 末轮双日轮次核心执行逻辑（先查当天 25 项，再预取次日 25 项，共 50 项）；轮次号使用配置的预取小时 */
     public java.util.List<CollectionOrchestrator.RoundSummary> runEveningTodayAndNextDayRoundFor(LocalDate today) {
         LocalDate tomorrow = today.plusDays(1);
+        int prefetchHour = resolvePrefetchHour();
 
-        String todayRoundId = CollectionOrchestrator.buildRoundId(today, 21, false);
-        log.info("触发 21:00 当天末轮采集 roundId={} targetDate={}", todayRoundId, today);
+        String todayRoundId = CollectionOrchestrator.buildRoundId(today, prefetchHour, false);
+        log.info("触发 {}:00 当天末轮采集 roundId={} targetDate={}", prefetchHour, todayRoundId, today);
         CollectionOrchestrator.RoundSummary s1 =
                 orchestrator.executeRoundForDate(today, todayRoundId, "SCHEDULED");
 
-        String nextRoundId = CollectionOrchestrator.buildRoundId(today, 21, true);
-        log.info("触发 21:00 次日预取轮次 roundId={} targetDate={}", nextRoundId, tomorrow);
+        String nextRoundId = CollectionOrchestrator.buildRoundId(today, prefetchHour, true);
+        log.info("触发 {}:00 次日预取轮次 roundId={} targetDate={}", prefetchHour, nextRoundId, tomorrow);
         CollectionOrchestrator.RoundSummary s2 =
                 orchestrator.executeRoundForDate(tomorrow, nextRoundId, "SCHEDULED");
 

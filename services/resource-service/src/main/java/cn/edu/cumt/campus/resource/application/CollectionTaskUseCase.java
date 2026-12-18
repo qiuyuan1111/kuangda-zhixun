@@ -27,6 +27,12 @@ import java.util.*;
 public class CollectionTaskUseCase {
 
     public static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final Set<String> TRIGGER_MODES = Set.of("SCHEDULED", "MANUAL_TRIGGER", "MANUAL_UPLOAD");
+    private static final Set<String> SOURCE_TYPES = Set.of("ACADEMIC_EXCEL", "WECHAT_IMAGE");
+    private static final Set<String> STAGES = Set.of(
+            "REGISTERED", "FETCHING", "FETCH_RETRYING", "FETCH_FAILED",
+            "UPLOADING", "UPLOAD_FAILED", "UPLOADED", "PARSED"
+    );
 
     private final CollectionTaskRepository taskRepository;
     private final NoticeScopeStateRepository scopeStateRepository;
@@ -94,6 +100,24 @@ public class CollectionTaskUseCase {
         if (req == null || req.taskId() == null || req.taskId().isBlank() || req.scope() == null || req.targetDate() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必需的采集任务参数");
         }
+        String taskId = req.taskId().trim();
+        if (taskId.length() > 36) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "taskId 长度不能超过 36");
+        }
+        String roundId = req.roundId() == null ? "" : req.roundId().trim();
+        if (roundId.isEmpty() || roundId.length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "roundId 必填且长度不能超过 32");
+        }
+        String triggerMode = req.triggerMode() == null ? "" : req.triggerMode().trim();
+        if (!TRIGGER_MODES.contains(triggerMode)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "triggerMode 必须为 SCHEDULED / MANUAL_TRIGGER / MANUAL_UPLOAD");
+        }
+        String sourceType = req.sourceType() == null ? "" : req.sourceType().trim();
+        if (!SOURCE_TYPES.contains(sourceType)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "sourceType 必须为 ACADEMIC_EXCEL / WECHAT_IMAGE");
+        }
+        validateScope(req.scope());
         String endpoint = "POST:/api/v1/resource/collection-tasks";
         String requestHash = idempotencyStore.canonicalHash(req);
         Optional<CreateTaskResponse> cached = idempotencyStore.findExisting(
@@ -102,15 +126,15 @@ public class CollectionTaskUseCase {
             return cached.get();
         }
 
-        Optional<CollectionTaskEntity> existing = taskRepository.findByTaskId(req.taskId());
+        Optional<CollectionTaskEntity> existing = taskRepository.findByTaskId(taskId);
         if (existing.isPresent()) {
             CollectionTaskEntity t = existing.get();
-            boolean sameScope = Objects.equals(t.getRoundId(), req.roundId())
+            boolean sameScope = Objects.equals(t.getRoundId(), roundId)
                     && Objects.equals(t.getTargetDate(), req.targetDate())
                     && Objects.equals(t.getBuildingId(), req.scope().buildingId())
                     && Objects.equals(t.getPeriodPair(), req.scope().toPeriodPair());
             if (!sameScope) {
-                throw new BizException(ErrorCode.CONFLICT, "taskId 已被不同范围任务占用: " + req.taskId());
+                throw new BizException(ErrorCode.CONFLICT, "taskId 已被不同范围任务占用: " + taskId);
             }
             CreateTaskResponse reused = new CreateTaskResponse(t.getTaskId(), t.getStage(),
                     t.getCreatedAt().atZone(CAMPUS_ZONE).toOffsetDateTime().toString());
@@ -120,20 +144,20 @@ public class CollectionTaskUseCase {
 
         CollectionScope s = req.scope();
         CollectionTaskEntity entity = new CollectionTaskEntity();
-        entity.setTaskId(req.taskId());
-        entity.setRoundId(req.roundId());
-        entity.setTriggerMode(req.triggerMode());
-        entity.setSourceType(req.sourceType());
+        entity.setTaskId(taskId);
+        entity.setRoundId(roundId);
+        entity.setTriggerMode(triggerMode);
+        entity.setSourceType(sourceType);
         entity.setTargetDate(req.targetDate());
-        entity.setTermCode(s.term());
+        entity.setTermCode(s.term().trim());
         entity.setAcademicWeek(s.week());
         entity.setWeekday(s.weekday());
-        entity.setCampus(s.campus());
-        entity.setBuildingId(s.buildingId());
-        entity.setVenueCategory(s.venueCategory());
+        entity.setCampus(s.campus().trim());
+        entity.setBuildingId(s.buildingId().trim());
+        entity.setVenueCategory(s.venueCategory().trim());
         entity.setPeriodPair(s.toPeriodPair());
         entity.setStage("REGISTERED");
-        entity.setUploadIdempotencyKey("IDEM-UP-" + req.taskId());
+        entity.setUploadIdempotencyKey("IDEM-UP-" + taskId);
         entity.setScheduledAt(req.scheduledAt() != null ? req.scheduledAt().toInstant() : Instant.now());
         taskRepository.save(entity);
 
@@ -163,6 +187,33 @@ public class CollectionTaskUseCase {
         if (req == null || req.stage() == null || req.stage().isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "stage 不能为空");
         }
+        String stage = req.stage().trim();
+        if (!STAGES.contains(stage)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "stage 必须为 REGISTERED/FETCHING/FETCH_RETRYING/FETCH_FAILED/UPLOADING/UPLOAD_FAILED/UPLOADED/PARSED");
+        }
+        if (req.fetchAttemptCount() != null && req.fetchAttemptCount() < 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "fetchAttemptCount 不能为负数");
+        }
+        if (req.uploadAttemptCount() != null && req.uploadAttemptCount() < 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "uploadAttemptCount 不能为负数");
+        }
+        if (req.expectedRowCount() != null && req.expectedRowCount() < 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "expectedRowCount 不能为负数");
+        }
+        String uploadIdempotencyKey = req.uploadIdempotencyKey() == null ? null : req.uploadIdempotencyKey().trim();
+        if (uploadIdempotencyKey != null && uploadIdempotencyKey.isEmpty()) {
+            uploadIdempotencyKey = null;
+        }
+        if (uploadIdempotencyKey != null && uploadIdempotencyKey.length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "uploadIdempotencyKey 长度不能超过 64");
+        }
+        if (req.errorCode() != null && req.errorCode().length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "errorCode 长度不能超过 32");
+        }
+        if (req.errorMessage() != null && req.errorMessage().length() > 512) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "errorMessage 长度不能超过 512");
+        }
         String endpoint = "PATCH:/api/v1/resource/collection-tasks/" + taskId + "/stage";
         String requestHash = idempotencyStore.canonicalHash(req);
         Optional<ReportStageResponse> cached = idempotencyStore.findExisting(
@@ -183,28 +234,33 @@ public class CollectionTaskUseCase {
         if (req.expectedRowCount() != null) {
             task.setExpectedRowCount(req.expectedRowCount());
         }
-        if (req.uploadIdempotencyKey() != null && !req.uploadIdempotencyKey().isBlank()) {
-            task.setUploadIdempotencyKey(req.uploadIdempotencyKey());
+        if (uploadIdempotencyKey != null) {
+            Optional<CollectionTaskEntity> occupied = taskRepository.findByUploadIdempotencyKey(uploadIdempotencyKey);
+            if (occupied.isPresent() && !occupied.get().getTaskId().equals(taskId)) {
+                throw new BizException(ErrorCode.CONFLICT,
+                        "uploadIdempotencyKey 已被其他任务占用: " + uploadIdempotencyKey);
+            }
+            task.setUploadIdempotencyKey(uploadIdempotencyKey);
         }
         task.setLastErrorCode(req.errorCode());
         task.setLastErrorMsg(req.errorMessage());
-        task.setStage(req.stage());
+        task.setStage(stage);
         task.setUpdatedAt(Instant.now());
 
-        if ("FETCH_FAILED".equals(req.stage())) {
+        if ("FETCH_FAILED".equals(stage)) {
             task.setFetchFinishedAt(Instant.now());
             handleFetchFailureFallbackIdempotently(task, traceId);
-        } else if ("UPLOADING".equals(req.stage()) && task.getFetchFinishedAt() == null) {
+        } else if ("UPLOADING".equals(stage) && task.getFetchFinishedAt() == null) {
             task.setFetchFinishedAt(Instant.now());
-        } else if ("UPLOAD_FAILED".equals(req.stage())) {
+        } else if ("UPLOAD_FAILED".equals(stage)) {
             // BR-A-020：仅记录上传异常并告警，绝不修改 notice_scope_state 或切历史；healthType 严格使用契约枚举 FETCH_FAILED
             enqueueHealthNotice(task, "FETCH_FAILED", "UPLOAD_FAILED", traceId);
-        } else if ("UPLOADED".equals(req.stage()) || "PARSED".equals(req.stage())) {
+        } else if ("UPLOADED".equals(stage) || "PARSED".equals(stage)) {
             task.setUploadFinishedAt(Instant.now());
         }
 
         taskRepository.save(task);
-        writeAudit("COLLECTION", "TASK_STAGE_" + req.stage(), "TASK", task.getTaskId(), null, task.getTaskId(),
+        writeAudit("COLLECTION", "TASK_STAGE_" + stage, "TASK", task.getTaskId(), null, task.getTaskId(),
                 operatorId, operatorRole, traceId,
                 Map.of("stage", task.getStage(), "fallbackStrategy", task.getFallbackStrategy()));
 
@@ -216,6 +272,33 @@ public class CollectionTaskUseCase {
         );
         idempotencyStore.saveRecord(operatorId, endpoint, idempotencyKey, requestHash, resp);
         return resp;
+    }
+
+    /** A-API-17 ScopeObject 字段校验（范围、枚举与长度对齐契约/数据库约束）。 */
+    private void validateScope(CollectionScope scope) {
+        if (scope == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope 不能为空");
+        }
+        if (scope.term() == null || scope.term().isBlank() || scope.term().trim().length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.term 必填且长度不能超过 32");
+        }
+        if (scope.campus() == null || scope.campus().isBlank() || scope.campus().trim().length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.campus 必填且长度不能超过 32");
+        }
+        if (scope.week() < 1 || scope.week() > 255) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.week 必须在 1..255 之间");
+        }
+        if (scope.weekday() < 1 || scope.weekday() > 7) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.weekday 必须在 1..7 之间");
+        }
+        if (scope.buildingId() == null || scope.buildingId().isBlank() || scope.buildingId().trim().length() > 16) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.buildingId 必填且长度不能超过 16");
+        }
+        if (scope.venueCategory() == null || scope.venueCategory().isBlank()
+                || scope.venueCategory().trim().length() > 32) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.venueCategory 必填且长度不能超过 32");
+        }
+        scope.toPeriodPair();
     }
 
     private void handleFetchFailureFallbackIdempotently(CollectionTaskEntity task, String traceId) {

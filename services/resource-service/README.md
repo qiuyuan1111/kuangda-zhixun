@@ -54,7 +54,7 @@
 - **测试类**：`src/test/java/cn/edu/cumt/campus/resource/RuleCorrectnessAcceptanceTest.java`
 - **执行命令**：`mvn test -Dtest=RuleCorrectnessAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
 - **实测结果**：
-  - 执行 **100 组**边界用例，覆盖 `DISABLED > CLOSED > SOURCE_UNAVAILABLE > NO_NOTICE > EXPIRED > NOT_LISTED > AVAILABLE` 短路优先级、`[validFrom, validTo]` 毫秒级边界、4 种 `sourceStatus`、0 间合法空表撤下、`S1~S10`/`s1~s10`/非法时段拦截、同时间复用到期/缺失 `baseVersion`、以及布局 `posId`/坐标唯一性与精度范围校验，**100/100 全部通过（通过率 100%）**。
+  - 执行 **100 组**边界用例，覆盖默认 `DISABLED > CLOSED > SOURCE_UNAVAILABLE > NO_NOTICE > EXPIRED > NOT_LISTED > AVAILABLE` 短路优先级（可通过 `disablePolicy.priorityOrder` 配置覆盖）、`[validFrom, validTo]` 毫秒级边界、4 种 `sourceStatus`、0 间合法空表撤下、`S1~S10`/`s1~s10`/非法时段拦截、同时间复用到期/缺失 `baseVersion`、以及布局 `posId`/坐标唯一性与精度范围校验，**100/100 全部通过（通过率 100%）**。
 
 ### TN-A-004（可靠性容错与恢复验收，关联 `STORY-71287451` / `TASK-71287453`）
 
@@ -79,8 +79,8 @@
 - **测试类**：`src/test/java/cn/edu/cumt/campus/resource/ExtensibilityAcceptanceTest.java`
 - **执行命令**：`mvn test -Dtest=ExtensibilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
 - **实测结果**：
-  - 在不修改任何核心业务代码的前提下，通过配置与管理接口动态新增教学楼 `B6`（`博6`）与新宿舍 `DORM-NEW`、新增教室 `B6-A101`（发布 `5x6=30` 座新布局）与 `B2-C999`，并将开放规则从 `RULE-2026-V1.0` 动态升级扩展晚间 `11-12` 节（`S11`/`S12` -> `11-12`，升级前查 `B6-A101` 的 `S11` 返回 `40001`，升级至 `RULE-2026-V1.1` 后查 `S11` 返回 `200`（`periodPair=11-12`、`reason=NO_NOTICE`）；随后导入并确认 `B2-C999` 的 `3-4` 节公告后查 `S3` 返回 `AVAILABLE`，校历写入亦正常生效），**1/1 通过**。
-  - 已知边界说明：`NoticeUploadUseCase` 内教务明细物理教室号正则目前匹配 `^博[1-5]-`，因此当前自动导入教务 Excel 扩展适用 `B1~B5` 下新增教室（如 `B2-C999`）；若未来扩建 `博6` 并需教务自动采集入表，需同步将正则扩展为可配置或放宽为 `^博[1-9]\\d*-`。
+  - 在不修改任何核心业务代码的前提下，通过配置与管理接口动态新增教学楼 `B6`（`博6`）与新宿舍 `DORM-NEW`、新增教室 `B6-A101`（发布 `5x6=30` 座新布局）与 `B2-C999`，并将开放规则从 `RULE-2026-V1.0` 动态升级扩展晚间 `11-12` 节（`S11`/`S12` -> `11-12`，升级前查 `B6-A101` 的 `S11` 返回 `40001`，升级至 `RULE-2026-V1.1` 后查 `S11` 返回 `200`（`periodPair=11-12`、`reason=NO_NOTICE`）；随后导入并确认 `B2-C999` 的 `3-4` 节公告后查 `S3` 返回 `AVAILABLE`；进一步以 `B6` + `periods=[11,12]` 导入并确认 `博6-A101` 的教务明细（台账动态匹配 `VALID`），查 `B6-A101` 的 `S11` 返回 `AVAILABLE`；校历写入亦正常生效），**1/1 通过**。
+  - 教务明细物理教室匹配已改为**按台账动态匹配**（`classroom.academic_venue_name` + 楼栋/场地类别范围），支持 `博6` 等零代码新增楼栋；仅名称含“线上”的非实体场地（如“博5-BC区线上教室”）自动留痕 `REMOVED`，其余无法匹配的场地一律标记 `ERROR(VENUE_NAME)` 并在 `CONFIRM` 时阻断发布，不再静默丢弃。
 
 ### TN-A-007（可追溯性与审计日志完整率验收，关联 `STORY-71287463` / `TASK-71287465`）
 
@@ -89,3 +89,14 @@
 - **实测结果**：
   - 连续执行 **100 次**核心变更写操作（楼栋建档 1 次 + 教室建档 1 次 + 楼栋启停 24 次 + 教室临关/恢复 24 次 + 布局迭代发布 10 次 + 校历配置 10 次 + 开放规则升级 10 次 + 公告核验确认发布 20 次；连同前置 20 次公告录入共生成 **120 条**审计日志）。
   - 数据库与 `A-API-22`（`GET /api/v1/resource/audit-logs` 分页拉取）均按 **120 条**精确断言：100 次核心操作逐项记录 `traceId`/`eventCategory`/`actionType`/`targetType`/`targetId` 并与数据库一一对照，20 次前置上传单独核算；再以 `auditId` 为键比较数据库与分页接口的 ID 集合，并逐字段核对 `eventCategory`/`actionType`/`targetType`/`targetId`/`resultCode`/`operatorId`/`operatorRole`/`traceId`/`createdAt`/`beforeSnapshot`/`afterSnapshot` 一致，关键字段**完整率 100%**，**1/1 通过**。
+
+## 复审阻塞项修复与回归验证（2026-12-19）
+
+针对 `#349` 复审阻塞项已完成修复并补充回归测试：
+
+- **规则配置运行期生效**：公告有效期按 `slotMapping.doubleSlots.{periodPair}.start/end` 与 `validityPolicy.expireAtSlotEnd` 计算（`true` 为 `[时段开始, 时段结束]`，`false` 为整日 `[00:00:00, 23:59:59]`，缺省 `true`；规则缺时段时回落 V20261216_002 默认时段）；`disablePolicy.priorityOrder` 按配置顺序决定不可用原因优先级（默认顺序与冻结迁移一致，未知令牌忽略并补齐默认项）；`prefetchHourLocal` 通过每小时调度的动态预取轮次和 `runHourlyTodayRound` 避让逻辑生效；`reEvaluateOnRestore` 在本服务中恒等价生效（资格每次查询均按当前状态实时重算，无停用缓存覆盖）。
+- **教务明细动态匹配**：移除 `^博[1-5]-` 固定正则；先按 `building_id + venue_category + academic_venue_name` 查台账，命中即 `VALID`；仅名称含“线上”的非实体场地标记 `REMOVED`；其余无法匹配场地标记 `ERROR(VENUE_NAME)` 计入 `unresolvedErrorCount` 并阻断 `CONFIRM`。
+- **幂等键与任务台账**：人工补传写入 `collection_task.upload_idempotency_key` 前统一归一化并按 `(callerId, endpoint, normalizedKey)` 做 SHA-256 得 64 字符存储键，支持 65~128 字符合法 `Idempotency-Key` 且避免跨调用方同键撞唯一约束；`IdempotencyService` 命中过期记录时按未命中处理；`A-API-18 uploadIdempotencyKey` 校验 ≤64 且占用冲突返回 40901；`A-API-19` 保持 `uploadIdempotencyKey` `null` 语义。
+- **A-API-13/14/16/17/18 校验**：UseCase 层补齐枚举（`triggerMode`/`sourceType`/`stage`）、必填、长度（楼栋/教室/布局/任务字段）、非负计数、`(campus, academicBuildingCode)` 唯一性与 `additionalProperties:false` 未知字段拒绝；全局 Jackson 开启 `fail-on-unknown-properties` 使 record DTO 同样拒绝未知字段。
+- **ScopeObject.periods 契约范围**：`CollectionScope.toPeriodPair()` 支持单节（映射到所属双节段）与 `1-2`/`3-4`/`5-6`/`7-8`/`9-10`/`11-12` 连续双节段，拒绝越界（>12）、非连续、空数组及长度 >2，非法输入统一返回 `40001`。
+- **回归测试**：新增 `NoticePolicyValidityRegressionTest`（8 用例）、`ApiValidationRegressionTest`（3 用例）、`MySqlMigrationSchemaTest`（Testcontainers MySQL 8.0.36 + Flyway 迁移与 CHECK/UNIQUE 约束实测）；`ExtensibilityAcceptanceTest` 补充 `博6-A101` + `11-12` 全链路。本机（无 Docker 守护进程）全量 `mvn test`：**Tests run: 44, Failures: 0, Errors: 0, Skipped: 1**（仅 `MySqlMigrationSchemaTest` 因本机无 Docker 按 Testcontainers 约定跳过；GitHub Actions `quality-gate` 运行环境具备 Docker 时会实际执行）。

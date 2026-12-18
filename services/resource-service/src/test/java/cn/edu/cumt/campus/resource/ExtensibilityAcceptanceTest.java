@@ -45,6 +45,7 @@ import java.util.Map;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -111,7 +112,7 @@ class ExtensibilityAcceptanceTest {
         baseRule.setVersionSeq(1);
         baseRule.setCurrent(true);
         baseRule.setSlotMappingJson("{}");
-        baseRule.setValidityPolicyJson("{}");
+        baseRule.setValidityPolicyJson("{\"expireAtSlotEnd\":false}");
         baseRule.setDisablePolicyJson("{}");
         baseRule.setChangeReason("扩展性验收基线规则");
         baseRule.setCreatedBy("SYSTEM_INIT");
@@ -232,7 +233,7 @@ class ExtensibilityAcceptanceTest {
                       "11-12": {"slots": ["S11", "S12"]}
                     }
                   },
-                  "validityPolicy": {"requireManualVerification": true},
+                  "validityPolicy": {"requireManualVerification": true, "expireAtSlotEnd": false},
                   "disablePolicy": {"reEvaluateOnRestore": true},
                   "changeReason": "扩展晚间 11-12 节自习时段"
                 }
@@ -287,6 +288,44 @@ class ExtensibilityAcceptanceTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.eligibility").value("AVAILABLE"))
                 .andExpect(jsonPath("$.data.ruleVersion").value("RULE-2026-V1.1"));
+
+        // 4.1 博6 教务明细按台账动态匹配，并验证 S11/S12 -> 11-12 的采集/上传/核验/查询全链路
+        CollectionScope scopeB6 = new CollectionScope("2026-2027-1", "南湖校区", 15,
+                targetDate.getDayOfWeek().getValue(), "B6", "公用多媒体", List.of(11, 12));
+        byte[] rawB6 = excelProcessor.buildStandardSampleWorkbook("南湖校区", "博6", "公用多媒体",
+                List.of(new AcademicExcelProcessor.SampleRoomRow("博6-A101", "30", "30", 1)));
+        MvcResult upB6 = mockMvc.perform(multipart("/api/v1/resource/notices")
+                        .file(new MockMultipartFile("file", "raw-b6.xlsx",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", rawB6))
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ext-up-b6a101-s11")
+                        .param("sourceType", "ACADEMIC_EXCEL")
+                        .param("date", targetDate.toString())
+                        .param("capturedAt", targetDate.atTime(21, 0).atZone(CAMPUS_ZONE).toOffsetDateTime().toString())
+                        .param("scope", objectMapper.writeValueAsString(scopeB6)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String noticeIdB6 = objectMapper.readTree(upB6.getResponse().getContentAsString())
+                .path("data").path("noticeId").asText();
+        assertThat(detailRepository.findByNoticeIdOrderByRowNoAsc(noticeIdB6))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.getRowStatus()).isEqualTo("VALID");
+                    assertThat(row.getMatchedRoomId()).isEqualTo("B6-A101");
+                });
+        mockMvc.perform(post("/api/v1/resource/notices/" + noticeIdB6 + "/verify")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "idem-ext-ver-b6a101-s11")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"CONFIRM\",\"reviewVersion\":1,\"comparedNoticeVersion\":null}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/resource/rooms/B6-A101/eligibility")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", targetDate.toString())
+                        .param("slot", "S11"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.periodPair").value("11-12"))
+                .andExpect(jsonPath("$.data.eligibility").value("AVAILABLE"));
 
         mockMvc.perform(put("/api/v1/resource/calendars/" + targetDate)
                         .header("Authorization", "Bearer admin-token")
