@@ -79,8 +79,7 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
     }
 
     @Override
-    public void save(IdempotencyRecord record, FeedbackTicket ticket, TicketAudit audit) {
-        String responseJson = serializeResponse(record.response());
+    public void save(IdempotencyRecord record, FeedbackTicket ticket, TicketAudit audit) {        String responseJson = serializeResponse(record.response());
         LocalDateTime createdAt = toUtcDateTime(ticket.createdAt());
         jdbcTemplate.update(INSERT_IDEMPOTENCY, ps -> {
             ps.setString(1, record.callerId());
