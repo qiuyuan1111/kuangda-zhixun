@@ -32,3 +32,14 @@
 | `JWXT_COOKIE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库） |
 
 > 角色映射说明：默认通过 `campus.resource.auth.role-aliases` 将认证库种子角色 `COLLECTOR` 映射为 `COLLECTOR_SVC`，并通过 `campus.resource.auth.service-client-roles` 将 `/api/v1/auth/service-token` 的 `clientId`/`sub`（`monitor-service` / `recommendation-service` / `student-query-service` / `governance-service` / `collector-service`）映射为 `SERVICE_B~E` / `COLLECTOR_SVC`，可在部署配置中按统一认证最终约定的 `clientId` 覆盖。
+
+## 非功能验收记录
+
+### TN-A-002（数据时效性验收，关联 `STORY-71287443` / `TASK-71287445`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/TimelinessAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=TimelinessAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 重复执行 **100 次**闭环（34 次 `IF-A-07a/b` 公告上传与发布 + 33 次 `IF-A-09` 教室临关/恢复 + 33 次 `IF-A-08` 教学楼停用/启用），提交后立即调用 `IF-A-02`（`GET /api/v1/resource/rooms/{roomId}/eligibility`）**100/100 实时生效**，且同事务写入 100 条 `room.eligibility.changed` Outbox 事件（范围水位单调递增）。
+  - 模块 A 提交至立即查询实测耗时（`n=100`）：`min=7.39ms`、`P50=13.45ms`、`P95=40.02ms`、`max=132.65ms`（公告发布 max `132.65ms`、教室临关 max `26.52ms`、楼栋启停 max `18.92ms`），均远低于 3000ms。
+- **未执行项**：跨模块 C/D 查询端真实 Kafka 消费与真实 MySQL 查询端 `<= 3 秒` 同步实测 **未执行**（待公共联调环境 C/D/Kafka 就绪后开展联合验收）。
