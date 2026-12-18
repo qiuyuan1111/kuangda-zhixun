@@ -21,6 +21,18 @@
 - 落库：同一事务写入 `idempotency_record`、`feedback_ticket`、`ticket_audit_log`；工单号规则 `FB-YYYYMMDD-<16位大写十六进制>`（UTC 日期）；不触发座位限制。
 - 契约对齐说明：D 签发的上下文需包含 `date`、`slot` 供 A 资格核验；`observedAt/source` 可为空依赖新迁移 `V20261217_009__allow_null_feedback_observation.sql`，该迁移已由组长于 2026-12-16 确认（记录见 PR #13），尚未在真实 MySQL 执行。
 
+## 已实现切片（US-E-003 / TASK-71279120）
+
+管理员工单受理与状态流转（Issue #328），要求 `GOVERNANCE_ADMIN` 角色：
+
+- `GET /api/v1/governance/tickets`（E-API-08）：按 `page/pageSize/roomId/status/type` 分页筛选，返回契约字段 `ticketNo/status/type/description/roomId/posId/layoutVersion/version/createdAt/observedAt/source`；无有效观测的工单 `observedAt/source` 返回 `null`（字段保留）。
+- `GET /api/v1/governance/tickets/{ticketNo}`（E-API-09）：返回工单、审计明细（`action/operatorId/occurredAt/conclusion`）与核实证据（`evidenceId/description`）；无有效观测时 `observedAt/source` 返回 `null`。
+- `POST /api/v1/governance/tickets/{ticketNo}/accept`（E-API-10）：仅 `PENDING→PROCESSING`，记录 `handler_id`、审计与幂等。
+- `POST /api/v1/governance/tickets/{ticketNo}/verify`（E-API-11）：记录 `affectsUse/conclusion/evidence`；响应返回 `ticketNo/status/version/conditionId`（`affectsUse=true` 时 `conditionId` 为本次生成的故障项编号，`false` 时为 `null`）；`affectsUse=true` 时创建 `seat_restriction_case`、原子更新 `seat_restriction` 聚合、原子递增 `restriction_snapshot_state` 并同事务写 `outbox_event`（`restriction.changed`）；`false` 时不创建限制；同一工单仅允许核实一次，重复核实返回 `409/40901`。
+- `POST /api/v1/governance/tickets/{ticketNo}/repair`（E-API-12）：仅解除指定故障项；全部活动故障清零才解除 `seat_restriction` 限制，并写 `outbox_event`；不改写 B 观测。
+- `POST /api/v1/governance/tickets/{ticketNo}/layout-mapping`（E-API-16）：保留工单原布局/位置；可靠映射写 `CONFIRMED` 并记录 `new_pos_id`，不可靠映射写 `PENDING` 且工单标记 `MANUAL_REVIEW`。
+- 所有写接口校验 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）与版本乐观锁（`409/40901`）；参数错误 `400/40001`、不存在 `404/40401`、非管理员 `403/40301`、未认证 `401/40101`。
+- 本切片不包含 `close/handover`（US-E-004）、`restrictions` 对外接口（US-E-005）及外部维修回传（IF-E-06）；测试使用 H2 兼容 schema 与 `test-governance-admin-token` 占位令牌，真实 MySQL/outbox 投递/联调尚未验证。
 ## 已实现切片（IF-E-02）
 
 `GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：

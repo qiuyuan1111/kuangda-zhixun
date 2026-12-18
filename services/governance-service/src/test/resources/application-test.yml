@@ -26,6 +26,9 @@ campus:
         test-admin-token:
           user-id: admin-001
           role: RESOURCE_ADMIN
+        test-governance-admin-token:
+          user-id: gov-admin-001
+          role: GOVERNANCE_ADMIN
     eligibility:
       base-url: http://127.0.0.1:1
       connect-timeout-ms: 200
