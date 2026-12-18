@@ -75,9 +75,9 @@ C/D 推荐限制同步快照（Issue #336）：
 
 工单处置留痕与公告错误人工移交（Issue #332）：
 
-- `POST /api/v1/governance/tickets/{ticketNo}/close`（E-API-13）：`GOVERNANCE_ADMIN` 关闭工单，强制校验 `conclusion`、`closeReason` 与版本，写入结论/关闭原因/关闭时间/受理人（缺省为关闭操作人）与 `CLOSE` 审计；关闭不等于修复，不修改 `seat_restriction`/`seat_restriction_case` 限制状态。
-- `POST /api/v1/governance/tickets/{ticketNo}/handover`（E-API-14）：`GOVERNANCE_ADMIN` 登记公告错误人工移交，校验 `noticeVersion <= 36`、`date`（LocalDate）、`slot`、`evidence`，写入 `ticket_transfer`（按原工单唯一，保留教室/日期节次/原公告版本/核实依据，`expected_ticket_version` 记录移交时期望工单版本）；重复移交复用同一条 `PENDING` 移交记录，已 `COMPLETED` 后再次移交返回 `409/40901`。
-- `POST /api/v1/governance/tickets/{ticketNo}/handover-receipt`（E-API-15）：仅 `SERVICE_A` 回执，校验请求版本与工单当前版本及移交期望版本一致，登记 `receiverId/receivedAt/conclusion/newNoticeVersion`，移交状态置为 `COMPLETED`；版本冲突返回 `409/40901` 且不覆盖。
+- `POST /api/v1/governance/tickets/{ticketNo}/close`（E-API-13）：`GOVERNANCE_ADMIN` 关闭工单，强制校验 `conclusion`、`closeReason` 与版本，写入结论/关闭原因/关闭时间/受理人（缺省为关闭操作人）与 `CLOSE` 审计；关闭不等于修复，不修改 `seat_restriction`/`seat_restriction_case` 限制状态；工单存在活动故障项时禁止关闭（`409/40901`，须先 repair 解除故障后再关闭）。
+- `POST /api/v1/governance/tickets/{ticketNo}/handover`（E-API-14）：`GOVERNANCE_ADMIN` 登记公告错误人工移交，校验 `noticeVersion <= 36`、`date`（LocalDate）、`slot`、`evidence`，写入 `ticket_transfer`（按原工单唯一，保留教室/日期节次/原公告版本/核实依据，`expected_ticket_version` 记录移交时期望工单版本）；重复移交复用同一条 `PENDING` 移交记录（锁定工单与移交记录并按移交版本乐观更新），已 `COMPLETED` 后再次移交返回 `409/40901`。
+- `POST /api/v1/governance/tickets/{ticketNo}/handover-receipt`（E-API-15）：仅 `SERVICE_A` 回执，锁定工单与移交记录，校验请求版本与工单当前版本及移交期望版本一致，登记 `receiverId/receivedAt/conclusion/newNoticeVersion`，移交状态置为 `COMPLETED`（更新时原子校验移交版本与工单期望版本）；版本冲突返回 `409/40901` 且不覆盖、不写成功审计。
 - 写接口均支持 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）；本切片不实际调用 A 服务 HTTP，A-API-23 联调在跨模块集成阶段验证；测试占位新增 `test-service-a-token`（`SERVICE_A`）仅用于 `application-test.yml`。
 
 ## 配置与验证

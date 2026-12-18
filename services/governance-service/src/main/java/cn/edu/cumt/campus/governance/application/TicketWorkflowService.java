@@ -450,8 +450,11 @@ public class TicketWorkflowService {
         }
         try {
             TicketTransitionResult result = transactionTemplate.execute(status -> {
-                AdminTicket ticket = requireTicket(ticketNo);
+                AdminTicket ticket = requireTicketForUpdate(ticketNo);
                 if (ticket.version() != expectedVersion || "CLOSED".equals(ticket.status())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                if (repository.countActiveCasesForTicket(ticketNo) > 0) {
                     throw new ApiException(ErrorCode.CONFLICT);
                 }
                 Instant now = now();
@@ -512,7 +515,7 @@ public class TicketWorkflowService {
         }
         try {
             TicketTransitionResult result = transactionTemplate.execute(status -> {
-                AdminTicket ticket = requireTicket(ticketNo);
+                AdminTicket ticket = requireTicketForUpdate(ticketNo);
                 if (ticket.version() != expectedVersion) {
                     throw new ApiException(ErrorCode.CONFLICT);
                 }
@@ -520,7 +523,7 @@ public class TicketWorkflowService {
                     throw new ApiException(ErrorCode.CONFLICT);
                 }
                 Instant now = now();
-                TicketTransferRow current = repository.findTransfer(ticketNo).orElse(null);
+                TicketTransferRow current = repository.findTransferForUpdate(ticketNo).orElse(null);
                 if (current == null) {
                     repository.insertTransfer(new TicketTransferRow(
                             null,
@@ -562,7 +565,7 @@ public class TicketWorkflowService {
                             null,
                             current.version() + 1,
                             expectedVersion);
-                    if (!repository.updateTransfer(updatedTransfer)) {
+                    if (!repository.updateTransfer(updatedTransfer, current.version())) {
                         throw new ApiException(ErrorCode.CONFLICT);
                     }
                 }
@@ -622,8 +625,8 @@ public class TicketWorkflowService {
         }
         try {
             TicketTransitionResult result = transactionTemplate.execute(status -> {
-                AdminTicket ticket = requireTicket(ticketNo);
-                TicketTransferRow transfer = repository.findTransfer(ticketNo)
+                AdminTicket ticket = requireTicketForUpdate(ticketNo);
+                TicketTransferRow transfer = repository.findTransferForUpdate(ticketNo)
                         .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
                 if (!"PENDING".equals(transfer.transferStatus())) {
                     throw new ApiException(ErrorCode.CONFLICT);
@@ -639,7 +642,9 @@ public class TicketWorkflowService {
                         receivedAt,
                         conclusion,
                         normalizedNewNoticeVersion,
-                        now)) {
+                        now,
+                        transfer.version(),
+                        expectedVersion)) {
                     throw new ApiException(ErrorCode.CONFLICT);
                 }
                 Map<String, Object> beforeSnapshot = new LinkedHashMap<>();
@@ -793,6 +798,11 @@ public class TicketWorkflowService {
 
     private AdminTicket requireTicket(String ticketNo) {
         return repository.findTicket(ticketNo)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+    }
+
+    private AdminTicket requireTicketForUpdate(String ticketNo) {
+        return repository.findTicketForUpdate(ticketNo)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
     }
 

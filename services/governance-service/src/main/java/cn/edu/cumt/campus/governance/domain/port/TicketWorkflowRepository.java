@@ -18,6 +18,8 @@ public interface TicketWorkflowRepository {
 
     Optional<AdminTicket> findTicket(String ticketNo);
 
+    Optional<AdminTicket> findTicketForUpdate(String ticketNo);
+
     AdminTicketPage searchTickets(String roomId, String status, String type, int page, int pageSize);
 
     List<TicketAuditItem> findAudits(String ticketNo);
@@ -75,6 +77,8 @@ public interface TicketWorkflowRepository {
 
     int countActiveCases(String roomId, long layoutVersion, String posId);
 
+    int countActiveCasesForTicket(String ticketNo);
+
     long nextSnapshotVersion(String roomId, long layoutVersion, Instant now);
 
     Optional<RestrictionSnapshotData> findRestrictionSnapshot(String roomId, long layoutVersion);
@@ -108,9 +112,11 @@ public interface TicketWorkflowRepository {
 
     Optional<TicketTransferRow> findTransfer(String ticketNo);
 
+    Optional<TicketTransferRow> findTransferForUpdate(String ticketNo);
+
     void insertTransfer(TicketTransferRow row);
 
-    boolean updateTransfer(TicketTransferRow row);
+    boolean updateTransfer(TicketTransferRow row, long expectedVersion);
 
     boolean completeTransfer(
             Long transferId,
@@ -118,6 +124,8 @@ public interface TicketWorkflowRepository {
             Instant receivedAt,
             String conclusion,
             String newNoticeVersion,
-            Instant completedAt
+            Instant completedAt,
+            long expectedTransferVersion,
+            long expectedTicketVersion
     );
 }

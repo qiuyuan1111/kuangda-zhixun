@@ -1,5 +1,6 @@
 package cn.edu.cumt.campus.governance.api;
 
+import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +55,9 @@ class TicketDispositionIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private TicketWorkflowRepository ticketWorkflowRepository;
 
     @BeforeEach
     void resetState() {
@@ -215,12 +220,17 @@ class TicketDispositionIntegrationTest {
         insertTicket(restrictedTicket, "PENDING");
         accept(restrictedTicket, 1);
         verifyWithRestriction(restrictedTicket, 2);
+        String conditionId = jdbcTemplate.queryForObject(
+                "SELECT condition_id FROM seat_restriction_case WHERE ticket_no = ?", String.class, restrictedTicket);
         assertEquals(1, count("seat_restriction"));
         assertEquals(1, count("outbox_event"));
-        JsonNode closeRestricted = assertSuccess(postJson(
-                TICKETS + "/" + restrictedTicket + "/close", ADMIN_TOKEN, "c-restricted", TRACE_1,
-                "{\"version\":3,\"conclusion\":\"关闭但未修复\",\"closeReason\":\"暂不处理\"}"), TRACE_1);
-        assertEquals("CLOSED", closeRestricted.get("status").asText());
+        int auditBeforeRestrictedClose = count("ticket_audit_log");
+        assertError(postJson(TICKETS + "/" + restrictedTicket + "/close", ADMIN_TOKEN, "c-restricted", TRACE_1,
+                "{\"version\":3,\"conclusion\":\"关闭但未修复\",\"closeReason\":\"暂不处理\"}"), 409, 40901, TRACE_1);
+        assertEquals("PROCESSING", jdbcTemplate.queryForObject(
+                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = ?", String.class, restrictedTicket));
+        assertEquals(3L, jdbcTemplate.queryForObject(
+                "SELECT version FROM feedback_ticket WHERE ticket_no = ?", Long.class, restrictedTicket).longValue());
         assertEquals(true, jdbcTemplate.queryForObject(
                 "SELECT restricted FROM seat_restriction", Boolean.class));
         assertEquals(1, ((Number) jdbcTemplate.queryForObject(
@@ -228,6 +238,32 @@ class TicketDispositionIntegrationTest {
         assertEquals(true, jdbcTemplate.queryForObject(
                 "SELECT restricted FROM seat_restriction_case", Boolean.class));
         assertEquals(1, count("outbox_event"));
+        assertEquals(auditBeforeRestrictedClose, count("ticket_audit_log"));
+
+        assertSuccess(postJson(TICKETS + "/" + restrictedTicket + "/repair", ADMIN_TOKEN, "repair-restricted", TRACE_1,
+                "{\"version\":3,\"conditionId\":\"" + conditionId
+                        + "\",\"evidence\":\"修复证据\",\"conclusion\":\"修复完成\"}"), TRACE_1);
+        assertEquals("REPAIRED", jdbcTemplate.queryForObject(
+                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = ?", String.class, restrictedTicket));
+        assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT restricted FROM seat_restriction", Boolean.class));
+        assertEquals(0, ((Number) jdbcTemplate.queryForObject(
+                "SELECT active_case_count FROM seat_restriction", Integer.class)).intValue());
+        assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT restricted FROM seat_restriction_case", Boolean.class));
+        assertEquals(2, count("outbox_event"));
+        assertEquals(2L, jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
+
+        JsonNode closeAfterRepair = assertSuccess(postJson(TICKETS + "/" + restrictedTicket + "/close", ADMIN_TOKEN,
+                "c-restricted-after-repair", TRACE_1,
+                "{\"version\":4,\"conclusion\":\"修复后关闭\",\"closeReason\":\"处理完成\"}"), TRACE_1);
+        assertEquals("CLOSED", closeAfterRepair.get("status").asText());
+        assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT restricted FROM seat_restriction", Boolean.class));
+        assertEquals(2, count("outbox_event"));
+        assertEquals(2L, jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
     }
 
     @Test
@@ -382,5 +418,46 @@ class TicketDispositionIntegrationTest {
                 "SELECT transfer_status, new_notice_version FROM ticket_transfer WHERE ticket_no = ?", ticket2);
         assertEquals("COMPLETED", transfer2.get("transfer_status"));
         assertNull(transfer2.get("new_notice_version"));
+    }
+
+    @Test
+    @DisplayName("handover-receipt：移交记录版本与工单期望版本原子校验，陈旧版本不写入")
+    void handoverReceiptRejectsStaleTransferVersionAtomically() throws Exception {
+        String ticketNo = "FB-20261216-0000000000000641";
+        insertTicket(ticketNo, "PENDING");
+        accept(ticketNo, 1);
+        String handoverBody1 = "{\"version\":2,\"noticeVersion\":\"NTC-20261216-000001\","
+                + "\"date\":\"2026-12-16\",\"slot\":\"S3\",\"evidence\":\"依据1\"}";
+        assertSuccess(postJson(TICKETS + "/" + ticketNo + "/handover", ADMIN_TOKEN,
+                "hrv-h1", TRACE_1, handoverBody1), TRACE_1);
+        String handoverBody2 = "{\"version\":2,\"noticeVersion\":\"NTC-20261216-000009\","
+                + "\"date\":\"2026-12-17\",\"slot\":\"S4\",\"evidence\":\"依据2\"}";
+        assertSuccess(postJson(TICKETS + "/" + ticketNo + "/handover", ADMIN_TOKEN,
+                "hrv-h2", TRACE_1, handoverBody2), TRACE_1);
+        Map<String, Object> transfer = jdbcTemplate.queryForMap(
+                "SELECT transfer_id, version FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
+        long transferId = ((Number) transfer.get("transfer_id")).longValue();
+        long currentVersion = ((Number) transfer.get("version")).longValue();
+        assertEquals(2L, currentVersion);
+        Instant receivedAt = Instant.parse("2026-12-16T11:00:00Z");
+        Instant completedAt = Instant.parse("2026-12-16T11:05:00Z");
+
+        assertFalse(ticketWorkflowRepository.completeTransfer(
+                transferId, "a-admin-01", receivedAt, "公告已更正", "NTC-20261216-000010",
+                completedAt, 1L, 2L));
+        assertFalse(ticketWorkflowRepository.completeTransfer(
+                transferId, "a-admin-01", receivedAt, "公告已更正", "NTC-20261216-000010",
+                completedAt, currentVersion, 1L));
+        Map<String, Object> afterStale = jdbcTemplate.queryForMap(
+                "SELECT transfer_status, receiver_id, version FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
+        assertEquals("PENDING", afterStale.get("transfer_status"));
+        assertNull(afterStale.get("receiver_id"));
+        assertEquals(currentVersion, ((Number) afterStale.get("version")).longValue());
+
+        assertTrue(ticketWorkflowRepository.completeTransfer(
+                transferId, "a-admin-01", receivedAt, "公告已更正", "NTC-20261216-000010",
+                completedAt, currentVersion, 2L));
+        assertEquals("COMPLETED", jdbcTemplate.queryForObject(
+                "SELECT transfer_status FROM ticket_transfer WHERE ticket_no = ?", String.class, ticketNo));
     }
 }

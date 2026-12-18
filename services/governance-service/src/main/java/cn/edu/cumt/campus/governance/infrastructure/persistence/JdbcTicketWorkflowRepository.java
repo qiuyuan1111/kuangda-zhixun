@@ -78,6 +78,15 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
     }
 
     @Override
+    public Optional<AdminTicket> findTicketForUpdate(String ticketNo) {
+        List<AdminTicket> tickets = jdbcTemplate.query(
+                "SELECT " + TICKET_COLUMNS + " FROM feedback_ticket WHERE ticket_no = ? FOR UPDATE",
+                TICKET_MAPPER,
+                ticketNo);
+        return tickets.stream().findFirst();
+    }
+
+    @Override
     public AdminTicketPage searchTickets(String roomId, String status, String type, int page, int pageSize) {
         StringBuilder where = new StringBuilder(" FROM feedback_ticket WHERE 1=1");
         List<Object> args = new ArrayList<>();
@@ -387,6 +396,15 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
     }
 
     @Override
+    public int countActiveCasesForTicket(String ticketNo) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM seat_restriction_case WHERE ticket_no = ? AND restricted = TRUE",
+                Integer.class,
+                ticketNo);
+        return count == null ? 0 : count;
+    }
+
+    @Override
     public long nextSnapshotVersion(String roomId, long layoutVersion, Instant now) {
         LocalDateTime updatedAt = toUtcDateTime(now);
         jdbcTemplate.update("""
@@ -529,6 +547,22 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
     }
 
     @Override
+    public Optional<TicketTransferRow> findTransferForUpdate(String ticketNo) {
+        List<TicketTransferRow> rows = jdbcTemplate.query("""
+                        SELECT transfer_id, ticket_no, room_id, target_date, slot, notice_version,
+                               transfer_reason, sender_id, receiver_id, transfer_status, transferred_at,
+                               received_at, result, new_notice_version, completed_at, version,
+                               expected_ticket_version
+                        FROM ticket_transfer
+                        WHERE ticket_no = ?
+                        FOR UPDATE
+                        """,
+                (rs, rowNum) -> mapTransfer(rs),
+                ticketNo);
+        return rows.stream().findFirst();
+    }
+
+    @Override
     public void insertTransfer(TicketTransferRow row) {
         jdbcTemplate.update("""
                         INSERT INTO ticket_transfer
@@ -553,13 +587,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
     }
 
     @Override
-    public boolean updateTransfer(TicketTransferRow row) {
+    public boolean updateTransfer(TicketTransferRow row, long expectedVersion) {
         int rows = jdbcTemplate.update("""
                         UPDATE ticket_transfer
                         SET room_id = ?, target_date = ?, slot = ?, notice_version = ?, transfer_reason = ?,
                             sender_id = ?, transfer_status = ?, transferred_at = ?, version = ?,
                             expected_ticket_version = ?
-                        WHERE transfer_id = ? AND transfer_status = ?
+                        WHERE transfer_id = ? AND transfer_status = 'PENDING' AND version = ?
                         """,
                 ps -> {
                     ps.setString(1, row.roomId());
@@ -573,7 +607,7 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                     ps.setLong(9, row.version());
                     ps.setLong(10, row.expectedTicketVersion());
                     ps.setLong(11, row.transferId());
-                    ps.setString(12, "PENDING");
+                    ps.setLong(12, expectedVersion);
                 });
         return rows == 1;
     }
@@ -585,13 +619,16 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
             Instant receivedAt,
             String conclusion,
             String newNoticeVersion,
-            Instant completedAt
+            Instant completedAt,
+            long expectedTransferVersion,
+            long expectedTicketVersion
     ) {
         int rows = jdbcTemplate.update("""
                         UPDATE ticket_transfer
                         SET transfer_status = 'COMPLETED', receiver_id = ?, received_at = ?, result = ?,
                             new_notice_version = ?, completed_at = ?, version = version + 1
                         WHERE transfer_id = ? AND transfer_status = 'PENDING'
+                          AND version = ? AND expected_ticket_version = ?
                         """,
                 ps -> {
                     ps.setString(1, receiverId);
@@ -600,6 +637,8 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                     setNullableString(ps, 4, newNoticeVersion);
                     setInstant(ps, 5, completedAt);
                     ps.setLong(6, transferId);
+                    ps.setLong(7, expectedTransferVersion);
+                    ps.setLong(8, expectedTicketVersion);
                 });
         return rows == 1;
     }
