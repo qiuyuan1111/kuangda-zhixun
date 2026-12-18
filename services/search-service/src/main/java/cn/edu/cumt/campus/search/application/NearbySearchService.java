@@ -656,7 +656,7 @@ public class NearbySearchService {
             }
 
             List<SeatEvaluation> evaluations =
-                    evaluateSeatsConcurrently(arrivalEligible, now, freshThreshold, traceId);
+                    evaluateSeatsConcurrently(arrivalEligible, freshThreshold, traceId);
             List<NearbyRoomItem> buildingItems = new ArrayList<>();
             for (int i = 0; i < arrivalEligible.size(); i++) {
                 RoomEligibility room = arrivalEligible.get(i);
@@ -1198,33 +1198,46 @@ public class NearbySearchService {
             futures.add(callRunner.submit(() -> checkArrivalEligibility(room.roomId(), arrival, traceId)));
         }
         List<RoomEligibility> result = new ArrayList<>();
-        int upstreamUnavailable = 0;
+        int unconfirmed = 0;
         for (int i = 0; i < rooms.size(); i++) {
             Future<Boolean> future = futures.get(i);
             long remaining = deadlineNanos - System.nanoTime();
             boolean allowed = false;
-            if (remaining > 0L) {
-                try {
-                    allowed = Boolean.TRUE.equals(future.get(remaining, TimeUnit.NANOSECONDS));
-                } catch (TimeoutException | CancellationException ex) {
+            try {
+                Boolean checked;
+                if (remaining > 0L) {
+                    checked = future.get(remaining, TimeUnit.NANOSECONDS);
+                } else if (future.isDone()) {
+                    // 总预算已耗尽但该教室已取得结论：仍收集结果，避免误丢弃已完成的可读复核。
+                    checked = future.get();
+                } else {
                     future.cancel(true);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    future.cancel(true);
-                } catch (ExecutionException ex) {
-                    if (ex.getCause() instanceof UpstreamUnavailableException) {
-                        upstreamUnavailable++;
-                    }
-                    allowed = false;
+                    unconfirmed++;
+                    continue;
                 }
-            } else {
+                allowed = Boolean.TRUE.equals(checked);
+            } catch (TimeoutException | CancellationException ex) {
                 future.cancel(true);
+                unconfirmed++;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                unconfirmed++;
+            } catch (ExecutionException ex) {
+                // IF-A-02 不可读与等待超时/取消/预算耗尽都属于“未取得资格结论”，
+                // 与返回 UNAVAILABLE/empty 的“明确不可用”分开统计。
+                unconfirmed++;
+                Throwable cause = ex.getCause();
+                log.warn("nearby_arrival_eligibility_upstream_error traceId={} roomId={} error={}",
+                        traceId, rooms.get(i).roomId(),
+                        cause == null ? "null" : cause.getClass().getSimpleName());
+                allowed = false;
             }
             if (allowed) {
                 result.add(rooms.get(i));
             }
         }
-        if (result.isEmpty() && !rooms.isEmpty() && upstreamUnavailable == rooms.size()) {
+        if (result.isEmpty() && !rooms.isEmpty() && unconfirmed == rooms.size()) {
             // IF-A-02 对全部候选均不可读：无法确认到达时刻资格，按契约 50301，不得伪装成“无候选”的 200 items=[]。
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "到达时刻资格复核上游不可用");
         }
@@ -1243,20 +1256,27 @@ public class NearbySearchService {
                     traceId, roomId, ex.getClass().getSimpleName());
             return false;
         }
-        return check.isPresent()
-                && RoomEligibility.AVAILABLE.equals(check.get().eligibility())
-                && !check.get().temporarilyClosed();
+        if (check.isEmpty()) {
+            return false;
+        }
+        RoomEligibility detail = check.get();
+        if (!roomId.equals(detail.roomId())) {
+            log.warn("nearby_arrival_eligibility_room_mismatch traceId={} requestedRoomId={} responseRoomId={}",
+                    traceId, roomId, detail.roomId());
+            throw new UpstreamUnavailableException("IF-A-02 响应 roomId 与请求不一致");
+        }
+        return RoomEligibility.AVAILABLE.equals(detail.eligibility())
+                && !detail.temporarilyClosed();
     }
 
     private List<SeatEvaluation> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
-                                                           Instant now,
                                                            Duration freshThreshold,
                                                            String traceId) {
         long budgetMs = Math.max(1, properties.getQuery().getTotalBudgetMs());
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
         List<Future<SeatEvaluation>> futures = new ArrayList<>(rooms.size());
         for (RoomEligibility room : rooms) {
-            futures.add(callRunner.submit(() -> evaluateSeat(room.roomId(), now, freshThreshold, traceId)));
+            futures.add(callRunner.submit(() -> evaluateSeat(room.roomId(), freshThreshold, traceId)));
         }
         List<SeatEvaluation> evaluations = new ArrayList<>(rooms.size());
         for (Future<SeatEvaluation> future : futures) {
@@ -1282,7 +1302,7 @@ public class NearbySearchService {
         return evaluations;
     }
 
-    private SeatEvaluation evaluateSeat(String roomId, Instant now, Duration freshThreshold, String traceId) {
+    private SeatEvaluation evaluateSeat(String roomId, Duration freshThreshold, String traceId) {
         Optional<MonitorFrame> monitor;
         try {
             monitor = cached(monitorCache, roomId, () -> monitorQueryPort.getLatestState(roomId, traceId));
@@ -1302,8 +1322,12 @@ public class NearbySearchService {
         } catch (UpstreamUnavailableException ex) {
             restrictionsUnavailable = true;
         }
+        // 在 B（监测帧）与 E（限制快照）读取完成后再取判定时间（同步 #277 05bbea02）：
+        // 避免读取期间新采集的帧因 captureTime > 请求起始时间被误判为负年龄过期，
+        // 也避免读取期间刚超期的旧帧被继续标为 MEASURED。
+        Instant evaluatedAt = clock.instant();
         return SeatAvailabilityPolicy.evaluate(
-                frame, restrictions, restrictionsUnavailable, now, freshThreshold);
+                frame, restrictions, restrictionsUnavailable, evaluatedAt, freshThreshold);
     }
 
     private String horizon(Instant arrival, Instant now) {
