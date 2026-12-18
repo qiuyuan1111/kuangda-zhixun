@@ -1,0 +1,49 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:campus_resource_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: false
+
+campus:
+  resource:
+    auth:
+      tokens:
+        collector-token:
+          operator-id: collector-svc-01
+          role: COLLECTOR_SVC
+        admin-token:
+          operator-id: admin-resource-01
+          role: RESOURCE_ADMIN
+        service-b-token:
+          operator-id: vision-svc-b
+          role: SERVICE_B
+        service-c-token:
+          operator-id: map-svc-c
+          role: SERVICE_C
+        service-d-token:
+          operator-id: seat-svc-d
+          role: SERVICE_D
+        service-e-token:
+          operator-id: gov-svc-e
+          role: SERVICE_E
+        student-token:
+          operator-id: stu-001
+          role: STUDENT
+    outbox:
+      kafka-enabled: false
+    storage:
+      local-root: ./target/test-data/obs
+    collector:
+      enabled: false
+      fetcher-mode: mock
+      work-dir: ./target/test-data/collector

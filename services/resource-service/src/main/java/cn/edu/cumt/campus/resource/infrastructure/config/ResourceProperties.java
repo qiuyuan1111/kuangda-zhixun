@@ -1,0 +1,271 @@
+package cn.edu.cumt.campus.resource.infrastructure.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+@ConfigurationProperties(prefix = "campus.resource")
+public class ResourceProperties {
+
+    private Storage storage = new Storage();
+    private Auth auth = new Auth();
+    private Collector collector = new Collector();
+
+    public Storage getStorage() {
+        return storage;
+    }
+
+    public void setStorage(Storage storage) {
+        this.storage = storage;
+    }
+
+    public Auth getAuth() {
+        return auth;
+    }
+
+    public void setAuth(Auth auth) {
+        this.auth = auth;
+    }
+
+    public Collector getCollector() {
+        return collector;
+    }
+
+    public void setCollector(Collector collector) {
+        this.collector = collector;
+    }
+
+    public static class Storage {
+        private String localRoot = "./data/obs";
+        private String bucket = "campus-resource-obs";
+
+        public String getLocalRoot() {
+            return localRoot;
+        }
+
+        public void setLocalRoot(String localRoot) {
+            this.localRoot = localRoot;
+        }
+
+        public String getBucket() {
+            return bucket;
+        }
+
+        public void setBucket(String bucket) {
+            this.bucket = bucket;
+        }
+    }
+
+    public static class Auth {
+        private Map<String, TokenPrincipal> tokens = new HashMap<>();
+
+        public Map<String, TokenPrincipal> getTokens() {
+            return tokens;
+        }
+
+        public void setTokens(Map<String, TokenPrincipal> tokens) {
+            this.tokens = tokens;
+        }
+    }
+
+    public static class TokenPrincipal {
+        private String operatorId;
+        private String role;
+
+        public String getOperatorId() {
+            return operatorId;
+        }
+
+        public void setOperatorId(String operatorId) {
+            this.operatorId = operatorId;
+        }
+
+        public String getRole() {
+            return role;
+        }
+
+        public void setRole(String role) {
+            this.role = role;
+        }
+    }
+
+    public static class Collector {
+        private boolean enabled = true;
+        private String fetcherMode = "mock";
+        private String workDir = "./data/collector";
+        private String campus = "南湖校区";
+        private String venueCategory = "公用多媒体";
+        private List<String> buildingIds = List.of("B1", "B2", "B3", "B4", "B5");
+        private List<String> periodPairs = List.of("1-2", "3-4", "5-6", "7-8", "9-10");
+        private PlaywrightConfig playwright = new PlaywrightConfig();
+        private HttpConfig http = new HttpConfig();
+        private String selfUploadBaseUrl = "http://127.0.0.1:8081";
+        private String selfUploadToken = "collector-token";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getFetcherMode() {
+            return fetcherMode;
+        }
+
+        public void setFetcherMode(String fetcherMode) {
+            this.fetcherMode = fetcherMode;
+        }
+
+        public String getWorkDir() {
+            return workDir;
+        }
+
+        public void setWorkDir(String workDir) {
+            this.workDir = workDir;
+        }
+
+        public String getCampus() {
+            return campus;
+        }
+
+        public void setCampus(String campus) {
+            this.campus = campus;
+        }
+
+        public String getVenueCategory() {
+            return venueCategory;
+        }
+
+        public void setVenueCategory(String venueCategory) {
+            this.venueCategory = venueCategory;
+        }
+
+        public List<String> getBuildingIds() {
+            return buildingIds;
+        }
+
+        public void setBuildingIds(List<String> buildingIds) {
+            this.buildingIds = buildingIds;
+        }
+
+        public List<String> getPeriodPairs() {
+            return periodPairs;
+        }
+
+        public void setPeriodPairs(List<String> periodPairs) {
+            this.periodPairs = periodPairs;
+        }
+
+        public PlaywrightConfig getPlaywright() {
+            return playwright;
+        }
+
+        public void setPlaywright(PlaywrightConfig playwright) {
+            this.playwright = playwright;
+        }
+
+        public HttpConfig getHttp() {
+            return http;
+        }
+
+        public void setHttp(HttpConfig http) {
+            this.http = http;
+        }
+
+        public String getSelfUploadBaseUrl() {
+            return selfUploadBaseUrl;
+        }
+
+        public void setSelfUploadBaseUrl(String selfUploadBaseUrl) {
+            this.selfUploadBaseUrl = selfUploadBaseUrl;
+        }
+
+        public String getSelfUploadToken() {
+            return selfUploadToken;
+        }
+
+        public void setSelfUploadToken(String selfUploadToken) {
+            this.selfUploadToken = selfUploadToken;
+        }
+    }
+
+    public static class PlaywrightConfig {
+        private String baseUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
+        private String storageStatePath = "./data/collector/jwxt_auth_state.json";
+        private boolean headless = true;
+        private int queryTimeoutMs = 15000;
+        private int downloadTimeoutMs = 30000;
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getStorageStatePath() {
+            return storageStatePath;
+        }
+
+        public void setStorageStatePath(String storageStatePath) {
+            this.storageStatePath = storageStatePath;
+        }
+
+        public boolean isHeadless() {
+            return headless;
+        }
+
+        public void setHeadless(boolean headless) {
+            this.headless = headless;
+        }
+
+        public int getQueryTimeoutMs() {
+            return queryTimeoutMs;
+        }
+
+        public void setQueryTimeoutMs(int queryTimeoutMs) {
+            this.queryTimeoutMs = queryTimeoutMs;
+        }
+
+        public int getDownloadTimeoutMs() {
+            return downloadTimeoutMs;
+        }
+
+        public void setDownloadTimeoutMs(int downloadTimeoutMs) {
+            this.downloadTimeoutMs = downloadTimeoutMs;
+        }
+    }
+
+    public static class HttpConfig {
+        private String queryUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155";
+        private String exportUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxDcKxcdlb.html?gnmkdm=N2155";
+        private String refererUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
+        private String dcclbh = "JW_N2155_CXKXJS";
+        private String campusId = "2";
+        private String venueCategoryId = "021";
+        private String cookie = "";
+        private int timeoutMs = 20000;
+
+        public String getQueryUrl() { return queryUrl; }
+        public void setQueryUrl(String queryUrl) { this.queryUrl = queryUrl; }
+        public String getExportUrl() { return exportUrl; }
+        public void setExportUrl(String exportUrl) { this.exportUrl = exportUrl; }
+        public String getRefererUrl() { return refererUrl; }
+        public void setRefererUrl(String refererUrl) { this.refererUrl = refererUrl; }
+        public String getDcclbh() { return dcclbh; }
+        public void setDcclbh(String dcclbh) { this.dcclbh = dcclbh; }
+        public String getCampusId() { return campusId; }
+        public void setCampusId(String campusId) { this.campusId = campusId; }
+        public String getVenueCategoryId() { return venueCategoryId; }
+        public void setVenueCategoryId(String venueCategoryId) { this.venueCategoryId = venueCategoryId; }
+        public String getCookie() { return cookie; }
+        public void setCookie(String cookie) { this.cookie = cookie; }
+        public int getTimeoutMs() { return timeoutMs; }
+        public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+    }
+}

@@ -1,0 +1,79 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: resource-service
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${RESOURCE_DB_NAME:campus_resource}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${RESOURCE_DB_USER:svc_resource_app}
+    password: ${RESOURCE_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 50MB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,info
+
+campus:
+  resource:
+    storage:
+      local-root: ${STORAGE_LOCAL_ROOT:./data/obs}
+      bucket: ${OBS_BUCKET:campus-resource-obs}
+    auth:
+      # 生产与联调环境通过环境变量/外部配置或网关统一鉴权注入，主配置严禁内置静态凭据
+      tokens: {}
+    outbox:
+      kafka-enabled: ${KAFKA_ENABLED:false}
+      poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:3000}
+    collector:
+      enabled: ${COLLECTOR_ENABLED:true}
+      # 可选：mock | http | playwright
+      fetcher-mode: ${COLLECTOR_FETCHER_MODE:mock}
+      work-dir: ${COLLECTOR_WORK_DIR:./data/collector}
+      campus: 南湖校区
+      venue-category: 公用多媒体
+      building-ids:
+        - B1
+        - B2
+        - B3
+        - B4
+        - B5
+      period-pairs:
+        - 1-2
+        - 3-4
+        - 5-6
+        - 7-8
+        - 9-10
+      http:
+        query-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155
+        export-url: ${JWXT_EXPORT_URL:http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxDcKxcdlb.html?gnmkdm=N2155}
+        referer-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default
+        dcclbh: JW_N2155_CXKXJS
+        campus-id: "2"
+        venue-category-id: "021"
+        cookie: ${JWXT_COOKIE:}
+        timeout-ms: 20000
+      playwright:
+        base-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default
+        storage-state-path: ${JWXT_STORAGE_STATE:./data/collector/jwxt_auth_state.json}
+        headless: true
+        query-timeout-ms: 15000
+        download-timeout-ms: 30000
