@@ -3,10 +3,10 @@
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+
+from .http_response import MESSAGES, request_trace, respond
 
 
 class ReadError(Exception):
@@ -159,18 +159,6 @@ class FrameReader:
         return dict(items=frames, page=window.page, pageSize=window.size, total=total)
 
 
-_ERRORS = {
-    40001: "参数错误",
-    40101: "未认证",
-    40301: "无权访问此对象",
-    40302: "教室不可用",
-    40401: "资源不存在",
-    42901: "请求过于频繁",
-    50001: "服务内部错误",
-    50301: "依赖暂不可用",
-}
-
-
 def read_router(reader, authorize, active, *, ttl=90, clock=lambda: datetime.now(UTC)):
     """authorize 校验令牌、教室和用途后返回服务身份。active 核实 A 资格并返回当前布局。"""
     router = APIRouter(prefix="/api/v1/monitor/rooms/{roomId}/states")
@@ -178,13 +166,9 @@ def read_router(reader, authorize, active, *, ttl=90, clock=lambda: datetime.now
         raise ValueError("有效期必须大于零")
 
     def query(request, room, history):
-        trace = str(uuid4())
         code, data = 0, None
         try:
-            raw = request.headers.get("X-Trace-Id", trace)
-            if len(raw) != 36 or str(UUID(raw)) != raw.lower():
-                raise ReadError(40001)
-            trace = raw
+            trace = request_trace(request)
             auth = request.headers.getlist("authorization")
             if len(auth) != 1 or not re.fullmatch(r"(?i:Bearer) [^\s]+", auth[0]):
                 raise ReadError(40101)
@@ -213,13 +197,9 @@ def read_router(reader, authorize, active, *, ttl=90, clock=lambda: datetime.now
             code = 40001
         except Exception as exc:
             code = getattr(exc, "code", 50001)
-            if code not in _ERRORS:
+            if code not in MESSAGES or code in (0, 40901):
                 code = 50001
-        return JSONResponse(
-            {"code": code, "message": _ERRORS.get(code, "ok"), "traceId": trace, "data": data},
-            status_code=code // 100 if code else 200,
-            headers={"X-Trace-Id": trace},
-        )
+        return respond(request, code, data)
 
     @router.get("/latest")
     def latest(request: Request, roomId: str):

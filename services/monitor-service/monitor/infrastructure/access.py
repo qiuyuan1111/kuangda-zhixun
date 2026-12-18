@@ -28,42 +28,46 @@ class Catalog(BaseModel):
             raise Fault(50301) from exc
 
 
+def verify_token(keys, issuer, audience, token, required=()):
+    try:
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256" or not header.get("kid"):
+            raise Fault(40101)
+        key = keys.get_signing_key(header["kid"]).key
+        return jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            issuer=issuer,
+            audience=audience,
+            options={
+                "require": [
+                    "iss",
+                    "aud",
+                    "exp",
+                    "nbf",
+                    "iat",
+                    "jti",
+                    "sub",
+                    *required,
+                ]
+            },
+        )
+    except jwt.PyJWKClientConnectionError as exc:
+        raise Fault(50301) from exc
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError) as exc:
+        raise Fault(40101) from exc
+
+
 class AdminAccess:
     def __init__(self, keys: jwt.PyJWKClient, issuer: str, audience: str, catalog: Path):
         self.keys, self.issuer, self.audience = keys, issuer, audience
         self.catalog = catalog
 
     def __call__(self, token: str) -> Principal:
-        try:
-            header = jwt.get_unverified_header(token)
-            if header.get("alg") != "RS256" or not header.get("kid"):
-                raise Fault(40101)
-            key = self.keys.get_signing_key(header["kid"]).key
-            claims = jwt.decode(
-                token,
-                key,
-                algorithms=["RS256"],
-                issuer=self.issuer,
-                audience=self.audience,
-                options={
-                    "require": [
-                        "iss",
-                        "aud",
-                        "exp",
-                        "nbf",
-                        "iat",
-                        "jti",
-                        "sid",
-                        "sub",
-                        "roles",
-                        "authVersion",
-                    ]
-                },
-            )
-        except jwt.PyJWKClientConnectionError as exc:
-            raise Fault(50301) from exc
-        except (jwt.PyJWTError, ValueError, TypeError) as exc:
-            raise Fault(40101) from exc
+        claims = verify_token(
+            self.keys, self.issuer, self.audience, token, ("sid", "roles", "authVersion")
+        )
         subject = claims["sub"]
         if (
             not isinstance(subject, str)
