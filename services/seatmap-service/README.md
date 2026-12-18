@@ -158,3 +158,16 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=InvalidSignalAcceptanceTest test` 通过（`Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`，含四类信号参数化 4 组）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 158, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
 
 未执行项：CodeArts 测试计划录入与状态回写未执行；真实 Kafka/B 服务联调、SSE/页面失效提示 1 秒时延与截图判读、真实 MySQL/Redis 环境测试未执行（本测试仅验证 D 后端快照链路与信号归约）。
+
+### D-NFR-06-T2 失效提示时延与 90 秒边界验收
+
+`InvalidPromptTimingAcceptanceTest` 使用内存 H2、真实事件投影链路、可控 `TestClock` 与 MockMvc（IF-D-01），在教室 `B2-C203`、时段 `S2`（`3-4`，`10:00-12:00+08:00`）下核验失效提示生效时延及年龄边界。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 年龄边界 T=90s | 采集时刻固定为当前时间减 90 秒，先在边界读取，再将测试时钟推进 1ms 后读取 | 边界读取无 `invalid` 且保留四态；超过边界后 `invalid.type=STALE`、`since=过期时刻`，全部座位变为 `UNCONFIRMED`，`FREE` 数 0 |
+| 失效提示时延 | 帧有效后将测试时钟前移场景内信号时间，发送 `STREAM_LOST` 信号并计时完成信号应用与详情响应；随后连续 5 次读取 | 首次失效提示与详情响应耗时 < 1000ms；每次读取均展示 `invalid.type=STREAM_LOST` 且 `since` 匹配信号时间，`FREE` 数始终为 0，全部座位 `UNCONFIRMED` |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=InvalidPromptTimingAcceptanceTest test` 通过（`Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 154, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行；真实 SSE/前端页面失效提示 1 秒内展示与截图判读、真实 Kafka/B 服务联调、十间教室并发部署压测、真实 MySQL/Redis 环境时延测试未执行（当前仅测量单教室本地 H2 后端链路）。
