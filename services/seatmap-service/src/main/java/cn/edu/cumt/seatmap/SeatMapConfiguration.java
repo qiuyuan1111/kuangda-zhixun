@@ -3,8 +3,10 @@ package cn.edu.cumt.seatmap;
 import cn.edu.cumt.seatmap.api.DetailController;
 import cn.edu.cumt.seatmap.api.DetailErrorAdvice;
 import cn.edu.cumt.seatmap.api.FeedbackContextController;
+import cn.edu.cumt.seatmap.api.ReplayController;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader;
 import cn.edu.cumt.seatmap.application.FeedbackContextService;
+import cn.edu.cumt.seatmap.application.SeatMapReplay;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
 import cn.edu.cumt.seatmap.infrastructure.AesGcmFeedbackContextSigner;
@@ -12,9 +14,11 @@ import cn.edu.cumt.seatmap.infrastructure.EventJsonParser;
 import cn.edu.cumt.seatmap.infrastructure.JdbcAccessAudit;
 import cn.edu.cumt.seatmap.infrastructure.JdbcFeedbackAudit;
 import cn.edu.cumt.seatmap.infrastructure.JdbcFeedbackContextStore;
+import cn.edu.cumt.seatmap.infrastructure.JdbcReplayAudit;
 import cn.edu.cumt.seatmap.infrastructure.JdbcLayoutProjection;
 import cn.edu.cumt.seatmap.infrastructure.JdbcProjectionEventStore;
 import cn.edu.cumt.seatmap.infrastructure.RedisFeedbackIdempotency;
+import cn.edu.cumt.seatmap.infrastructure.ReplayLayouts;
 import cn.edu.cumt.seatmap.infrastructure.RedisPageMappings;
 import cn.edu.cumt.seatmap.infrastructure.ResourceCatalog;
 import cn.edu.cumt.seatmap.infrastructure.ResourceEligibilityClient;
@@ -125,6 +129,28 @@ public class SeatMapConfiguration {
                                                 ObjectProvider<ProjectionSyncService.RestrictionSource> restrictions) {
         return new ProjectionSyncService((roomId, version, traceId) -> catalog.fetch(roomId, version, traceId),
                 store, catalog::invalidate, latest.getIfAvailable(), restrictions.getIfAvailable());
+    }
+
+    @Bean
+    ReplayLayouts replayLayouts(DataSource dataSource, ResourceCatalog catalog) {
+        return new ReplayLayouts(new JdbcTemplate(dataSource), catalog);
+    }
+
+    @Bean
+    JdbcReplayAudit replayAudit(DataSource dataSource, @Value("${seatmap.service-version:dev}") String version) {
+        return new JdbcReplayAudit(new JdbcTemplate(dataSource), version);
+    }
+
+    @Bean
+    SeatMapReplay seatMapReplay(ReplayLayouts layouts, ObjectProvider<SeatMapReplay.HistorySource> history,
+                                JdbcReplayAudit audit, Clock clock) {
+        return new SeatMapReplay(history.getIfAvailable(), layouts, audit, clock);
+    }
+
+    @Bean
+    ReplayController replayController(ObjectProvider<ReplayController.IdentityResolver> identities,
+                                      SeatMapReplay replay) {
+        return new ReplayController(identities.getIfAvailable(), replay);
     }
 
     @Bean
