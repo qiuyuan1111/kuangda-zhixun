@@ -33,6 +33,15 @@
 - `POST /api/v1/governance/tickets/{ticketNo}/layout-mapping`（E-API-16）：保留工单原布局/位置；可靠映射写 `CONFIRMED` 并记录 `new_pos_id`，不可靠映射写 `PENDING` 且工单标记 `MANUAL_REVIEW`。
 - 所有写接口校验 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）与版本乐观锁（`409/40901`）；参数错误 `400/40001`、不存在 `404/40401`、非管理员 `403/40301`、未认证 `401/40101`。
 - 本切片不包含 `close/handover`（US-E-004）、`restrictions` 对外接口（US-E-005）及外部维修回传（IF-E-06）；测试使用 H2 兼容 schema 与 `test-governance-admin-token` 占位令牌，真实 MySQL/outbox 投递/联调尚未验证。
+## 已实现切片（IF-E-02）
+
+`GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：
+
+- 认证：`Bearer` 令牌占位实现要求 `STUDENT` 角色；只按认证主体 `student_id` 过滤，不接受客户端传入用户标识。
+- 查询参数：`page` 默认 1 且 `>=1`；`pageSize` 默认 20 且 `1..100`；`status` 可选，仅接受 `PENDING/PROCESSING/MANUAL_REVIEW/REPAIRED/CLOSED`；非法参数返回 `400/40001`。
+- 响应：`items[{ticketNo,status,type,description,createdAt,updatedAt}]、page、pageSize、total`；不返回 `room_id`、`pos_id`、`layout_version`、`student_id`、审计或证据信息。
+- 排序：按 `created_at DESC, ticket_no DESC` 稳定排序；支持分页并返回本人（或过滤后）总数。
+- 定位：冻结契约仅定义学生列表接口 IF-E-02，未定义学生端单条详情接口；本切片不新增契约外接口。
 
 ## 配置与验证
 
