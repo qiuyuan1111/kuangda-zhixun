@@ -11,6 +11,8 @@
 - 变更类型：功能 / 修复 / 测试 / 文档 / 公共配置
 - 分支层级与目标分支：Task → Story/Feature，Story → Feature，或 Feature → develop
 
+> 公共规则/模板/CI 变更无对应 CodeArts 工作项时，`关联 Issue`、`CodeArts Feature/Story/Task` 可填写“不适用（公共变更）”并注明快速通道依据；业务 PR 不得使用此例外。
+
 ## 改动说明
 
 <!-- 这个 PR 做了什么，不做什么 -->
