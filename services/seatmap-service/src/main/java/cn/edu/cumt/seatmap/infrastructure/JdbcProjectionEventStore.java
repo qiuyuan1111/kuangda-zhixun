@@ -7,10 +7,12 @@ import cn.edu.cumt.seatmap.domain.InvalidProjectionEventException;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.LayoutChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.MonitorInvalid;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatFrame;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatUpdate;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.Source;
 import cn.edu.cumt.seatmap.domain.PublishedLayout;
+import cn.edu.cumt.seatmap.domain.RestrictionSnapshot;
 import cn.edu.cumt.seatmap.domain.SeatSnapshot;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcOperations;
@@ -27,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -55,6 +58,11 @@ public final class JdbcProjectionEventStore implements Store {
                AND (capture_time IS NULL OR capture_time < ?)
                AND (signal_at IS NULL OR signal_at < ?)
                AND invalid_type IS NULL
+            """;
+    private static final String APPLY_RESTRICTION = """
+            UPDATE seat_display_state
+               SET restricted = ?, restriction_at = ?
+             WHERE room_id = ? AND layout_version = ? AND pos_id = ?
             """;
 
     private record InboxRow(String eventType, int schemaVersion, byte[] objectHash, String businessVersion,
@@ -85,6 +93,16 @@ public final class JdbcProjectionEventStore implements Store {
     @Override
     public Outcome applyLayoutChanged(LayoutChanged event, PublishedLayout layout) {
         return transactions.execute(status -> applyLayoutInTransaction(event, layout));
+    }
+
+    @Override
+    public Outcome applyRestrictionChanged(RestrictionChanged event, RestrictionSnapshot snapshot) {
+        if (snapshot == null || !event.roomId().equals(snapshot.roomId())
+                || event.layoutVersion() != snapshot.layoutVersion()
+                || snapshot.snapshotVersion() < event.snapshotVersion()) {
+            throw new InvalidProjectionEventException("限制事件与快照范围不一致");
+        }
+        return transactions.execute(status -> applyRestrictionInTransaction(event, snapshot));
     }
 
     @Override
@@ -236,6 +254,59 @@ public final class JdbcProjectionEventStore implements Store {
         return Outcome.APPLIED;
     }
 
+    private Outcome applyRestrictionInTransaction(RestrictionChanged event, RestrictionSnapshot snapshot) {
+        Long head = head(event.roomId());
+        if (head == null) {
+            return Outcome.LAYOUT_MISSING;
+        }
+        if (head > event.layoutVersion()) {
+            return Outcome.STALE;
+        }
+        if (head != event.layoutVersion()) {
+            return Outcome.VERSION_MISMATCH;
+        }
+        if (!accept(event)) {
+            return Outcome.DUPLICATE;
+        }
+        Set<String> positions = new HashSet<>(jdbc.query(
+                "SELECT pos_id FROM layout_position WHERE room_id = ? AND layout_version = ?",
+                (rs, row) -> rs.getString(1), event.roomId(), event.layoutVersion()));
+        if (!positions.contains(event.posId())) {
+            throw new InvalidProjectionEventException("限制事件位置不在当前布局");
+        }
+        var items = new HashMap<String, RestrictionSnapshot.Item>();
+        for (RestrictionSnapshot.Item item : snapshot.items()) {
+            if (!positions.contains(item.posId())) {
+                throw new InvalidProjectionEventException("限制快照位置不在当前布局");
+            }
+            items.put(item.posId(), item);
+        }
+        List<LocalDateTime> watermarks = jdbc.query("""
+                SELECT restriction_at FROM seat_display_state
+                 WHERE room_id = ? AND layout_version = ?
+                 FOR UPDATE
+                """, (rs, row) -> rs.getObject("restriction_at", LocalDateTime.class),
+                event.roomId(), event.layoutVersion());
+        long appliedVersion = 0;
+        for (LocalDateTime stored : watermarks) {
+            if (stored != null) {
+                appliedVersion = Math.max(appliedVersion, stored.toInstant(ZoneOffset.UTC).toEpochMilli());
+            }
+        }
+        if (appliedVersion >= snapshot.snapshotVersion()) {
+            return Outcome.LATE;
+        }
+        LocalDateTime watermarkAt = watermark(snapshot.snapshotVersion());
+        int updated = 0;
+        for (String posId : positions.stream().sorted().toList()) {
+            RestrictionSnapshot.Item item = items.get(posId);
+            boolean restricted = item != null && item.restricted();
+            updated += jdbc.update(APPLY_RESTRICTION, restricted, watermarkAt, event.roomId(),
+                    event.layoutVersion(), posId);
+        }
+        return updated > 0 ? Outcome.APPLIED : Outcome.LATE;
+    }
+
     private boolean accept(ProjectionEvent event) {
         byte[] objectHash = hash(event.aggregateKey());
         byte[] payloadHash = payloadHash(event);
@@ -315,6 +386,14 @@ public final class JdbcProjectionEventStore implements Store {
                     invalid.recoveredAt() == null ? null : Long.toString(invalid.recoveredAt().toEpochMilli()));
             case LayoutChanged changed -> hash(changed.eventType(), changed.roomId(),
                     Long.toString(changed.layoutVersion()));
+            case RestrictionChanged restriction -> hash(restriction.eventType(), restriction.roomId(),
+                    restriction.posId(), Long.toString(restriction.layoutVersion()),
+                    Boolean.toString(restriction.restricted()), restriction.reason(),
+                    restriction.verifiedAt() == null ? null
+                            : Long.toString(restriction.verifiedAt().toEpochMilli()),
+                    restriction.repairedAt() == null ? null
+                            : Long.toString(restriction.repairedAt().toEpochMilli()),
+                    restriction.ticketNo(), Long.toString(restriction.snapshotVersion()));
         };
     }
 
@@ -335,6 +414,14 @@ public final class JdbcProjectionEventStore implements Store {
             return digest.digest();
         } catch (NoSuchAlgorithmException unavailable) {
             throw new IllegalStateException("SHA-256 不可用", unavailable);
+        }
+    }
+
+    private static LocalDateTime watermark(long snapshotVersion) {
+        try {
+            return LocalDateTime.ofInstant(Instant.ofEpochMilli(snapshotVersion), ZoneOffset.UTC);
+        } catch (java.time.DateTimeException invalid) {
+            throw new InvalidProjectionEventException("限制快照版本超出范围");
         }
     }
 

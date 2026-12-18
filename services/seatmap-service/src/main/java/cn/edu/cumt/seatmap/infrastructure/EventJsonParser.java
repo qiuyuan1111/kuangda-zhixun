@@ -5,6 +5,7 @@ import cn.edu.cumt.seatmap.domain.ProjectionEvent;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.InvalidType;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.LayoutChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.MonitorInvalid;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatFrame;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatState;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatUpdate;
@@ -35,6 +36,10 @@ public final class EventJsonParser {
     private static final Set<String> INVALID = Set.of("roomId", "cameraId", "type", "lastValidCaptureTime",
             "occurredAt", "recoveredAt");
     private static final Set<String> LAYOUT = Set.of("roomId", "layoutVersion");
+    private static final Set<String> RESTRICTION = Set.of("roomId", "posId", "layoutVersion", "restricted", "reason",
+            "verifiedAt", "repairedAt", "ticketNo", "snapshotVersion");
+    private static final Set<String> RESTRICTION_REQUIRED = Set.of("roomId", "posId", "layoutVersion", "restricted",
+            "reason", "ticketNo", "snapshotVersion");
 
     public ProjectionEvent parse(String message) {
         if (message == null || message.isBlank()) {
@@ -68,6 +73,8 @@ public final class EventJsonParser {
                 case "monitor.invalid" -> monitorInvalid(eventId, eventType, sourceModule, aggregateKey,
                         aggregateVersion, occurredAt, traceId, payload);
                 case "layout.changed" -> layoutChanged(eventId, eventType, sourceModule, aggregateKey,
+                        aggregateVersion, occurredAt, traceId, payload);
+                case "restriction.changed" -> restrictionChanged(eventId, eventType, sourceModule, aggregateKey,
                         aggregateVersion, occurredAt, traceId, payload);
                 default -> throw new InvalidProjectionEventException("未订阅的事件类型");
             };
@@ -155,6 +162,37 @@ public final class EventJsonParser {
         }
         return new LayoutChanged(eventId, eventType, 1, sourceModule, aggregateKey, aggregateVersion, occurredAt,
                 traceId, text(payload.get("roomId"), 64, "roomId"), positiveLong(payload.get("layoutVersion")));
+    }
+
+    private static RestrictionChanged restrictionChanged(UUID eventId, String eventType, String sourceModule,
+                                                         String aggregateKey, long aggregateVersion,
+                                                         Instant occurredAt, UUID traceId, JsonNode payload) {
+        require("E".equals(sourceModule), "restriction.changed 来源无效");
+        Set<String> fields = fieldNames(payload);
+        if (!RESTRICTION.containsAll(fields) || !fields.containsAll(RESTRICTION_REQUIRED)) {
+            throw new InvalidProjectionEventException("限制事件字段无效");
+        }
+        String roomId = text(payload.get("roomId"), 64, "roomId");
+        String posId = text(payload.get("posId"), 64, "posId");
+        long layoutVersion = positiveLong(payload.get("layoutVersion"));
+        if (layoutVersion > 0xffff_ffffL) {
+            throw new InvalidProjectionEventException("布局版本无效");
+        }
+        JsonNode flag = payload.get("restricted");
+        if (flag == null || !flag.isBoolean()) {
+            throw new InvalidProjectionEventException("限制标志无效");
+        }
+        boolean restricted = flag.booleanValue();
+        String reason = text(payload.get("reason"), 256, "reason");
+        require(!restricted || payload.has("verifiedAt"), "受限事件缺少核验时间");
+        require(restricted || payload.has("repairedAt"), "解除事件缺少修复时间");
+        Instant verifiedAt = payload.has("verifiedAt") ? instant(payload.get("verifiedAt")) : null;
+        Instant repairedAt = payload.has("repairedAt") ? instant(payload.get("repairedAt")) : null;
+        String ticketNo = text(payload.get("ticketNo"), 64, "ticketNo");
+        long snapshotVersion = positiveLong(payload.get("snapshotVersion"));
+        return new RestrictionChanged(eventId, eventType, 1, sourceModule, aggregateKey, aggregateVersion, occurredAt,
+                traceId, roomId, posId, layoutVersion, restricted, reason, verifiedAt, repairedAt, ticketNo,
+                snapshotVersion);
     }
 
     private static Set<String> fieldNames(JsonNode object) {

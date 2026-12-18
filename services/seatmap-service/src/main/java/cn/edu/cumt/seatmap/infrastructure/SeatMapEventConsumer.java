@@ -11,7 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 
-/** 订阅 D 的三类事件；仅记录事件元数据，不输出载荷、posId 或消费者凭据。 */
+/** 订阅 D 的四类事件；仅记录事件元数据，不输出载荷、posId 或消费者凭据。 */
 public final class SeatMapEventConsumer {
     private static final Logger LOG = LoggerFactory.getLogger(SeatMapEventConsumer.class);
     private final EventJsonParser parser;
@@ -40,6 +40,13 @@ public final class SeatMapEventConsumer {
             topics = "${seatmap.kafka.layout-changed.topic:campus.layout.changed.v1}",
             groupId = "${seatmap.kafka.layout-changed.group:campus-d-layout_changed-v1}")
     public void onLayoutChanged(ConsumerRecord<String, String> record) {
+        consume(record);
+    }
+
+    @KafkaListener(id = "seatmap-d-restriction-changed",
+            topics = "${seatmap.kafka.restriction-changed.topic:campus.restriction.changed.v1}",
+            groupId = "${seatmap.kafka.restriction-changed.group:campus-d-restriction_changed-v1}")
+    public void onRestrictionChanged(ConsumerRecord<String, String> record) {
         consume(record);
     }
 
@@ -99,6 +106,8 @@ public final class SeatMapEventConsumer {
                 || outcome == Outcome.LAYOUT_NOT_READY) {
             return true;
         }
-        return outcome == Outcome.VERSION_MISMATCH && event instanceof ProjectionEvent.LayoutChanged;
+        return outcome == Outcome.VERSION_MISMATCH
+                && (event instanceof ProjectionEvent.LayoutChanged
+                || event instanceof ProjectionEvent.RestrictionChanged);
     }
 }

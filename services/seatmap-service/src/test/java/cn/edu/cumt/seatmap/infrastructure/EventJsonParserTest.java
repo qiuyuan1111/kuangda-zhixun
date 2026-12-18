@@ -5,6 +5,7 @@ import cn.edu.cumt.seatmap.domain.ProjectionEvent;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.InvalidType;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.LayoutChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.MonitorInvalid;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatFrame;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatState;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.Source;
@@ -15,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -47,6 +49,101 @@ class EventJsonParserTest {
         var changed = (LayoutChanged) parser.parse(example("layout_changed"));
         assertThat(changed.roomId()).isEqualTo("R001");
         assertThat(changed.layoutVersion()).isEqualTo(2);
+    }
+
+    @Test
+    void parsesRestrictionChangedFrozenExample() {
+        var restriction = (RestrictionChanged) parser.parse(example("restriction_changed"));
+        assertThat(restriction.eventType()).isEqualTo("restriction.changed");
+        assertThat(restriction.sourceModule()).isEqualTo("E");
+        assertThat(restriction.aggregateKey()).isEqualTo("R001:2:P1");
+        assertThat(restriction.aggregateVersion()).isEqualTo(2);
+        assertThat(restriction.roomId()).isEqualTo("R001");
+        assertThat(restriction.posId()).isEqualTo("P1");
+        assertThat(restriction.layoutVersion()).isEqualTo(2);
+        assertThat(restriction.restricted()).isTrue();
+        assertThat(restriction.reason()).isEqualTo("DAMAGED");
+        assertThat(restriction.ticketNo()).isEqualTo("T001");
+        assertThat(restriction.snapshotVersion()).isEqualTo(1);
+        assertThat(restriction.verifiedAt()).isEqualTo(Instant.parse("2026-12-16T02:00:00Z"));
+        assertThat(restriction.repairedAt()).isNull();
+    }
+
+    @Test
+    void acceptsRestrictionRepairAndOptionalSiblingTimestamp() {
+        String repaired = example("restriction_changed")
+                .replace("\"restricted\": true", "\"restricted\": false")
+                .replace("\"verifiedAt\":", "\"repairedAt\":");
+        var repair = (RestrictionChanged) parser.parse(repaired);
+        assertThat(repair.restricted()).isFalse();
+        assertThat(repair.verifiedAt()).isNull();
+        assertThat(repair.repairedAt()).isEqualTo(Instant.parse("2026-12-16T02:00:00Z"));
+
+        String both = example("restriction_changed").replace("\"ticketNo\": \"T001\",",
+                "\"repairedAt\": \"2026-12-16T10:00:01+08:00\", \"ticketNo\": \"T001\",");
+        var pair = (RestrictionChanged) parser.parse(both);
+        assertThat(pair.verifiedAt()).isNotNull();
+        assertThat(pair.repairedAt()).isEqualTo(Instant.parse("2026-12-16T02:00:01Z"));
+
+        String fractional = example("restriction_changed").replace(
+                "\"verifiedAt\": \"2026-12-16T10:00:00+08:00\"",
+                "\"verifiedAt\": \"2026-12-16T10:00:00.123456+08:00\"");
+        assertThat(((RestrictionChanged) parser.parse(fractional)).verifiedAt().getNano())
+                .isEqualTo(123_000_000);
+    }
+
+    @Test
+    void rejectsInvalidRestrictionChangedPayloads() {
+        String base = example("restriction_changed").replace("\r\n", "\n");
+        assertThatThrownBy(() -> parser.parse(base.replace("\"sourceModule\": \"E\"",
+                "\"sourceModule\": \"B\""))).isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"ticketNo\": \"T001\",",
+                "\"ticketNo\": \"T001\", \"extra\": 1,"))).isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace(
+                "    \"verifiedAt\": \"2026-12-16T10:00:00+08:00\",\n", "")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace(
+                "    \"ticketNo\": \"T001\",\n", "")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace(
+                "\"verifiedAt\": \"2026-12-16T10:00:00+08:00\"", "\"verifiedAt\": null")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        String repaired = base.replace("\"restricted\": true", "\"restricted\": false")
+                .replace("\"verifiedAt\":", "\"repairedAt\":");
+        assertThatThrownBy(() -> parser.parse(repaired.replace(
+                "    \"repairedAt\": \"2026-12-16T10:00:00+08:00\",\n", "")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"layoutVersion\": 2",
+                "\"layoutVersion\": 0"))).isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"layoutVersion\": 2",
+                "\"layoutVersion\": 4294967296"))).isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"snapshotVersion\": 1",
+                "\"snapshotVersion\": 0"))).isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"restricted\": true",
+                "\"restricted\": \"true\""))).isInstanceOf(InvalidProjectionEventException.class);
+    }
+
+    @Test
+    void rejectsBlankAndOversizedRestrictionIdentifiers() {
+        String base = example("restriction_changed").replace("\r\n", "\n");
+        assertThatThrownBy(() -> parser.parse(base.replace("\"roomId\": \"R001\"", "\"roomId\": \" \"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"posId\": \"P1\"", "\"posId\": \"\\t\"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"reason\": \"DAMAGED\"", "\"reason\": \"   \"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"ticketNo\": \"T001\"", "\"ticketNo\": \" \"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"R001\"", "\"" + "r".repeat(65) + "\"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"P1\"", "\"" + "p".repeat(65) + "\"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"DAMAGED\"", "\"" + "x".repeat(257) + "\"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> parser.parse(base.replace("\"T001\"", "\"" + "t".repeat(65) + "\"")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        String maxReason = base.replace("\"DAMAGED\"", "\"" + "x".repeat(256) + "\"");
+        assertThat(((RestrictionChanged) parser.parse(maxReason)).reason()).hasSize(256);
     }
 
     @Test

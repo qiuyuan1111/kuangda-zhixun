@@ -17,7 +17,8 @@ class SeatMapKafkaConfigurationTest {
     private static final String[] TOPICS = {
             "campus.seat.state.published.v1",
             "campus.monitor.invalid.v1",
-            "campus.layout.changed.v1"
+            "campus.layout.changed.v1",
+            "campus.restriction.changed.v1"
     };
 
     @Test

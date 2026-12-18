@@ -7,10 +7,12 @@ import cn.edu.cumt.seatmap.domain.PublishedLayout.Position;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.InvalidType;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.LayoutChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.MonitorInvalid;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatFrame;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatState;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatUpdate;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.Source;
+import cn.edu.cumt.seatmap.domain.RestrictionSnapshot;
 import cn.edu.cumt.seatmap.domain.SeatSnapshot;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -56,6 +58,12 @@ class ProjectionSyncServiceTest {
         }
 
         @Override
+        public Outcome applyRestrictionChanged(RestrictionChanged event, RestrictionSnapshot snapshot) {
+            calls.add("restriction:" + snapshot.snapshotVersion());
+            return storeOutcome;
+        }
+
+        @Override
         public Outcome reconcileLatest(SeatSnapshot snapshot) {
             calls.add("latest:" + snapshot.layoutVersion());
             return storeOutcome;
@@ -69,6 +77,9 @@ class ProjectionSyncServiceTest {
     };
     private SeatSnapshot snapshot;
     private RuntimeException latestFailure;
+    private RestrictionSnapshot restrictionSnapshot;
+    private RuntimeException restrictionFailure;
+    private int restrictionFetches;
 
     private ProjectionSyncService service() {
         return new ProjectionSyncService((roomId, version, traceId) -> {
@@ -81,6 +92,12 @@ class ProjectionSyncServiceTest {
                 throw latestFailure;
             }
             return snapshot;
+        }, (roomId, version, traceId) -> {
+            restrictionFetches++;
+            if (restrictionFailure != null) {
+                throw restrictionFailure;
+            }
+            return restrictionSnapshot;
         });
     }
 
@@ -149,6 +166,11 @@ class ProjectionSyncServiceTest {
             }
 
             @Override
+            public Outcome applyRestrictionChanged(RestrictionChanged event, RestrictionSnapshot snapshot) {
+                return Outcome.APPLIED;
+            }
+
+            @Override
             public Outcome reconcileLatest(SeatSnapshot snapshot) {
                 return Outcome.APPLIED;
             }
@@ -194,6 +216,71 @@ class ProjectionSyncServiceTest {
         assertThat(calls).containsExactly("stale:other:2", "stale:R:3");
     }
 
+    @Test
+    void restrictionChangedFetchesSnapshotThenApplies() {
+        restrictionSnapshot = new RestrictionSnapshot("R", 2, 5, NOW,
+                List.of(new RestrictionSnapshot.Item("P1", true, NOW)));
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5))).isEqualTo(Outcome.APPLIED);
+        assertThat(calls).containsExactly("stale:R:2", "restriction:5");
+        assertThat(restrictionFetches).isOne();
+        assertThat(invalidated).isEmpty();
+    }
+
+    @Test
+    void staleRestrictionChangedIsAcknowledgedWithoutFetchOrStore() {
+        staleLayout = true;
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5))).isEqualTo(Outcome.STALE);
+        assertThat(calls).containsExactly("stale:R:2");
+        assertThat(restrictionFetches).isZero();
+        assertThat(invalidated).isEmpty();
+    }
+
+    @Test
+    void unavailableRestrictionSourceSnapshotOrFetchFailsClosed() {
+        var withoutSource = new ProjectionSyncService((roomId, version, traceId) -> fetched, store,
+                invalidated::add, null, null);
+        assertThat(withoutSource.handle(restriction("R", 2, "P1", true, 5)))
+                .isEqualTo(Outcome.DEPENDENCY_UNAVAILABLE);
+        assertThat(restrictionFetches).isZero();
+
+        restrictionFailure = new DataAccessResourceFailureException("private upstream detail");
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5)))
+                .isEqualTo(Outcome.DEPENDENCY_UNAVAILABLE);
+
+        restrictionFailure = null;
+        restrictionSnapshot = null;
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5)))
+                .isEqualTo(Outcome.DEPENDENCY_UNAVAILABLE);
+        assertThat(calls).containsExactly("stale:R:2", "stale:R:2", "stale:R:2");
+        assertThat(calls).doesNotContain("restriction:5");
+    }
+
+    @Test
+    void restrictionSnapshotScopeWatermarkAndStateMustAlignWithEvent() {
+        restrictionSnapshot = new RestrictionSnapshot("other", 2, 5, NOW, List.of());
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5))).isEqualTo(Outcome.VERSION_MISMATCH);
+        restrictionSnapshot = new RestrictionSnapshot("R", 3, 5, NOW, List.of());
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5))).isEqualTo(Outcome.VERSION_MISMATCH);
+        restrictionSnapshot = new RestrictionSnapshot("R", 2, 4, NOW,
+                List.of(new RestrictionSnapshot.Item("P1", true, NOW)));
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5))).isEqualTo(Outcome.VERSION_MISMATCH);
+        restrictionSnapshot = new RestrictionSnapshot("R", 2, 5, NOW,
+                List.of(new RestrictionSnapshot.Item("P1", false, NOW)));
+        assertThat(service().handle(restriction("R", 2, "P1", true, 5))).isEqualTo(Outcome.VERSION_MISMATCH);
+        restrictionSnapshot = new RestrictionSnapshot("R", 2, 5, NOW,
+                List.of(new RestrictionSnapshot.Item("P1", true, NOW)));
+        assertThat(service().handle(restriction("R", 2, "P1", false, 5))).isEqualTo(Outcome.VERSION_MISMATCH);
+        assertThat(calls.stream().filter(call -> call.startsWith("restriction:"))).isEmpty();
+
+        restrictionSnapshot = new RestrictionSnapshot("R", 2, 5, NOW, List.of());
+        assertThat(service().handle(restriction("R", 2, "P1", false, 5))).isEqualTo(Outcome.APPLIED);
+        restrictionSnapshot = new RestrictionSnapshot("R", 2, 5, NOW,
+                List.of(new RestrictionSnapshot.Item("P1", true, NOW)));
+        assertThat(service().handle(restriction("R", 2, "P1", true, 4))).isEqualTo(Outcome.APPLIED);
+        assertThat(calls.stream().filter(call -> call.startsWith("restriction:")))
+                .containsExactly("restriction:5", "restriction:5");
+    }
+
     private static PublishedLayout layout(long version) {
         return new PublishedLayout("R", version, 1, 1, 1, NOW.minusSeconds(60),
                 List.of(new Position("P1", 1, 1, BigDecimal.ONE, BigDecimal.ZERO)));
@@ -206,6 +293,14 @@ class ProjectionSyncServiceTest {
     private static MonitorInvalid invalid(String room, Instant recoveredAt) {
         return new MonitorInvalid(EVENT, "monitor.invalid", 1, "B", "R:CAM1", 2, NOW, TRACE,
                 room, "CAM1", InvalidType.STREAM_LOST, null, NOW.minusSeconds(1), recoveredAt);
+    }
+
+    private static RestrictionChanged restriction(String room, long layoutVersion, String posId,
+                                                  boolean restricted, long snapshotVersion) {
+        return new RestrictionChanged(EVENT, "restriction.changed", 1, "E", "R001:2:P1", 2, NOW, TRACE,
+                room, posId, layoutVersion, restricted, "DAMAGED",
+                restricted ? NOW.minusSeconds(5) : null, restricted ? null : NOW.minusSeconds(1),
+                "T001", snapshotVersion);
     }
 
     private static SeatFrame frame(Source source, String room, long version) {

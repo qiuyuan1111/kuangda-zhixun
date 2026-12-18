@@ -121,9 +121,10 @@ public class SeatMapConfiguration {
 
     @Bean
     ProjectionSyncService projectionSyncService(ResourceCatalog catalog, JdbcProjectionEventStore store,
-                                                ObjectProvider<ProjectionSyncService.LatestStateSource> latest) {
+                                                ObjectProvider<ProjectionSyncService.LatestStateSource> latest,
+                                                ObjectProvider<ProjectionSyncService.RestrictionSource> restrictions) {
         return new ProjectionSyncService((roomId, version, traceId) -> catalog.fetch(roomId, version, traceId),
-                store, catalog::invalidate, latest.getIfAvailable());
+                store, catalog::invalidate, latest.getIfAvailable(), restrictions.getIfAvailable());
     }
 
     @Bean
