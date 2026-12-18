@@ -66,3 +66,10 @@
   - **Excel 明细解析失败与损坏文件**：含未匹配实体教室/非法座位数明细行时 `IF-A-07b CONFIRM` 返回 `40001` 严禁发布，损坏 `.xlsx` 字节直接返回 `40001` 拒绝入库，基线公告 `100%` 完好。
   - **健康探针与持久化台账**：`/actuator/health` 响应 `UP`（实测 `22.26ms << 60000ms`），已核验发布公告、`notice_scope_state`、`room_slot_eligibility` 与采集任务记录零丢失。
 - **未执行项**：独立 OS 进程强杀重启连接真实 MySQL 8.0 实例的 60 秒恢复实测 **未执行**（待公共部署环境就绪后验证）。
+
+### TN-A-005（安全性与权限隔离验收，关联 `STORY-71287455` / `TASK-71287457`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/SecurityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=SecurityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 构造 **25 组**未授权与越权请求（无令牌 / 伪造令牌 `40101`、`STUDENT` 越权访问资格/布局/上传/审核/规则/审计、`COLLECTOR_SVC` 越权审核/改行/停楼、`SERVICE_C` 越权查 `posId` 布局及停用楼栋、`SERVICE_B` 越权读规则、`RESOURCE_ADMIN` 越权登记移交、`SERVICE_E` 越权处置工单 `40301`），**25/25 100% 拦截**，全库 15 张业务表行数、`seat_position`/`notice_scope_state`/`room_slot_eligibility` 等受保护字段与实体版本号**零变更**（401/403 不写业务审计；若后续记录安全审计仅允许 `SECURITY` 类别）。
