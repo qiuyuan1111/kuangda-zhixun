@@ -96,3 +96,7 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 ## D-05-T3 动态孪生验收用例（本地部分）
 
 `DynamicTwinAcceptanceTest` 使用内存 H2 与固定时钟驱动真实投影读写链路：TC-D-008 逐轮发布 `SIMULATED` 四态帧（首次有人、连续有人、无人有物），核对 D 直接采用 B 业务结论、来源标注 `SIMULATED` 与采集时间；TC-D-012 在布局换版后核对同名位置 `internal-a` 不继承旧 `OCCUPIED`、被移除位置不出现在新页、页键/座位键不复用、旧版帧返回 `STALE`、更早新版帧返回 `LATE`。未执行：真实 B 模拟视频/模型采样、UI 渲染、共享环境与 CodeArts TestPlan 录入。
+
+## D-03-T3 无编号展示验收用例（本地部分）
+
+`NoInternalIdAcceptanceTest` 验证 TC-D-003 后端可测部分：同一教室连续两次详情请求生成不同 `X-Page-Id` 与完全不相交的 `seatKey` 集合，每页 `seatKey` 与服务端 Redis 语义映射的 `internal-*` 位置一一对应且可反查坐标；成功与 40302 拒绝响应体、响应头均不含 `internal-*`、`posId`、`cameraId`、`sessionId`，拒绝时无 `X-Page-Id` 且不生成页面映射。未执行：前端 DOM/可访问名称/提示与 SSE 增量文本核验（待 UI-21 与联调环境）。
