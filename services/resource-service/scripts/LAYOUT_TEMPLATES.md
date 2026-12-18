@@ -43,6 +43,9 @@ python services/resource-service/scripts/seed_cumt_resources.py --dry-run --expo
 # 2. 联调初始化（需先注入管理员令牌，按 --rooms 指定范围或全量写入）
 export RESOURCE_ADMIN_TOKEN="<管理员JWT或本地开发Token>"
 python services/resource-service/scripts/seed_cumt_resources.py --apply --rooms B2-A302,B1-A203,B5-B101
+
+# 3. 409 冲突核验回归测试（标准库 unittest + 本地 mock HTTP，不访问真实服务）
+python services/resource-service/scripts/test_seed_cumt_resources.py
 ```
 
 `--apply` 对 HTTP 409 不做无条件成功处理：收到 409 后回读楼栋清单（`IF-A-12`）、教室台账（`IF-A-01`）或当前已发布布局（`IF-A-03` + `A-API-15`），核对目标 ID、归属与全部提交字段。只有全部提交字段都能通过回读接口核实且与期望一致时才跳过；楼栋的 `campus`/`academicBuildingCode`、教室的 `academicVenueName` 当前无读接口可核实，一旦对应建楼/建教室请求返回 409，脚本会明确提示缺失字段并以非零状态退出，停止该教室后续布局发布；布局的 `changeSummary` 通过 `A-API-15` 核对。`--rooms` 同时限制楼栋写入范围，仅写入所选教室所属楼栋。
