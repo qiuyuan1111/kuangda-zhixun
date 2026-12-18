@@ -247,3 +247,18 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=ObservationSourceAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`），5 个场景的来源标识、观测时间、可用数、四态均 5/5 匹配；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
 
 未执行项：与模块 C 真实服务的联调比对未执行（本测试以模块 D 侧预设场景验证）；真实前端页面展示、真实 Kafka/MySQL/Redis 环境未执行。
+
+### D-NFR-09-T2 布局切换端侧兼容性验收
+
+`FrontendLayoutCompatibilityAcceptanceTest` 在 H2 投影、MockMvc 详情接口与真实 `ProjectionSyncService` 上模拟同一教室从 2×3（6 座）切换为 3×4（12 座），验证端侧无需改页面代码的接口契约稳定性：
+
+| 步骤 | 输入 | 预期 |
+| --- | --- | --- |
+| 1 | `B2-E405` 初始布局 v1（2×3，6 座）与应用完整的 `SIMULATED` 帧 | 详情 200，`layoutVersion=1`、6 座坐标与四态准确、`source=SIMULATED`、`latestCaptureTime` 与帧一致 |
+| 2 | 投递 `layout.changed` 到 v2（3×4，12 座） | 同步返回 `APPLIED`；同一接口请求 `layoutVersion=2`、12 座全部 `UNCONFIRMED`、`source/latestCaptureTime/invalid=null` |
+| 3 | 应用 v2 完整 `LIVE` 帧 | 详情 `source=LIVE`、`latestCaptureTime` 更新、12 座四态与坐标匹配新布局 |
+| 4 | 对比三次响应的协议结构与映射 | 详情固定 8 字段、座位固定 4 字段，跨版本字段集合完全一致；每页映射覆盖当前版本全部位置，响应不含任何内部 `posId` |
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=FrontendLayoutCompatibilityAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`；`git diff --check` 通过。
+
+未执行项：真实前端页面渲染、DOM 节点与截图对比“未执行”（本仓库仅有 `frontend/README.md`，无前端源码，且 `frontend/` 不在模块可修改范围）；真实 MySQL/Redis 与浏览器端到端联调“未执行”。本用例仅证明接口协议与状态数据在布局切换前后保持稳定。
