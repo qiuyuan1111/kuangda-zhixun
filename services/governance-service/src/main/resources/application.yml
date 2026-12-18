@@ -1,0 +1,35 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: governance-service
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${GOVERNANCE_DB_NAME:campus_governance}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${GOVERNANCE_DB_USER:svc_governance_app}
+    password: ${GOVERNANCE_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+  jackson:
+    time-zone: UTC
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,info
+
+campus:
+  governance:
+    # 与模块 D 联合评审后配置的 32 字节 Base64 密钥，仅用于验证 D 签发的反馈上下文。
+    context-key: ${GOVERNANCE_FEEDBACK_CONTEXT_KEY:}
+    # 调用模块 A IF-A-02 的服务令牌，不写入仓库。
+    service-token: ${GOVERNANCE_SERVICE_TOKEN:}
+    auth:
+      # 本地开发与自动化测试的轻量 Bearer 令牌占位；生产由认证服务/网关注入真实主体解析。
+      tokens: {}
+    eligibility:
+      base-url: ${RESOURCE_BASE_URL:http://127.0.0.1:8081}
+      connect-timeout-ms: 200
+      budget-ms: ${RESOURCE_ELIGIBILITY_BUDGET_MS:1000}
