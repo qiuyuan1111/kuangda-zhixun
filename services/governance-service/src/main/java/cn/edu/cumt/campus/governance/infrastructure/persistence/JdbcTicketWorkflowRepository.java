@@ -1,0 +1,529 @@
+package cn.edu.cumt.campus.governance.infrastructure.persistence;
+
+import cn.edu.cumt.campus.governance.domain.AdminTicket;
+import cn.edu.cumt.campus.governance.domain.AdminTicketPage;
+import cn.edu.cumt.campus.governance.domain.AdminTicketSummary;
+import cn.edu.cumt.campus.governance.domain.RestrictionCaseRow;
+import cn.edu.cumt.campus.governance.domain.RestrictionRow;
+import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
+import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
+import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
+import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
+
+    private static final String TICKET_COLUMNS = """
+            ticket_no, student_id, room_id, layout_version, pos_id, problem_type, description, ticket_status,
+            observed_at, source, handler_id, affects_use, conclusion, close_reason, verified_at, closed_at,
+            created_at, updated_at, version, trace_id
+            """;
+
+    private static final RowMapper<AdminTicket> TICKET_MAPPER = (rs, rowNum) -> new AdminTicket(
+            rs.getString("ticket_no"),
+            rs.getString("student_id"),
+            rs.getString("room_id"),
+            rs.getLong("layout_version"),
+            rs.getString("pos_id"),
+            rs.getString("problem_type"),
+            rs.getString("description"),
+            rs.getString("ticket_status"),
+            instant(rs, "observed_at"),
+            rs.getString("source"),
+            rs.getString("handler_id"),
+            nullableBoolean(rs, "affects_use"),
+            rs.getString("conclusion"),
+            rs.getString("close_reason"),
+            instant(rs, "verified_at"),
+            instant(rs, "closed_at"),
+            instant(rs, "created_at"),
+            instant(rs, "updated_at"),
+            rs.getLong("version"),
+            rs.getString("trace_id"));
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public JdbcTicketWorkflowRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Override
+    public Optional<AdminTicket> findTicket(String ticketNo) {
+        List<AdminTicket> tickets = jdbcTemplate.query(
+                "SELECT " + TICKET_COLUMNS + " FROM feedback_ticket WHERE ticket_no = ?",
+                TICKET_MAPPER,
+                ticketNo);
+        return tickets.stream().findFirst();
+    }
+
+    @Override
+    public AdminTicketPage searchTickets(String roomId, String status, String type, int page, int pageSize) {
+        StringBuilder where = new StringBuilder(" FROM feedback_ticket WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (roomId != null) {
+            where.append(" AND room_id = ?");
+            args.add(roomId);
+        }
+        if (status != null) {
+            where.append(" AND ticket_status = ?");
+            args.add(status);
+        }
+        if (type != null) {
+            where.append(" AND problem_type = ?");
+            args.add(type);
+        }
+        Long countResult = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*)" + where, Long.class, args.toArray());
+        long total = countResult == null ? 0L : countResult;
+        long offset = (long) (page - 1) * pageSize;
+        if (total == 0 || offset >= total) {
+            return new AdminTicketPage(List.of(), page, pageSize, total);
+        }
+        String sql = "SELECT " + TICKET_COLUMNS + where
+                + " ORDER BY created_at DESC, ticket_no DESC LIMIT ? OFFSET ?";
+        List<Object> queryArgs = new ArrayList<>(args);
+        queryArgs.add(pageSize);
+        queryArgs.add(offset);
+        List<AdminTicketSummary> items = jdbcTemplate.query(sql, (rs, rowNum) -> {
+            AdminTicket ticket = TICKET_MAPPER.mapRow(rs, rowNum);
+            return AdminTicketSummary.from(ticket);
+        }, queryArgs.toArray());
+        return new AdminTicketPage(items, page, pageSize, total);
+    }
+
+    @Override
+    public List<TicketAuditItem> findAudits(String ticketNo) {
+        return jdbcTemplate.query("""
+                        SELECT action, operator_id, occurred_at, conclusion
+                        FROM ticket_audit_log
+                        WHERE ticket_no = ?
+                        ORDER BY occurred_at ASC, audit_id ASC
+                        """,
+                (rs, rowNum) -> new TicketAuditItem(
+                        rs.getString("action"),
+                        rs.getString("operator_id"),
+                        formatInstant(instant(rs, "occurred_at")),
+                        rs.getString("conclusion")),
+                ticketNo);
+    }
+
+    @Override
+    public List<TicketEvidenceItem> findEvidence(String ticketNo) {
+        return jdbcTemplate.query("""
+                        SELECT evidence_id, description
+                        FROM ticket_evidence
+                        WHERE ticket_no = ?
+                        ORDER BY evidence_id ASC
+                        """,
+                (rs, rowNum) -> new TicketEvidenceItem(
+                        String.valueOf(rs.getLong("evidence_id")),
+                        rs.getString("description")),
+                ticketNo);
+    }
+
+    @Override
+    public boolean updateTicket(AdminTicket updated, long expectedVersion) {
+        int rows = jdbcTemplate.update("""
+                        UPDATE feedback_ticket
+                        SET ticket_status = ?, handler_id = ?, affects_use = ?, conclusion = ?, close_reason = ?,
+                            verified_at = ?, closed_at = ?, updated_at = ?, version = ?
+                        WHERE ticket_no = ? AND version = ?
+                        """,
+                ps -> {
+                    ps.setString(1, updated.status());
+                    setNullableString(ps, 2, updated.handlerId());
+                    setNullableBoolean(ps, 3, updated.affectsUse());
+                    setNullableString(ps, 4, updated.conclusion());
+                    setNullableString(ps, 5, updated.closeReason());
+                    setNullableInstant(ps, 6, updated.verifiedAt());
+                    setNullableInstant(ps, 7, updated.closedAt());
+                    setInstant(ps, 8, updated.updatedAt());
+                    ps.setLong(9, updated.version());
+                    ps.setString(10, updated.ticketNo());
+                    ps.setLong(11, expectedVersion);
+                });
+        return rows == 1;
+    }
+
+    @Override
+    public void insertAudit(
+            String ticketNo,
+            String operatorId,
+            String action,
+            String beforeStatus,
+            String afterStatus,
+            String beforeSnapshot,
+            String afterSnapshot,
+            String conclusion,
+            Instant occurredAt,
+            String traceId
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO ticket_audit_log
+                            (ticket_no, operator_id, action, before_status, after_status, before_snapshot,
+                             after_snapshot, conclusion, occurred_at, trace_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                ps -> {
+                    ps.setString(1, ticketNo);
+                    ps.setString(2, operatorId);
+                    ps.setString(3, action);
+                    setNullableString(ps, 4, beforeStatus);
+                    ps.setString(5, afterStatus);
+                    setNullableString(ps, 6, beforeSnapshot);
+                    ps.setString(7, afterSnapshot);
+                    ps.setString(8, conclusion);
+                    setInstant(ps, 9, occurredAt);
+                    ps.setString(10, traceId);
+                });
+    }
+
+    @Override
+    public void insertEvidence(String ticketNo, String evidenceType, String description, String uploaderId, Instant createdAt) {
+        jdbcTemplate.update("""
+                        INSERT INTO ticket_evidence
+                            (ticket_no, evidence_type, description, uploader_id, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                ticketNo, evidenceType, description, uploaderId, toUtcDateTime(createdAt));
+    }
+
+    @Override
+    public Optional<StoredIdempotency> findIdempotency(String callerId, String operation, String idempotencyKey) {
+        List<StoredIdempotency> rows = jdbcTemplate.query("""
+                        SELECT request_hash, response_data
+                        FROM idempotency_record
+                        WHERE caller_id = ? AND operation = ? AND idempotency_key = ?
+                        """,
+                (rs, rowNum) -> new StoredIdempotency(
+                        rs.getString("request_hash"),
+                        rs.getString("response_data")),
+                callerId, operation, idempotencyKey);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public void insertIdempotency(
+            String callerId,
+            String operation,
+            String idempotencyKey,
+            String requestHash,
+            String responseJson,
+            Instant createdAt
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO idempotency_record
+                            (caller_id, operation, idempotency_key, request_hash, response_data, created_at, expires_at)
+                        VALUES (?, ?, ?, ?, ?, ?, NULL)
+                        """,
+                callerId, operation, idempotencyKey, requestHash, responseJson, toUtcDateTime(createdAt));
+    }
+
+    @Override
+    public Optional<RestrictionRow> findRestriction(String roomId, long layoutVersion, String posId) {
+        List<RestrictionRow> rows = jdbcTemplate.query("""
+                        SELECT id, room_id, layout_version, pos_id, restricted, active_case_count, reason,
+                               last_ticket_no, updated_at, version
+                        FROM seat_restriction
+                        WHERE room_id = ? AND layout_version = ? AND pos_id = ?
+                        """,
+                (rs, rowNum) -> mapRestriction(rs),
+                roomId, layoutVersion, posId);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public Optional<RestrictionRow> findRestrictionForUpdate(String roomId, long layoutVersion, String posId) {
+        List<RestrictionRow> rows = jdbcTemplate.query("""
+                        SELECT id, room_id, layout_version, pos_id, restricted, active_case_count, reason,
+                               last_ticket_no, updated_at, version
+                        FROM seat_restriction
+                        WHERE room_id = ? AND layout_version = ? AND pos_id = ?
+                        FOR UPDATE
+                        """,
+                (rs, rowNum) -> mapRestriction(rs),
+                roomId, layoutVersion, posId);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public RestrictionRow incrementRestrictionForVerify(
+            String roomId,
+            long layoutVersion,
+            String posId,
+            String reason,
+            String ticketNo,
+            Instant now
+    ) {
+        LocalDateTime updatedAt = toUtcDateTime(now);
+        jdbcTemplate.update("""
+                        INSERT INTO seat_restriction
+                            (room_id, layout_version, pos_id, restricted, active_case_count, reason,
+                             last_ticket_no, updated_at, version)
+                        VALUES (?, ?, ?, TRUE, 1, ?, ?, ?, 1)
+                        ON DUPLICATE KEY UPDATE
+                            restricted = TRUE,
+                            active_case_count = active_case_count + 1,
+                            reason = ?,
+                            last_ticket_no = ?,
+                            updated_at = ?,
+                            version = version + 1
+                        """,
+                roomId, layoutVersion, posId, reason, ticketNo, updatedAt,
+                reason, ticketNo, updatedAt);
+        return findRestriction(roomId, layoutVersion, posId)
+                .orElseThrow(() -> new IllegalStateException("seat_restriction upsert failed"));
+    }
+
+    @Override
+    public boolean updateRestriction(RestrictionRow row, long expectedVersion) {
+        int rows = jdbcTemplate.update("""
+                        UPDATE seat_restriction
+                        SET restricted = ?, active_case_count = ?, reason = ?, last_ticket_no = ?,
+                            updated_at = ?, version = ?
+                        WHERE id = ? AND version = ?
+                        """,
+                ps -> {
+                    ps.setBoolean(1, row.restricted());
+                    ps.setInt(2, row.activeCaseCount());
+                    setNullableString(ps, 3, row.reason());
+                    setNullableString(ps, 4, row.lastTicketNo());
+                    setInstant(ps, 5, row.updatedAt());
+                    ps.setLong(6, row.version());
+                    ps.setLong(7, row.id());
+                    ps.setLong(8, expectedVersion);
+                });
+        return rows == 1;
+    }
+
+    @Override
+    public Optional<RestrictionCaseRow> findCase(String conditionId) {
+        List<RestrictionCaseRow> rows = jdbcTemplate.query("""
+                        SELECT condition_id, ticket_no, room_id, layout_version, pos_id, fault_type, reason,
+                               restricted, verifier_id, verified_at, repair_confirmed_by, repaired_at, version
+                        FROM seat_restriction_case
+                        WHERE condition_id = ?
+                        """,
+                (rs, rowNum) -> new RestrictionCaseRow(
+                        rs.getString("condition_id"),
+                        rs.getString("ticket_no"),
+                        rs.getString("room_id"),
+                        rs.getLong("layout_version"),
+                        rs.getString("pos_id"),
+                        rs.getString("fault_type"),
+                        rs.getString("reason"),
+                        rs.getBoolean("restricted"),
+                        rs.getString("verifier_id"),
+                        instant(rs, "verified_at"),
+                        rs.getString("repair_confirmed_by"),
+                        instant(rs, "repaired_at"),
+                        rs.getLong("version")),
+                conditionId);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public void insertCase(RestrictionCaseRow row) {
+        jdbcTemplate.update("""
+                        INSERT INTO seat_restriction_case
+                            (condition_id, ticket_no, room_id, layout_version, pos_id, fault_type, reason,
+                             restricted, verifier_id, verified_at, repair_confirmed_by, repaired_at, version)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                        """,
+                ps -> {
+                    ps.setString(1, row.conditionId());
+                    ps.setString(2, row.ticketNo());
+                    ps.setString(3, row.roomId());
+                    ps.setLong(4, row.layoutVersion());
+                    ps.setString(5, row.posId());
+                    ps.setString(6, row.faultType());
+                    ps.setString(7, row.reason());
+                    ps.setBoolean(8, row.restricted());
+                    ps.setString(9, row.verifierId());
+                    setInstant(ps, 10, row.verifiedAt());
+                    ps.setLong(11, row.version());
+                });
+    }
+
+    @Override
+    public void markCaseRepaired(String conditionId, String repairedBy, Instant repairedAt) {
+        int rows = jdbcTemplate.update(
+                "UPDATE seat_restriction_case SET restricted = ?, repair_confirmed_by = ?, repaired_at = ?, "
+                        + "version = version + 1 WHERE condition_id = ? AND restricted = ?",
+                false, repairedBy, toUtcDateTime(repairedAt), conditionId, true);
+        if (rows != 1) {
+            throw new IllegalStateException("restriction case already repaired");
+        }
+    }
+
+    @Override
+    public int countActiveCases(String roomId, long layoutVersion, String posId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM seat_restriction_case "
+                        + "WHERE room_id = ? AND layout_version = ? AND pos_id = ? AND restricted = ?",
+                Integer.class, roomId, layoutVersion, posId, true);
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public long nextSnapshotVersion(String roomId, long layoutVersion, Instant now) {
+        LocalDateTime updatedAt = toUtcDateTime(now);
+        jdbcTemplate.update("""
+                        INSERT INTO restriction_snapshot_state
+                            (room_id, layout_version, snapshot_version, updated_at)
+                        VALUES (?, ?, 1, ?)
+                        ON DUPLICATE KEY UPDATE
+                            snapshot_version = snapshot_version + 1,
+                            updated_at = ?
+                        """,
+                roomId, layoutVersion, updatedAt, updatedAt);
+        Long current = jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state WHERE room_id = ? AND layout_version = ?",
+                Long.class,
+                roomId, layoutVersion);
+        if (current == null) {
+            throw new IllegalStateException("restriction_snapshot_state upsert failed");
+        }
+        return current;
+    }
+
+    @Override
+    public void insertOutbox(
+            String eventId,
+            String eventType,
+            String aggregateKey,
+            long aggregateVersion,
+            String topic,
+            String payload,
+            Instant createdAt,
+            String traceId
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO outbox_event
+                            (event_id, event_type, aggregate_key, aggregate_version, topic, payload, status,
+                             retry_count, next_retry_at, created_at, trace_id)
+                        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)
+                        """,
+                eventId, eventType, aggregateKey, aggregateVersion, topic, payload,
+                toUtcDateTime(createdAt), toUtcDateTime(createdAt), traceId);
+    }
+
+    @Override
+    public boolean mappingExists(String ticketNo, long newLayoutVersion) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ticket_layout_mapping WHERE ticket_no = ? AND new_layout_version = ?",
+                Integer.class, ticketNo, newLayoutVersion);
+        return count != null && count > 0;
+    }
+
+    @Override
+    public void insertMapping(
+            String ticketNo,
+            String roomId,
+            long oldLayoutVersion,
+            String oldPosId,
+            long newLayoutVersion,
+            String newPosId,
+            String mappingStatus,
+            String mappingBasis,
+            String reviewerId,
+            Instant createdAt,
+            Instant reviewedAt
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO ticket_layout_mapping
+                            (ticket_no, room_id, old_layout_version, old_pos_id, new_layout_version, new_pos_id,
+                             mapping_status, mapping_basis, reviewer_id, created_at, reviewed_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                ps -> {
+                    ps.setString(1, ticketNo);
+                    ps.setString(2, roomId);
+                    ps.setLong(3, oldLayoutVersion);
+                    ps.setString(4, oldPosId);
+                    ps.setLong(5, newLayoutVersion);
+                    setNullableString(ps, 6, newPosId);
+                    ps.setString(7, mappingStatus);
+                    ps.setString(8, mappingBasis);
+                    setNullableString(ps, 9, reviewerId);
+                    setInstant(ps, 10, createdAt);
+                    setNullableInstant(ps, 11, reviewedAt);
+                });
+    }
+
+    private static RestrictionRow mapRestriction(ResultSet rs) throws SQLException {
+        return new RestrictionRow(
+                rs.getLong("id"),
+                rs.getString("room_id"),
+                rs.getLong("layout_version"),
+                rs.getString("pos_id"),
+                rs.getBoolean("restricted"),
+                rs.getInt("active_case_count"),
+                rs.getString("reason"),
+                rs.getString("last_ticket_no"),
+                instant(rs, "updated_at"),
+                rs.getLong("version"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toLocalDateTime().toInstant(ZoneOffset.UTC);
+    }
+
+    private static Boolean nullableBoolean(ResultSet rs, String column) throws SQLException {
+        boolean value = rs.getBoolean(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    private static String formatInstant(Instant value) {
+        return value == null ? null : DateTimeFormatter.ISO_INSTANT.format(value);
+    }
+
+    private static LocalDateTime toUtcDateTime(Instant instant) {
+        return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
+    }
+
+    private static void setInstant(PreparedStatement ps, int index, Instant value) throws SQLException {
+        ps.setObject(index, toUtcDateTime(value));
+    }
+
+    private static void setNullableInstant(PreparedStatement ps, int index, Instant value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.TIMESTAMP);
+        } else {
+            ps.setObject(index, toUtcDateTime(value));
+        }
+    }
+
+    private static void setNullableString(PreparedStatement ps, int index, String value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.VARCHAR);
+        } else {
+            ps.setString(index, value);
+        }
+    }
+
+    private static void setNullableBoolean(PreparedStatement ps, int index, Boolean value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.BOOLEAN);
+        } else {
+            ps.setBoolean(index, value);
+        }
+    }
+}
