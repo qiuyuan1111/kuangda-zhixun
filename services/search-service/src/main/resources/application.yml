@@ -1,0 +1,89 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: search-service
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,info
+
+campus:
+  search:
+    auth:
+      # 生产与联调环境通过环境变量/外部配置或网关统一鉴权注入，主配置严禁内置静态凭据
+      tokens: {}
+    upstream:
+      resource-base-url: ${UPSTREAM_RESOURCE_URL:http://127.0.0.1:8081}
+      monitor-base-url: ${UPSTREAM_MONITOR_URL:http://127.0.0.1:8082}
+      governance-base-url: ${UPSTREAM_GOVERNANCE_URL:http://127.0.0.1:8085}
+      service-token: ${UPSTREAM_SERVICE_TOKEN:}
+      connect-timeout-ms: ${UPSTREAM_CONNECT_TIMEOUT_MS:200}
+      read-timeout-ms: ${UPSTREAM_READ_TIMEOUT_MS:3000}
+    monitor:
+      # 与 FR-C-003 默认 T=90 秒对齐（R10，可由外部配置覆盖）
+      fresh-threshold-seconds: ${MONITOR_FRESH_THRESHOLD_SECONDS:90}
+    rate-limit:
+      per-second: ${RATE_LIMIT_PER_SECOND:20}
+    open-week:
+      enabled: ${OPEN_WEEK_CHECK_ENABLED:true}
+    query:
+      # 座位可推荐性评估的有界并发度与单次查询总耗时预算（超出预算的教室按未知展示）
+      upstream-parallelism: ${QUERY_UPSTREAM_PARALLELISM:16}
+      total-budget-ms: ${QUERY_TOTAL_BUDGET_MS:3000}
+    cache:
+      # 进程内只读投影短 TTL 缓存（秒；0 表示禁用）
+      eligibility-ttl-seconds: ${CACHE_ELIGIBILITY_TTL_SECONDS:5}
+      metadata-ttl-seconds: ${CACHE_METADATA_TTL_SECONDS:300}
+      monitor-ttl-seconds: ${CACHE_MONITOR_TTL_SECONDS:2}
+      restriction-ttl-seconds: ${CACHE_RESTRICTION_TTL_SECONDS:2}
+      # 热点查询缓存（高频教学楼+时段）：近实时（当日）60 秒、同日远期（未来日期）15 分钟
+      hot-near-ttl-seconds: ${CACHE_HOT_NEAR_TTL_SECONDS:60}
+      hot-far-ttl-seconds: ${CACHE_HOT_FAR_TTL_SECONDS:900}
+      max-entries: ${CACHE_MAX_ENTRIES:4096}
+    agent:
+      # IF-C-02 自然语言寻座：槽位解析 3 秒硬超时、同句 10 分钟缓存、一次一问最多 2 轮澄清
+      parse-timeout-ms: ${AGENT_PARSE_TIMEOUT_MS:3000}
+      parse-cache-ttl-seconds: ${AGENT_PARSE_CACHE_TTL_SECONDS:600}
+      max-clarify-rounds: ${AGENT_MAX_CLARIFY_ROUNDS:2}
+      session-ttl-seconds: ${AGENT_SESSION_TTL_SECONDS:600}
+      idempotency-ttl-seconds: ${AGENT_IDEMPOTENCY_TTL_SECONDS:600}
+      parse-qps: ${AGENT_PARSE_QPS:50}
+      service-version: ${AGENT_SERVICE_VERSION:1.0.0}
+    asr:
+      # IF-C-03 普通话语音转写：默认 HTTP 适配器，地址为空时按 50301 回退；api-key 仅环境变量注入
+      provider: ${ASR_PROVIDER:http}
+      base-url: ${ASR_BASE_URL:}
+      transcribe-path: ${ASR_TRANSCRIBE_PATH:/v1/asr/transcribe}
+      api-key: ${ASR_API_KEY:}
+      language: ${ASR_LANGUAGE:zh-CN}
+      max-duration-ms: ${ASR_MAX_DURATION_MS:10000}
+      max-audio-bytes: ${ASR_MAX_AUDIO_BYTES:1048576}
+      connect-timeout-ms: ${ASR_CONNECT_TIMEOUT_MS:200}
+      request-timeout-ms: ${ASR_REQUEST_TIMEOUT_MS:1500}
+      idempotency-ttl-seconds: ${ASR_IDEMPOTENCY_TTL_SECONDS:600}
+      idempotency-max-entries: ${ASR_IDEMPOTENCY_MAX_ENTRIES:1024}
+      confidence-warning-threshold: ${ASR_CONFIDENCE_WARNING_THRESHOLD:0.60}
+    geo:
+      # C-08 高德地理编码与楼栋耗时矩阵离线预计算：密钥仅环境变量注入，在线查询不调用高德
+      enabled: ${GEO_ENABLED:true}
+      api-base-url: ${AMAP_API_BASE_URL:https://restapi.amap.com}
+      api-key: ${AMAP_WEB_KEY:}
+      geocode-path: ${AMAP_GEOCODE_PATH:/v3/geocode/geo}
+      # 可选城市/地址前缀，降低“教1楼”等通用楼名命中校外坐标风险
+      geocode-city: ${AMAP_GEOCODE_CITY:}
+      geocode-city-limit: ${AMAP_GEOCODE_CITY_LIMIT:true}
+      geocode-address-prefix: ${AMAP_GEOCODE_ADDRESS_PREFIX:}
+      walking-path: ${AMAP_WALKING_PATH:/v3/direction/walking}
+      bicycling-path: ${AMAP_BICYCLING_PATH:/v3/direction/bicycling}
+      connect-timeout-ms: ${AMAP_CONNECT_TIMEOUT_MS:2000}
+      read-timeout-ms: ${AMAP_READ_TIMEOUT_MS:3000}
+      matrix-refresh-cron: "${GEO_MATRIX_REFRESH_CRON:0 30 3 * * *}"
+      precompute-on-startup: ${GEO_PRECOMPUTE_ON_STARTUP:false}
+      walk-speed-meters-per-minute: ${GEO_WALK_SPEED_M_PER_MIN:80}
+      ride-speed-meters-per-minute: ${GEO_RIDE_SPEED_M_PER_MIN:250}
+      # buildingId -> "lng,lat"（GCJ-02）人工校正坐标；建议经外部配置注入，不提交真实业务配置到仓库
+      manual-coordinates: {}
