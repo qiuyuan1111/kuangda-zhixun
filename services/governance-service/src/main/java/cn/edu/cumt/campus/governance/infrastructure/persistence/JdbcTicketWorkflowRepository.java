@@ -249,33 +249,55 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
     }
 
     @Override
-    public void insertRestriction(RestrictionRow row) {
+    public Optional<RestrictionRow> findRestrictionForUpdate(String roomId, long layoutVersion, String posId) {
+        List<RestrictionRow> rows = jdbcTemplate.query("""
+                        SELECT id, room_id, layout_version, pos_id, restricted, active_case_count, reason,
+                               last_ticket_no, updated_at, version
+                        FROM seat_restriction
+                        WHERE room_id = ? AND layout_version = ? AND pos_id = ?
+                        FOR UPDATE
+                        """,
+                (rs, rowNum) -> mapRestriction(rs),
+                roomId, layoutVersion, posId);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public RestrictionRow incrementRestrictionForVerify(
+            String roomId,
+            long layoutVersion,
+            String posId,
+            String reason,
+            String ticketNo,
+            Instant now
+    ) {
+        LocalDateTime updatedAt = toUtcDateTime(now);
         jdbcTemplate.update("""
                         INSERT INTO seat_restriction
                             (room_id, layout_version, pos_id, restricted, active_case_count, reason,
                              last_ticket_no, updated_at, version)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, TRUE, 1, ?, ?, ?, 1)
+                        ON DUPLICATE KEY UPDATE
+                            restricted = TRUE,
+                            active_case_count = active_case_count + 1,
+                            reason = ?,
+                            last_ticket_no = ?,
+                            updated_at = ?,
+                            version = version + 1
                         """,
-                ps -> {
-                    ps.setString(1, row.roomId());
-                    ps.setLong(2, row.layoutVersion());
-                    ps.setString(3, row.posId());
-                    ps.setBoolean(4, row.restricted());
-                    ps.setInt(5, row.activeCaseCount());
-                    setNullableString(ps, 6, row.reason());
-                    setNullableString(ps, 7, row.lastTicketNo());
-                    setInstant(ps, 8, row.updatedAt());
-                    ps.setLong(9, row.version());
-                });
+                roomId, layoutVersion, posId, reason, ticketNo, updatedAt,
+                reason, ticketNo, updatedAt);
+        return findRestriction(roomId, layoutVersion, posId)
+                .orElseThrow(() -> new IllegalStateException("seat_restriction upsert failed"));
     }
 
     @Override
-    public void updateRestriction(RestrictionRow row) {
-        jdbcTemplate.update("""
+    public boolean updateRestriction(RestrictionRow row, long expectedVersion) {
+        int rows = jdbcTemplate.update("""
                         UPDATE seat_restriction
                         SET restricted = ?, active_case_count = ?, reason = ?, last_ticket_no = ?,
                             updated_at = ?, version = ?
-                        WHERE id = ?
+                        WHERE id = ? AND version = ?
                         """,
                 ps -> {
                     ps.setBoolean(1, row.restricted());
@@ -285,7 +307,9 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                     setInstant(ps, 5, row.updatedAt());
                     ps.setLong(6, row.version());
                     ps.setLong(7, row.id());
+                    ps.setLong(8, expectedVersion);
                 });
+        return rows == 1;
     }
 
     @Override
@@ -359,24 +383,24 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
 
     @Override
     public long nextSnapshotVersion(String roomId, long layoutVersion, Instant now) {
-        List<Long> current = jdbcTemplate.query(
+        LocalDateTime updatedAt = toUtcDateTime(now);
+        jdbcTemplate.update("""
+                        INSERT INTO restriction_snapshot_state
+                            (room_id, layout_version, snapshot_version, updated_at)
+                        VALUES (?, ?, 1, ?)
+                        ON DUPLICATE KEY UPDATE
+                            snapshot_version = snapshot_version + 1,
+                            updated_at = ?
+                        """,
+                roomId, layoutVersion, updatedAt, updatedAt);
+        Long current = jdbcTemplate.queryForObject(
                 "SELECT snapshot_version FROM restriction_snapshot_state WHERE room_id = ? AND layout_version = ?",
-                (rs, rowNum) -> rs.getLong("snapshot_version"),
+                Long.class,
                 roomId, layoutVersion);
-        if (current.isEmpty()) {
-            jdbcTemplate.update("""
-                            INSERT INTO restriction_snapshot_state (room_id, layout_version, snapshot_version, updated_at)
-                            VALUES (?, ?, ?, ?)
-                            """,
-                    roomId, layoutVersion, 1L, toUtcDateTime(now));
-            return 1L;
+        if (current == null) {
+            throw new IllegalStateException("restriction_snapshot_state upsert failed");
         }
-        long next = current.get(0) + 1;
-        jdbcTemplate.update(
-                "UPDATE restriction_snapshot_state SET snapshot_version = ?, updated_at = ? "
-                        + "WHERE room_id = ? AND layout_version = ?",
-                next, toUtcDateTime(now), roomId, layoutVersion);
-        return next;
+        return current;
     }
 
     @Override

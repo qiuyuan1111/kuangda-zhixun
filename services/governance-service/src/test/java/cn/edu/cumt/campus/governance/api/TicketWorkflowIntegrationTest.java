@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.governance.api;
 
+import cn.edu.cumt.campus.governance.application.TicketWorkflowService;
+import cn.edu.cumt.campus.governance.domain.TicketTransitionResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,8 +21,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -54,6 +63,9 @@ class TicketWorkflowIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private TicketWorkflowService ticketWorkflowService;
 
     @BeforeEach
     void resetState() {
@@ -338,6 +350,91 @@ class TicketWorkflowIntegrationTest {
         assertEquals(1, count("seat_restriction_case"));
         assertEquals(1, count("outbox_event"));
         assertEquals(2, count("ticket_evidence"));
+    }
+
+    @Test
+    @DisplayName("verify：已核实工单不可重复核实，不重复创建故障项/计数/outbox")
+    void verifyIsOneTimePerTicket() throws Exception {
+        String ticketNo = "FB-20261216-0000000000000423";
+        insertTicket(ticketNo, "B2-A302", "P-23", 1, "DAMAGED", "PENDING", T0);
+        accept(ticketNo, 1, TRACE_1);
+        verify(ticketNo, 2, true, TRACE_1);
+        String path = TICKETS + "/" + ticketNo + "/verify";
+
+        assertError(postJson(path, ADMIN_TOKEN, "k-verify-repeat", TRACE_2,
+                "{\"version\":3,\"affectsUse\":true,\"conclusion\":\"重复核实\",\"evidence\":\"重复证据\"}"),
+                409, 40901, TRACE_2);
+        assertEquals(1, count("seat_restriction_case"));
+        assertEquals(1, ((Number) jdbcTemplate.queryForObject(
+                "SELECT active_case_count FROM seat_restriction", Integer.class)).intValue());
+        assertEquals(1, count("outbox_event"));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
+        assertEquals(1, count("ticket_evidence"));
+        assertEquals("PROCESSING", jdbcTemplate.queryForObject(
+                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = ?", String.class, ticketNo));
+        assertEquals(3L, ((Number) jdbcTemplate.queryForObject(
+                "SELECT version FROM feedback_ticket WHERE ticket_no = ?", Long.class, ticketNo)).longValue());
+
+        String ticketNo2 = "FB-20261216-0000000000000424";
+        insertTicket(ticketNo2, "B2-A304", "P-24", 1, "FACILITY", "PENDING", T0);
+        accept(ticketNo2, 1, TRACE_1);
+        verify(ticketNo2, 2, false, TRACE_1);
+        assertError(postJson(TICKETS + "/" + ticketNo2 + "/verify", ADMIN_TOKEN, "k-verify-repeat-false",
+                TRACE_2, "{\"version\":3,\"affectsUse\":true,\"conclusion\":\"重复核实\",\"evidence\":\"重复证据\"}"),
+                409, 40901, TRACE_2);
+        assertEquals(1, count("seat_restriction"));
+        assertEquals(1, count("seat_restriction_case"));
+        assertEquals(1, count("outbox_event"));
+    }
+
+    @Test
+    @DisplayName("并发 verify：同座位不同工单聚合计数与快照水位严格递增")
+    void concurrentVerifySameSeatAggregatesAtomically() throws Exception {
+        String ticket1 = "FB-20261216-0000000000000425";
+        String ticket2 = "FB-20261216-0000000000000426";
+        insertTicket(ticket1, "B2-A302", "P-25", 1, "DAMAGED", "PENDING", T0);
+        insertTicket(ticket2, "B2-A302", "P-25", 1, "FACILITY", "PENDING", T0.plusSeconds(1));
+        accept(ticket1, 1, TRACE_1);
+        accept(ticket2, 1, TRACE_1);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Callable<TicketTransitionResult> task1 = () -> {
+                ready.countDown();
+                start.await();
+                return ticketWorkflowService.verify(
+                        ADMIN_TOKEN, "k-conc-1", ticket1, 2L, true, "结论1", "证据1", TRACE_1);
+            };
+            Callable<TicketTransitionResult> task2 = () -> {
+                ready.countDown();
+                start.await();
+                return ticketWorkflowService.verify(
+                        ADMIN_TOKEN, "k-conc-2", ticket2, 2L, true, "结论2", "证据2", TRACE_1);
+            };
+            Future<TicketTransitionResult> future1 = pool.submit(task1);
+            Future<TicketTransitionResult> future2 = pool.submit(task2);
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            assertEquals(3L, future1.get(15, TimeUnit.SECONDS).version());
+            assertEquals(3L, future2.get(15, TimeUnit.SECONDS).version());
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, count("seat_restriction"));
+        assertEquals(2, ((Number) jdbcTemplate.queryForObject(
+                "SELECT active_case_count FROM seat_restriction", Integer.class)).intValue());
+        assertEquals(2L, ((Number) jdbcTemplate.queryForObject(
+                "SELECT version FROM seat_restriction", Long.class)).longValue());
+        assertEquals(2, count("seat_restriction_case"));
+        assertEquals(2L, jdbcTemplate.queryForObject(
+                "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
+        assertEquals(2, count("outbox_event"));
+        assertEquals(List.of(1L, 2L), jdbcTemplate.queryForList(
+                "SELECT aggregate_version FROM outbox_event ORDER BY aggregate_version", Long.class));
     }
 
     @Test

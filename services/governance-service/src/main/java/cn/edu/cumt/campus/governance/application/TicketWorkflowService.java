@@ -184,6 +184,9 @@ public class TicketWorkflowService {
             TicketTransitionResult result = transactionTemplate.execute(status -> {
                 AdminTicket ticket = requireTicket(ticketNo);
                 requireWorkflowState(ticket, expectedVersion);
+                if (ticket.verifiedAt() != null || ticket.affectsUse() != null) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
                 Instant now = now();
                 AdminTicket updated = ticket.verified(affectsUse, conclusion, now);
                 if (!repository.updateTicket(updated, ticket.version())) {
@@ -244,6 +247,11 @@ public class TicketWorkflowService {
         }
         try {
             TicketTransitionResult result = transactionTemplate.execute(status -> {
+                AdminTicket initialTicket = requireTicket(ticketNo);
+                requireWorkflowState(initialTicket, expectedVersion);
+                RestrictionRow restriction = repository.findRestrictionForUpdate(
+                                initialTicket.roomId(), initialTicket.layoutVersion(), initialTicket.posId())
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
                 AdminTicket ticket = requireTicket(ticketNo);
                 requireWorkflowState(ticket, expectedVersion);
                 RestrictionCaseRow condition = repository.findCase(conditionId)
@@ -258,9 +266,6 @@ public class TicketWorkflowService {
                 repository.markCaseRepaired(conditionId, admin.userId(), now);
                 int activeCases = repository.countActiveCases(
                         ticket.roomId(), ticket.layoutVersion(), ticket.posId());
-                RestrictionRow restriction = repository.findRestriction(
-                                ticket.roomId(), ticket.layoutVersion(), ticket.posId())
-                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
                 boolean restricted = activeCases > 0;
                 String reason = restriction.reason() == null || restriction.reason().isBlank()
                         ? ticket.problemType()
@@ -276,7 +281,9 @@ public class TicketWorkflowService {
                         ticketNo,
                         now,
                         restriction.version() + 1);
-                repository.updateRestriction(updatedRestriction);
+                if (!repository.updateRestriction(updatedRestriction, restriction.version())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
                 long snapshotVersion = repository.nextSnapshotVersion(
                         ticket.roomId(), ticket.layoutVersion(), now);
                 Instant verifiedAt = restricted
@@ -414,36 +421,8 @@ public class TicketWorkflowService {
 
     private String applyVerificationRestriction(AdminTicket ticket, String adminId, Instant now, String traceId) {
         String reason = ticket.problemType();
-        RestrictionRow existing = repository.findRestriction(
-                ticket.roomId(), ticket.layoutVersion(), ticket.posId()).orElse(null);
-        RestrictionRow restriction;
-        if (existing == null) {
-            restriction = new RestrictionRow(
-                    null,
-                    ticket.roomId(),
-                    ticket.layoutVersion(),
-                    ticket.posId(),
-                    true,
-                    1,
-                    reason,
-                    ticket.ticketNo(),
-                    now,
-                    1);
-            repository.insertRestriction(restriction);
-        } else {
-            restriction = new RestrictionRow(
-                    existing.id(),
-                    existing.roomId(),
-                    existing.layoutVersion(),
-                    existing.posId(),
-                    true,
-                    existing.activeCaseCount() + 1,
-                    reason,
-                    ticket.ticketNo(),
-                    now,
-                    existing.version() + 1);
-            repository.updateRestriction(restriction);
-        }
+        RestrictionRow restriction = repository.incrementRestrictionForVerify(
+                ticket.roomId(), ticket.layoutVersion(), ticket.posId(), reason, ticket.ticketNo(), now);
         String conditionId = UUID.randomUUID().toString();
         repository.insertCase(new RestrictionCaseRow(
                 conditionId,
@@ -612,7 +591,7 @@ public class TicketWorkflowService {
             String requestHash
     ) {
         StoredIdempotency stored = repository.findIdempotency(callerId, operation, idempotencyKey)
-                .orElseThrow(() -> new ApiException(ErrorCode.CONFLICT));
+                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_ERROR));
         return replay(stored, requestHash);
     }
 

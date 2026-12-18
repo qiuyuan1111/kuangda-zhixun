@@ -52,9 +52,18 @@ public interface TicketWorkflowRepository {
 
     Optional<RestrictionRow> findRestriction(String roomId, long layoutVersion, String posId);
 
-    void insertRestriction(RestrictionRow row);
+    Optional<RestrictionRow> findRestrictionForUpdate(String roomId, long layoutVersion, String posId);
 
-    void updateRestriction(RestrictionRow row);
+    RestrictionRow incrementRestrictionForVerify(
+            String roomId,
+            long layoutVersion,
+            String posId,
+            String reason,
+            String ticketNo,
+            Instant now
+    );
+
+    boolean updateRestriction(RestrictionRow row, long expectedVersion);
 
     Optional<RestrictionCaseRow> findCase(String conditionId);
 

@@ -28,7 +28,7 @@
 - `GET /api/v1/governance/tickets`（E-API-08）：按 `page/pageSize/roomId/status/type` 分页筛选，返回契约字段 `ticketNo/status/type/description/roomId/posId/layoutVersion/version/createdAt/observedAt/source`。
 - `GET /api/v1/governance/tickets/{ticketNo}`（E-API-09）：返回工单、审计明细（`action/operatorId/occurredAt/conclusion`）与核实证据（`evidenceId/description`）。
 - `POST /api/v1/governance/tickets/{ticketNo}/accept`（E-API-10）：仅 `PENDING→PROCESSING`，记录 `handler_id`、审计与幂等。
-- `POST /api/v1/governance/tickets/{ticketNo}/verify`（E-API-11）：记录 `affectsUse/conclusion/evidence`；`affectsUse=true` 时创建 `seat_restriction_case`、更新 `seat_restriction` 聚合、递增 `restriction_snapshot_state` 并同事务写 `outbox_event`（`restriction.changed`）；`false` 时不创建限制。
+- `POST /api/v1/governance/tickets/{ticketNo}/verify`（E-API-11）：记录 `affectsUse/conclusion/evidence`；`affectsUse=true` 时创建 `seat_restriction_case`、原子更新 `seat_restriction` 聚合、原子递增 `restriction_snapshot_state` 并同事务写 `outbox_event`（`restriction.changed`）；`false` 时不创建限制；同一工单仅允许核实一次，重复核实返回 `409/40901`。
 - `POST /api/v1/governance/tickets/{ticketNo}/repair`（E-API-12）：仅解除指定故障项；全部活动故障清零才解除 `seat_restriction` 限制，并写 `outbox_event`；不改写 B 观测。
 - `POST /api/v1/governance/tickets/{ticketNo}/layout-mapping`（E-API-16）：保留工单原布局/位置；可靠映射写 `CONFIRMED` 并记录 `new_pos_id`，不可靠映射写 `PENDING` 且工单标记 `MANUAL_REVIEW`。
 - 所有写接口校验 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）与版本乐观锁（`409/40901`）；参数错误 `400/40001`、不存在 `404/40401`、非管理员 `403/40301`、未认证 `401/40101`。
