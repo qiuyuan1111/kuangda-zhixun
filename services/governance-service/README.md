@@ -29,6 +29,15 @@
 - `GET /api/v1/governance/health-events`（E-API-20）：`GOVERNANCE_ADMIN` 分页筛选（`page/pageSize/roomId/status`），返回 `items[eventId,sourceModule,healthType,status,occurredAt,detectedAt]`、`page`、`pageSize`、`total`。
 - `GET /api/v1/governance/health-events/{eventId}`（E-API-21）：返回事件 `eventId/healthType/status` 与日志 `logs[action,occurredAt,evidence]`，证据为 JSON 对象。
 - `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；Kafka 消费/定时巡检调度器与 A/B 实际信号接入待联调配置。
+## 已实现切片（IF-E-02）
+
+`GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：
+
+- 认证：`Bearer` 令牌占位实现要求 `STUDENT` 角色；只按认证主体 `student_id` 过滤，不接受客户端传入用户标识。
+- 查询参数：`page` 默认 1 且 `>=1`；`pageSize` 默认 20 且 `1..100`；`status` 可选，仅接受 `PENDING/PROCESSING/MANUAL_REVIEW/REPAIRED/CLOSED`；非法参数返回 `400/40001`。
+- 响应：`items[{ticketNo,status,type,description,createdAt,updatedAt}]、page、pageSize、total`；不返回 `room_id`、`pos_id`、`layout_version`、`student_id`、审计或证据信息。
+- 排序：按 `created_at DESC, ticket_no DESC` 稳定排序；支持分页并返回本人（或过滤后）总数。
+- 定位：冻结契约仅定义学生列表接口 IF-E-02，未定义学生端单条详情接口；本切片不新增契约外接口。
 
 ## 配置与验证
 
