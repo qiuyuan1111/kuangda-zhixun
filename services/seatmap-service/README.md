@@ -262,3 +262,21 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=FrontendLayoutCompatibilityAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`；`git diff --check` 通过。
 
 未执行项：真实前端页面渲染、DOM 节点与截图对比“未执行”（本仓库仅有 `frontend/README.md`，无前端源码，且 `frontend/` 不在模块可修改范围）；真实 MySQL/Redis 与浏览器端到端联调“未执行”。本用例仅证明接口协议与状态数据在布局切换前后保持稳定。
+
+### D-NFR-11-T2 源码、配置与接口文档清单核对
+
+`DeliveryChecklistAcceptanceTest` 对交付前清单做静态可复核核对：
+
+| 核对项 | 检查内容 | 结果 |
+| --- | --- | --- |
+| 源码与分层 | `src/main/java/cn/edu/cumt/seatmap` 文件均位于 `api/application/domain/infrastructure` 或 `SeatMapConfiguration`，关键类齐全 | 通过 |
+| 构建与配置 | `pom.xml` Java 21、`-Xlint:all -Werror`；`seatmap.page-ttl` 默认 `PT10M`、`seatmap.layout-recheck` 默认 `PT2S`、`seatmap.service-version` 默认 `dev`、`seatmap.kafka.error-handler-enabled` 默认 `true`、`seatmap.kafka.dlt-module` 默认 `d`、500ms 间隔最多 2 次重试、模块名正则 `[a-z0-9-]{1,16}` | 与 README 一致 |
+| 接口文档 | `contracts/openapi/module-d.yaml` 冻结 4 个操作 `IF_D_01`、`IF_D_02`、`IF_D_03`、`D_API_05`，详情/回放响应结构、座位字段与四态枚举齐全 | 文档条目齐全 |
+| 公共契约 | `contracts/common/` 5 份公共契约存在；`contracts/asyncapi/topics.csv` 含 D 消费组与 `.dlt.<module>` 的 3 个订阅主题 | 与 README 一致 |
+| 数据库迁移 | 仓库内 D 的 3 份冻结迁移及 7 张表建表语句齐全 | 未修改迁移 |
+
+当前基线已实现并装配 IF-D-01（`DetailController`）；IF-D-02、D-API-05、IF-D-03 的代码分别位于待评审分支，不计入当前基线已落地接口。完整 TN-D-011 的独立部署复现（D-NFR-11-T1/T3）仍需授权环境。
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=DeliveryChecklistAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`；`git diff --check` 通过。
+
+未执行项：洁净环境独立部署前端与同步服务（D-NFR-11-T1）、交付检查表外部归档（D-NFR-11-T3）、真实 MySQL/Redis/Kafka 与前端页面核对、CodeArts 测试计划录入均“未执行”。
