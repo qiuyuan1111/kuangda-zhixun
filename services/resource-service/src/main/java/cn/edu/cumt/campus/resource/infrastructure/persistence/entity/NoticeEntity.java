@@ -45,6 +45,7 @@ public class NoticeEntity {
     @Column(name = "status", nullable = false, length = 24)
     private String status = "PENDING_REVIEW";
 
+    @Version
     @Column(name = "review_version", nullable = false)
     private int reviewVersion = 1;
 
