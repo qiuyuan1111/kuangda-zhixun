@@ -1,6 +1,7 @@
 package cn.edu.cumt.seatmap.infrastructure;
 
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader.Pages;
+import cn.edu.cumt.seatmap.application.FeedbackContextService.PageBinding;
 import cn.edu.cumt.seatmap.application.SeatMapQuery.Caller;
 import cn.edu.cumt.seatmap.domain.RoomEligibility;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -10,11 +11,13 @@ import org.springframework.data.redis.core.RedisOperations;
 import org.springframework.data.redis.core.ValueOperations;
 
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Optional;
 
 /** 整页一次 SET NX PX，避免部分映射或无过期时间的键。Redis 不作为授权来源。 */
-public final class RedisPageMappings implements Pages {
+public final class RedisPageMappings implements Pages, cn.edu.cumt.seatmap.application.FeedbackContextService.Pages {
     private static final String PREFIX = "seatmap:page:";
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -48,6 +51,49 @@ public final class RedisPageMappings implements Pages {
             return Boolean.TRUE.equals(values.setIfAbsent(PREFIX + pageId, value, expiry));
         } catch (JsonProcessingException failure) {
             throw new DataRetrievalFailureException("页面映射编码失败");
+        }
+    }
+
+    /** D-API-05 只解析本人当前会话整页映射，并返回供资格与布局复核的绑定信息。 */
+    @Override
+    public Optional<PageBinding> bind(Caller caller, String roomId, String pageId, String seatKey,
+                                      long layoutVersion) {
+        if (caller == null || !caller.roomAllowed() || !"STUDENT".equals(caller.role())
+                || caller.operatorRef() == null || caller.operatorRef().isBlank()
+                || caller.sessionRef() == null || caller.sessionRef().isBlank()
+                || pageId == null || pageId.isBlank() || seatKey == null || seatKey.isBlank()) {
+            return Optional.empty();
+        }
+        String value = values.get(PREFIX + pageId);
+        if (value == null) {
+            return Optional.empty();
+        }
+        Page page;
+        try {
+            page = JSON.readValue(value, Page.class);
+        } catch (JsonProcessingException invalid) {
+            return Optional.empty();
+        }
+        if (page == null || page.scope() == null || page.positions() == null) {
+            return Optional.empty();
+        }
+        Scope scope = page.scope();
+        if (!caller.operatorRef().equals(scope.operator())
+                || !caller.sessionRef().equals(scope.session())
+                || !roomId.equals(scope.roomId())
+                || scope.version() != layoutVersion) {
+            return Optional.empty();
+        }
+        String posId = page.positions().get(seatKey);
+        if (posId == null || scope.date() == null || scope.slot() == null
+                || scope.notice() == null || scope.rule() == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(new PageBinding(LocalDate.parse(scope.date()), scope.slot(), scope.notice(),
+                    scope.rule(), scope.version(), posId));
+        } catch (DateTimeParseException | IllegalArgumentException invalid) {
+            return Optional.empty();
         }
     }
 

@@ -99,6 +99,8 @@ class DetailSnapshotIT {
         context.setServletContext(new MockServletContext());
         context.setEnvironment(new MockEnvironment()
                 .withProperty("seatmap.layout-recheck", "PT0S")
+                .withProperty("seatmap.feedback-context-key",
+                        java.util.Base64.getEncoder().encodeToString(new byte[32]))
                 .withProperty("seatmap.kafka.error-handler-enabled", "false"));
         var beans = context.getBeanFactory();
         beans.registerSingleton("clock", CLOCK);

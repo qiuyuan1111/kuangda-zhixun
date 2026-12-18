@@ -25,7 +25,9 @@ class SeatMapConfigurationWiringTest {
     void exposesCustomKafkaErrorHandlerBeanByDefault() {
         var context = new AnnotationConfigApplicationContext();
         try {
-            context.setEnvironment(new MockEnvironment());
+            context.setEnvironment(new MockEnvironment()
+                    .withProperty("seatmap.feedback-context-key",
+                            java.util.Base64.getEncoder().encodeToString(new byte[32])));
             var dataSource = new DriverManagerDataSource("jdbc:h2:mem:kafka_wiring_" + UUID.randomUUID().toString()
                     .replace("-", "") + ";DB_CLOSE_DELAY=-1", "sa", "");
             var beans = context.getBeanFactory();
