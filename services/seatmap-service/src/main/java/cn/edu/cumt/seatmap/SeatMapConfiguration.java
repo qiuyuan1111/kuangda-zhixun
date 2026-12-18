@@ -4,9 +4,12 @@ import cn.edu.cumt.seatmap.api.DetailController;
 import cn.edu.cumt.seatmap.api.DetailErrorAdvice;
 import cn.edu.cumt.seatmap.api.FeedbackContextController;
 import cn.edu.cumt.seatmap.api.ReplayController;
+import cn.edu.cumt.seatmap.api.SseStreamTransport;
+import cn.edu.cumt.seatmap.api.StreamController;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader;
 import cn.edu.cumt.seatmap.application.FeedbackContextService;
 import cn.edu.cumt.seatmap.application.SeatMapReplay;
+import cn.edu.cumt.seatmap.application.SeatStreamService;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
 import cn.edu.cumt.seatmap.infrastructure.AesGcmFeedbackContextSigner;
@@ -15,6 +18,8 @@ import cn.edu.cumt.seatmap.infrastructure.JdbcAccessAudit;
 import cn.edu.cumt.seatmap.infrastructure.JdbcFeedbackAudit;
 import cn.edu.cumt.seatmap.infrastructure.JdbcFeedbackContextStore;
 import cn.edu.cumt.seatmap.infrastructure.JdbcReplayAudit;
+import cn.edu.cumt.seatmap.infrastructure.JdbcStreamAudit;
+import cn.edu.cumt.seatmap.infrastructure.JdbcStreamProjection;
 import cn.edu.cumt.seatmap.infrastructure.JdbcLayoutProjection;
 import cn.edu.cumt.seatmap.infrastructure.JdbcProjectionEventStore;
 import cn.edu.cumt.seatmap.infrastructure.RedisFeedbackIdempotency;
@@ -37,10 +42,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /** 认证层提供 IdentityResolver 与使用 SERVICE_D 的 ResourceEligibilityClient。 */
 @Configuration(proxyBeanMethods = false)
-@Import({DetailController.class, DetailErrorAdvice.class, SeatMapKafkaConfiguration.class})
+@Import({DetailController.class, DetailErrorAdvice.class, StreamController.class, SeatMapKafkaConfiguration.class})
 public class SeatMapConfiguration {
     @Bean
     RedisPageMappings seatMapPages(StringRedisTemplate redis,
@@ -111,25 +120,6 @@ public class SeatMapConfiguration {
         return new FeedbackContextController(identities.getIfAvailable(), service);
     }
 
-    @Bean
-    EventJsonParser eventJsonParser() {
-        return new EventJsonParser();
-    }
-
-    @Bean
-    JdbcProjectionEventStore projectionEventStore(DataSource dataSource, JdbcLayoutProjection projection) {
-        var jdbc = new JdbcTemplate(dataSource);
-        var tx = new TransactionTemplate(new JdbcTransactionManager(dataSource));
-        return new JdbcProjectionEventStore(jdbc, tx, projection);
-    }
-
-    @Bean
-    ProjectionSyncService projectionSyncService(ResourceCatalog catalog, JdbcProjectionEventStore store,
-                                                ObjectProvider<ProjectionSyncService.LatestStateSource> latest,
-                                                ObjectProvider<ProjectionSyncService.RestrictionSource> restrictions) {
-        return new ProjectionSyncService((roomId, version, traceId) -> catalog.fetch(roomId, version, traceId),
-                store, catalog::invalidate, latest.getIfAvailable(), restrictions.getIfAvailable());
-    }
 
     @Bean
     ReplayLayouts replayLayouts(DataSource dataSource, ResourceCatalog catalog) {
@@ -151,6 +141,76 @@ public class SeatMapConfiguration {
     ReplayController replayController(ObjectProvider<ReplayController.IdentityResolver> identities,
                                       SeatMapReplay replay) {
         return new ReplayController(identities.getIfAvailable(), replay);
+    }
+
+    @Bean
+    JdbcStreamProjection streamProjection(DataSource dataSource) {
+        return new JdbcStreamProjection(new JdbcTemplate(dataSource));
+    }
+
+    @Bean
+    JdbcStreamAudit streamAudit(DataSource dataSource,
+                                @Value("${seatmap.service-version:dev}") String version) {
+        return new JdbcStreamAudit(new JdbcTemplate(dataSource), version);
+    }
+
+    @Bean
+    SeatStreamService seatStreamService(ResourceEligibilityClient resource, RedisPageMappings pages,
+                                        JdbcStreamProjection projection, JdbcStreamAudit audit, Clock clock,
+                                        @Value("${seatmap.stream.recheck:PT2S}") String recheck) {
+        return new SeatStreamService(resource, pages, projection, audit, clock, Duration.parse(recheck));
+    }
+
+    @Bean(destroyMethod = "close")
+    ScheduledExecutorService seatStreamScheduler() {
+        return Executors.newScheduledThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "seatmap-stream-tick");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    @Bean(destroyMethod = "close")
+    ExecutorService seatStreamWriters() {
+        return Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    @Bean(destroyMethod = "close")
+    ExecutorService seatStreamPolls() {
+        return Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    @Bean
+    SseStreamTransport seatStreamTransport(Clock clock, ScheduledExecutorService seatStreamScheduler,
+                                           ExecutorService seatStreamWriters, ExecutorService seatStreamPolls,
+                                           @Value("${seatmap.stream.tick:PT0.2S}") String tick,
+                                           @Value("${seatmap.stream.queue-capacity:64}") int queueCapacity,
+                                           @Value("${seatmap.stream.poll-timeout:PT5S}") String pollTimeout) {
+        return new SseStreamTransport(clock, Duration.parse(tick), queueCapacity,
+                (task, millis) -> {
+                    var future = seatStreamScheduler.scheduleWithFixedDelay(task, 0, millis, TimeUnit.MILLISECONDS);
+                    return () -> future.cancel(false);
+                }, seatStreamWriters, seatStreamPolls, Duration.parse(pollTimeout));
+    }
+
+    @Bean
+    EventJsonParser eventJsonParser() {
+        return new EventJsonParser();
+    }
+
+    @Bean
+    JdbcProjectionEventStore projectionEventStore(DataSource dataSource, JdbcLayoutProjection projection) {
+        var jdbc = new JdbcTemplate(dataSource);
+        var tx = new TransactionTemplate(new JdbcTransactionManager(dataSource));
+        return new JdbcProjectionEventStore(jdbc, tx, projection);
+    }
+
+    @Bean
+    ProjectionSyncService projectionSyncService(ResourceCatalog catalog, JdbcProjectionEventStore store,
+                                                ObjectProvider<ProjectionSyncService.LatestStateSource> latest,
+                                                ObjectProvider<ProjectionSyncService.RestrictionSource> restrictions) {
+        return new ProjectionSyncService((roomId, version, traceId) -> catalog.fetch(roomId, version, traceId),
+                store, catalog::invalidate, latest.getIfAvailable(), restrictions.getIfAvailable());
     }
 
     @Bean

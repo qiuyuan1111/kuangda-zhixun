@@ -55,6 +55,19 @@
 
 `GET /api/v1/seatmap/rooms/{roomId}/replay?at=...` 仅允许授权范围内的 `MONITOR_ADMIN`、`GOVERNANCE_ADMIN`。`MonitorHistoryClient` 以 `SERVICE_D` 身份按 IF-B-03 精确时刻查帧（入口将 `at` 截断到毫秒并始终输出完整秒与偏移），无帧返回 40401 且不取邻近帧。`ReplayLayouts` 优先读取 D 库历史版本坐标，缺失时只读回查 IF-A-03 对应版本，不安装版本、不移动 `layout_head`、不写 `seat_display_state` 或 Redis 页面映射。回放帧位置集合必须与历史布局完全一致（缺失、越界或重复位置均拒绝），响应固定 `source=REPLAY`、`replayBanner=历史回放（非当前状态）`，每个座位使用本次回放独立的 `r_` 随机键。未认证、越权、回放结果与依赖失败均追加脱敏审计 `display_audit_log`（`SECURITY_DENIED` / `REPLAY_ACCESS` / `SYNC_FAILED`）。
 
+## D-04-T1 座位状态 SSE 推送与失效计时（IF-D-02 后端）
+
+`GET /api/v1/seatmap/rooms/{roomId}/stream` 对应 IF-D-02，使用 Fetch+Bearer，必填单一非空 `X-Page-Id`，可选规范 UUID 的 `X-Trace-Id`。`StreamController` 在建立异步流之前完成参数、身份、页面映射、A 资格、公告/规则版本绑定及 D 当前布局版本与位置覆盖校验；任一失败均返回统一 JSON 错误信封（`data=null`，不启动异步、不返回 `text/event-stream`），业务码覆盖 `40001/40101/40301/40302/40401/40901/50001/50301`，异常原文不外泄。成功返回 `200 text/event-stream;charset=UTF-8` 与 `X-Trace-Id`，连接建立时先发送一条 SSE 注释以立即提交响应头（空闲教室无业务事件时客户端也能确认建连），之后只按冻结白名单推送 `state/invalid/restriction/closed/layout` 五类事件。
+
+- 页面映射在 IF-D-01 保存时同时写入整页匿名快照（来源、采集时间、失效信息及各 `seatKey` 的展示状态/限制）。`RedisPageMappings` 的旧格式映射（无快照）按缺失处理并返回 `40901`，需重新请求 IF-D-01；映射仍受页面 TTL 与时段剩余时间限制，解析时保持关键名不泄露内部位置编号。
+- `SeatStreamService` 以页面快照为基线做差量输出：`state` 仅含展示状态变化项，仅采集时间更新时 `seats` 为空数组；乱序旧帧不回退、重复帧不延寿；`invalid` 携带受影响 `seatKey` 与原因/起始时刻（`PAUSED/STREAM_LOST/INFERENCE_FAILED`，或超龄 `STALE` 且 `since=expiresAt`），只影响相关座位且仅恢复信号不恢复显示，需等待新有效帧；`restriction` 仅推送变化项，未知值省略 `restricted` 字段且保留 B 观测的 `displayState`；单次轮询内事件顺序为 `invalid -> state -> restriction`。
+- 失效计时沿用 B 采集时间与统一有效期 T=90 秒：`now == lastValidCaptureTime + T` 仍有效，严格大于后在下一次轮询（默认 200ms）内转为 `UNCONFIRMED` 并推送 `invalid`，满足 1 秒内失效提示。默认每 2 秒复核 Redis 页面绑定与 A 资格及公告/规则版本：映射被撤销/换绑返回 `closed` 并审计 `PAGE_REVOKED`，教室不可用返回 `closed(40302,"教室当前不可用")` 并审计 `ROOM_UNAVAILABLE`，公告/规则变更审计 `PAGE_STALE`，时段结束审计 `SLOT_ENDED`；布局换版推送 `layout` 后结束本连接，客户端应重新调用 IF-D-01 获取新映射与新 `seatKey`。依赖异常结束会话时不向客户端透传内部细节。
+- `SseStreamTransport` 为每个连接提供独立有界队列和虚拟线程写循环；调度线程只做非阻塞触发，每次轮询派发到独立虚拟线程执行器，每连接至多一个在途轮询，超过 `seatmap.stream.poll-timeout`（默认 `PT5S`）仍未完成即中断轮询并断流，因此慢 JDBC 或 A 服务响应不会占满调度线程，也不会拖滞其他连接或失效计时；队列按轮询批次占位，单次 poll 产生的批量事件（如 100 座同时限制变化）作为一个批次完整按序写入，不会仅因单批事件数超过容量被误判断流；仅当连续多轮轮询批次积压导致队列满时才视为慢客户端，立即断流、取消定时任务并停止会话；写失败、超时或连接完成同样释放会话与调度句柄，并继续维持建连时完成的状态机与审计。
+- 建连拒绝与 `ROOM_CLOSED` 审计写入 `display_audit_log`（`SECURITY_DENIED`/`ACCESS_DENIED`/`SYNC_FAILED`/`ROOM_CLOSED`，`WARN`），角色或主体引用为空白或越界时脱敏为 `ANONYMOUS`，写入失败只记录脱敏日志不改变响应。
+- 可调参数：`seatmap.stream.tick`（默认 `PT0.2S`，1ms–5s）、`seatmap.stream.queue-capacity`（默认 `64`，1–10000，按轮询批次计数）、`seatmap.stream.poll-timeout`（默认 `PT5S`，1ms–30s）、`seatmap.stream.recheck`（默认 `PT2S`，需大于 0）、`seatmap.service-version`（默认 `dev`，审计版本，最长 32 字符）。
+
+D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamService` 预检拒绝/差量事件/90 秒边界/信号与限制变化/复核关闭、`RedisPageMappings` 整页快照与归属校验、`JdbcStreamProjection` 与 `JdbcStreamAudit`（内存 H2）、`SseStreamTransport` 队列满、调度/写入失败、慢依赖不阻塞调度与其他连接、在途轮询跳帧与超时断流、`SeatMapConfiguration` 流式 Bean 装配，以及 `StreamController` 的 MockMvc 错误信封、异步 SSE 派发与单次 poll 返回超过队列容量的 100 条 restriction 事件仍完整按序送达。`mvn clean verify` 共 193 个单元测试通过，SpotBugs 0 告警。真实 MySQL/Redis/Kafka 与 A/B/C/E 联调、真实反向代理/Fetch 客户端、前端订阅交互（TC-D-005/TC-D-006/TC-D-010）、端到端用例及性能指标（TC-D-032/TC-D-035）未在本任务执行；两个隔离环境 IT（`DetailSnapshotIT`、`JdbcAccessAuditIT`）未在本任务执行。
+
 ## 本地验证
 
 在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A、B、E 的 HTTP 响应；事件同步单测使用内存 H2 验证事务提交/回滚、去重、乱序、换版、失效、恢复与限制快照投影，并覆盖消费端重试/DLT 分类及 DLT 目标主题。真实 Kafka 与 DLT 端到端投递未在本地默认测试中执行，需联调环境验证。静态检查可执行 `mvn compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check`。

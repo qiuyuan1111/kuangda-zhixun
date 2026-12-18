@@ -2,10 +2,16 @@ package cn.edu.cumt.seatmap.infrastructure;
 
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader.Pages;
 import cn.edu.cumt.seatmap.application.FeedbackContextService.PageBinding;
+import cn.edu.cumt.seatmap.application.PageSnapshot;
 import cn.edu.cumt.seatmap.application.SeatMapQuery.Caller;
+import cn.edu.cumt.seatmap.application.SeatStreamService;
 import cn.edu.cumt.seatmap.domain.RoomEligibility;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.data.redis.core.RedisOperations;
 import org.springframework.data.redis.core.ValueOperations;
@@ -17,9 +23,13 @@ import java.util.Map;
 import java.util.Optional;
 
 /** 整页一次 SET NX PX，避免部分映射或无过期时间的键。Redis 不作为授权来源。 */
-public final class RedisPageMappings implements Pages, cn.edu.cumt.seatmap.application.FeedbackContextService.Pages {
+public final class RedisPageMappings implements Pages, cn.edu.cumt.seatmap.application.FeedbackContextService.Pages, SeatStreamService.Pages {
     private static final String PREFIX = "seatmap:page:";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JsonMapper.builder()
+            .addModule(new JavaTimeModule())
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
 
     private record Scope(String operator, String session, String roomId, String date, String slot,
                          String notice, String rule, long version) {
@@ -29,7 +39,7 @@ public final class RedisPageMappings implements Pages, cn.edu.cumt.seatmap.appli
         }
     }
 
-    private record Page(Scope scope, Map<String, String> positions) {}
+    private record Page(Scope scope, Map<String, String> positions, PageSnapshot snapshot) {}
 
     private final ValueOperations<String, String> values;
     private final Duration ttl;
@@ -44,10 +54,13 @@ public final class RedisPageMappings implements Pages, cn.edu.cumt.seatmap.appli
 
     @Override
     public boolean save(String pageId, Caller caller, RoomEligibility slot, long version,
-                        Map<String, String> positions, Duration remaining) {
+                        Map<String, String> positions, PageSnapshot snapshot, Duration remaining) {
+        if (snapshot == null) {
+            throw new IllegalArgumentException("页面快照不能为空");
+        }
         Duration expiry = ttl.compareTo(remaining) < 0 ? ttl : remaining;
         try {
-            String value = JSON.writeValueAsString(new Page(Scope.of(caller, slot, version), positions));
+            String value = JSON.writeValueAsString(new Page(Scope.of(caller, slot, version), positions, snapshot));
             return Boolean.TRUE.equals(values.setIfAbsent(PREFIX + pageId, value, expiry));
         } catch (JsonProcessingException failure) {
             throw new DataRetrievalFailureException("页面映射编码失败");
@@ -117,5 +130,42 @@ public final class RedisPageMappings implements Pages, cn.edu.cumt.seatmap.appli
             // 不允许将内部位置、原始映射或解析异常带出 Redis 适配层。
         }
         return Optional.empty();
+    }
+
+    /** IF-D-02 订阅前复核页面映射归属与内容完整性；不把内部位置标识返回给学生。 */
+    @Override
+    public SeatStreamService.Lookup findStream(Caller caller, String roomId, String pageId) {
+        if (caller == null || caller.operatorRef() == null || caller.sessionRef() == null
+                || roomId == null || roomId.isBlank() || pageId == null || pageId.isBlank()) {
+            return new SeatStreamService.Missing();
+        }
+        String value = values.get(PREFIX + pageId);
+        if (value == null) {
+            return new SeatStreamService.Missing();
+        }
+        try {
+            Page page = JSON.readValue(value, Page.class);
+            if (page == null || page.scope() == null || page.positions() == null
+                    || page.snapshot() == null) {
+                return new SeatStreamService.Missing();
+            }
+            Scope scope = page.scope();
+            if (scope.operator() == null || scope.session() == null || scope.roomId() == null
+                    || scope.date() == null || scope.slot() == null
+                    || scope.notice() == null || scope.rule() == null) {
+                return new SeatStreamService.Missing();
+            }
+            if (!caller.operatorRef().equals(scope.operator())
+                    || !caller.sessionRef().equals(scope.session())
+                    || !roomId.equals(scope.roomId())) {
+                return new SeatStreamService.Foreign();
+            }
+            return new SeatStreamService.Found(new SeatStreamService.StreamPage(LocalDate.parse(scope.date()),
+                    scope.slot(), scope.notice(), scope.rule(), scope.version(),
+                    page.positions(), page.snapshot()));
+        } catch (JsonProcessingException | DateTimeParseException | IllegalArgumentException invalid) {
+            // 损坏或不完整的旧映射不能用于订阅；不向调用方泄露内部位置或解析细节。
+            return new SeatStreamService.Missing();
+        }
     }
 }

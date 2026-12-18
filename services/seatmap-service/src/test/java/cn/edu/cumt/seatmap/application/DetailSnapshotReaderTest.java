@@ -46,6 +46,7 @@ class DetailSnapshotReaderTest {
     private int reads;
     private int catalogCalls;
     private boolean storeWorks = true;
+    private PageSnapshot saved;
 
     private SeatMapQuery.Result read(Instant now) {
         var reader = new DetailSnapshotReader((eligible, trace) -> {
@@ -54,10 +55,11 @@ class DetailSnapshotReaderTest {
         }, layout -> {
             reads++;
             return rows;
-        }, (id, student, eligible, version, positions, remaining) -> {
+        }, (id, student, eligible, version, positions, snapshot, remaining) -> {
             issued++;
             assertThat(positions.values()).containsExactly("internal");
             assertThat(version).isEqualTo(2);
+            saved = snapshot;
             return storeWorks;
         }, Clock.fixed(now, ZoneOffset.UTC));
         return reader.read(STUDENT, SLOT, new SeatMapQuery.Recommendation("rec", "tide", "floor"), UUID.randomUUID());
@@ -72,6 +74,13 @@ class DetailSnapshotReaderTest {
         assertThat(page.detail().seats().getFirst().displayState().name()).isEqualTo(state.name());
         assertThat(page.detail().seats().getFirst().restricted()).isTrue();
         assertThat(page.detail().latestCaptureTime().toInstant()).isEqualTo(NOW);
+        String seatKey = page.detail().seats().getFirst().seatKey();
+        assertThat(saved.source()).isEqualTo(DetailPage.Source.LIVE);
+        assertThat(saved.latestCaptureTime().toInstant()).isEqualTo(NOW);
+        assertThat(saved.invalid()).isNull();
+        assertThat(saved.seats()).containsOnlyKeys(seatKey);
+        assertThat(saved.seats().get(seatKey).displayState().name()).isEqualTo(state.name());
+        assertThat(saved.seats().get(seatKey).restricted()).isTrue();
     }
 
     @Test
@@ -94,6 +103,9 @@ class DetailSnapshotReaderTest {
         var lost = ((DetailPage) read(NOW.plusSeconds(2))).detail();
         assertThat(lost.invalid().type()).isEqualTo(InvalidType.STREAM_LOST);
         assertThat(lost.seats().getFirst().displayState()).isEqualTo(DisplayState.UNCONFIRMED);
+        assertThat(saved.invalid().type()).isEqualTo(InvalidType.STREAM_LOST);
+        assertThat(saved.seats().get(lost.seats().getFirst().seatKey()).displayState())
+                .isEqualTo(DisplayState.UNCONFIRMED);
         rows = Map.of("internal", new SeatObservation(State.FREE, "LIVE", NOW, true, null, NOW.plusSeconds(3), null));
         var recovered = ((DetailPage) read(NOW.plusSeconds(4))).detail();
         assertThat(recovered.seats().getFirst().displayState()).isEqualTo(DisplayState.UNCONFIRMED);
@@ -139,6 +151,16 @@ class DetailSnapshotReaderTest {
     }
 
     @Test
+    void unavailableRedisDoesNotReturnAnUnresolvablePage() {
+        storeWorks = false;
+        assertThat(read(NOW)).isEqualTo(Denial.DEPENDENCY_UNAVAILABLE);
+        var broken = new DetailSnapshotReader((slot, trace) -> resources, layout -> rows,
+                (id, actor, slot, version, positions, snapshot, remaining) -> {
+                    throw new DataAccessResourceFailureException("test");
+                }, Clock.fixed(NOW, ZoneOffset.UTC));
+        assertThat(broken.read(STUDENT, SLOT, null, UUID.randomUUID())).isEqualTo(Denial.DEPENDENCY_UNAVAILABLE);
+    }
+    @Test
     void refreshedClockAfterProjectionMarksCrossedLimitExpired() {
         Instant capture = NOW;
         var clock = new MutableTestClock(NOW.plusSeconds(90).minusMillis(100));
@@ -181,7 +203,7 @@ class DetailSnapshotReaderTest {
             reads++;
             duringProjection.run();
             return rows;
-        }, (id, student, eligible, version, positions, remaining) -> {
+        }, (id, student, eligible, version, positions, snapshot, remaining) -> {
             issued++;
             assertThat(positions.values()).containsExactly("internal");
             assertThat(version).isEqualTo(2);
@@ -216,14 +238,4 @@ class DetailSnapshotReaderTest {
         }
     }
 
-    @Test
-    void unavailableRedisDoesNotReturnAnUnresolvablePage() {
-        storeWorks = false;
-        assertThat(read(NOW)).isEqualTo(Denial.DEPENDENCY_UNAVAILABLE);
-        var broken = new DetailSnapshotReader((slot, trace) -> resources, layout -> rows,
-                (id, actor, slot, version, positions, remaining) -> {
-                    throw new DataAccessResourceFailureException("test");
-                }, Clock.fixed(NOW, ZoneOffset.UTC));
-        assertThat(broken.read(STUDENT, SLOT, null, UUID.randomUUID())).isEqualTo(Denial.DEPENDENCY_UNAVAILABLE);
-    }
 }
