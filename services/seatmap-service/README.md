@@ -171,3 +171,17 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=InvalidPromptTimingAcceptanceTest test` 通过（`Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 154, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
 
 未执行项：CodeArts 测试计划录入与状态回写未执行；真实 SSE/前端页面失效提示 1 秒内展示与截图判读、真实 Kafka/B 服务联调、十间教室并发部署压测、真实 MySQL/Redis 环境时延测试未执行（当前仅测量单教室本地 H2 后端链路）。
+
+### D-NFR-09-T1 两类布局与模拟数据源配置验收
+
+`LayoutExtensibilityAcceptanceTest` 使用内存 H2、真实事件投影与详情链路、固定时钟 `2026-12-16T02:30:00Z` 以及模拟数据源，配置教室 `B3-D101`（1×6 网格、6 座）与 `B3-D102`（4×5 网格、20 座）两类不同行列/容量布局，同一详情接口无需代码修改即可读取。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 两类布局接入 | 分别安装两类模拟布局并应用各自完整帧，调用 `GET /api/v1/seatmap/rooms/{roomId}` | 分别返回 6/20 个座位，`layoutVersion/noticeSlot/source/latestCaptureTime` 正确；每个座位坐标与配置位置逐项一致、坐标互不重复；四态按帧正确映射 |
+| 无编号与字段白名单 | 检查两类布局响应原文及座位 JSON 字段 | 响应原文不包含任何内部位置编号；座位字段仅为 `seatKey/x/y/displayState`，页面映射覆盖全部位置 |
+| 非法布局配置 | 构造容量与位置数不符、同一行列重复、行列越界三类配置 | 均被领域校验拒绝并抛出 `IllegalArgumentException` |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=LayoutExtensibilityAcceptanceTest test` 通过（`Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 154, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行；本仓库 `frontend/` 仅含占位说明无页面源码，“前端页面代码零修改渲染”截图/浏览器验收与新增教室配置到显示 ≤10 分钟实测未执行；真实 A 服务 IF-A-03/MySQL 环境与双副本扩容吞吐测试未执行（T1 仅验证两类模拟布局在 D 后端链路的可配置性）。
