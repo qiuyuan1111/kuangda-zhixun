@@ -100,3 +100,15 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 ## D-03-T3 无编号展示验收用例（本地部分）
 
 `NoInternalIdAcceptanceTest` 验证 TC-D-003 后端可测部分：同一教室连续两次详情请求生成不同 `X-Page-Id` 与完全不相交的 `seatKey` 集合，每页 `seatKey` 与服务端 Redis 语义映射的 `internal-*` 位置一一对应且可反查坐标；成功与 40302 拒绝响应体、响应头均不含 `internal-*`、`posId`、`cameraId`、`sessionId`，拒绝时无 `X-Page-Id` 且不生成页面映射。未执行：前端 DOM/可访问名称/提示与 SSE 增量文本核验（待 UI-21 与联调环境）。
+
+### D-07-T3 位置准确性验收（TC-D-011）
+
+`LocationGuidanceAcceptanceTest` 以本机回环 HTTP 模拟 A 的 IF-A-01/IF-A-02/IF-A-03，经真实 `ResourceEligibilityClient`、`ResourceCatalog`、`SeatMapQuery`、`DetailSnapshotReader`、`DetailController` 与 H2 投影执行 6 项本地验收，固定时钟为 `2026-12-16T02:30:00Z`（北京时间 10:30）：
+
+- 开放教室返回的 `building/floor/roomNo` 与 IF-A-01 台账逐项一致，IF-A-01 请求携带教学日、时段与分页参数，响应不含内部位置编号。
+- IF-A-01 目标教室位于第二页时按 `page=1,2` 分页精确匹配，不误用首页其他教室的地点。
+- 台账字段缺失、空值或类型非法（`floor` 非整数）时对应字段为 `null`；仅 `floor` 非法时保留楼名与房间号。
+- 台账查询失败（模拟 503）时详情仍返回 200，地点字段为 `null` 且不泄露上游错误。
+- 浏览中教室 `temporarilyClosed=true` 时重新回查台账后返回 HTTP 403 / `40302`、`data=null`、无 `X-Page-Id`、不泄露地点且不再读取布局；`UNAVAILABLE` 资格在读取台账前直接拒绝。
+
+执行命令：`mvn -B -ntp -Dtest=LocationGuidanceAcceptanceTest test`。2026-12-16 本地执行记录：该用例 `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`，模块全量 `mvn -B -ntp clean verify` 为 `Tests run: 158, Failures: 0, Errors: 0, Skipped: 0`，SpotBugs `BugInstance size is 0`。前端将 `null` 显示为“未提供”、人工页面截图与真实 A 服务/MySQL 联调未在本地默认测试执行。
