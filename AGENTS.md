@@ -8,7 +8,7 @@
 2. 通过 `git log --oneline --decorate <last>..origin/develop` 和 `git diff --name-status <last>..origin/develop` 查看上次同步以来所有成员在 `develop` 上的提交与改动。
 3. 将 `origin/develop` 合并（或 rebase）入本人 Feature 分支，再从更新后的 Feature 分支创建或更新当前 Story/Task 分支。
 4. 重新阅读 `AGENTS.md`、根目录 `README.md`、`.github` 模板、所负责模块的 `services/<service>/README.md`、`contracts/`、`database/` 及本次所有变更文件后再编码；同步成功后更新检查点，不得提交检查点文件，也不得只依据本地旧规则、个人分支或聊天记忆。
-5. 开工前还必须检查并读取组长分发的最新工作区文档相关内容：至少读取与本模块相关的需求、架构/详细设计、测试验收、质量门禁和运维设计（工作区目录和压缩包位置由组长在组内通知，成员按本机实际路径读取最新 docx/zip 文档）；如工作区路径不存在或文档不明确，先向组长确认；工作区文档不得上传到仓库。
+5. 开工前还必须检查并读取组长分发的最新工作区文档相关内容：至少读取与本模块相关的需求、架构/详细设计、测试验收、质量门禁和运维设计（优先读取相对仓库根目录的工作区目录 `../code` 下的最新 docx/zip 文档；成员本机目录布局不同时，以组长在组内通知的实际工作区路径为准）；如工作区路径不存在或文档不明确，先向组长确认；工作区文档不得上传到仓库。
 
 - 所有需要其他成员知晓的规则、模板、契约、迁移或公共说明变更必须先经 PR 合入 `develop`；个人 Feature 分支上的未合并提交只属于本人，其他人无法据此同步，不得假设他人可见。
 - 完成上述同步后、开始新任务前，AI 还必须先检查本人 PR 状态：查询作者为本人、已关联本人 Feature/Story/Task 的 PR；若发现已合入目标分支且满足对应层级合并条件的 PR（Task/Story 内部 PR 以质量门禁通过并已合入为准；Feature→develop / develop→main 以非作者批准且已合入为准），立即按 §7 的 AI 回写规则更新对应 CodeArts Task/Story/Feature；若为已批准但未合入，只记录“待合入”；若为 `CHANGES_REQUESTED`，先处理评审意见再开始新任务；已按 PR/commit 回写过的跳过，避免重复。
