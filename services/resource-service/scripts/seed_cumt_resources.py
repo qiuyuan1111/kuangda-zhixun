@@ -174,6 +174,8 @@ def post_json(base_url: str, path: str, token: str, idem_key: str, payload: dict
 
 VERIFY_QUERY_DATE = "2026-12-16"
 VERIFY_QUERY_SLOTS = ("S1", "1-2", "S3", "3-4")
+BUILDING_VERIFIABLE_FIELDS = frozenset({"buildingId", "buildingName", "buildingType"})
+ROOM_VERIFIABLE_FIELDS = frozenset({"roomId", "buildingId", "floor", "roomNo", "venueCategory"})
 
 
 def get_json(base_url: str, path: str, token: str) -> tuple[int, str]:
@@ -291,6 +293,34 @@ def verify_layout_matches(base_url: str, token: str, room_id: str,
         return False, f"回读布局 roomId 不一致: {data.get('roomId')!r} != {room_id!r}"
 
     mismatches: list[str] = []
+
+    # A-API-15 版本历史可回读 changeSummary 与状态，补齐 IF-A-03 未返回的提交字段
+    history_status, history_body = get_json(base_url, f"/api/v1/resource/rooms/{quote(room_id)}/layouts", token)
+    if history_status != 200:
+        return False, f"回读布局版本历史失败: HTTP {history_status} {history_body}"
+    history_data = _response_data(history_body)
+    if history_data is None:
+        return False, f"回读布局版本历史响应非法: {history_body}"
+    history_items = history_data.get("items")
+    if not isinstance(history_items, list):
+        return False, f"回读布局版本历史缺少 items: {history_body}"
+    layout_version = data.get("layoutVersion")
+    history_item: dict[str, Any] | None = None
+    for item in history_items:
+        if isinstance(item, dict) and item.get("layoutVersion") == layout_version:
+            history_item = item
+            break
+    if history_item is None:
+        mismatches.append(f"A-API-15 未找到当前已发布布局版本 layoutVersion={layout_version!r}")
+    else:
+        if history_item.get("status") != "PUBLISHED":
+            mismatches.append(f"status: 现有={history_item.get('status')!r} 期望='PUBLISHED'")
+        if history_item.get("changeSummary") != expected_layout.get("changeSummary"):
+            mismatches.append(
+                f"changeSummary: 现有={history_item.get('changeSummary')!r} "
+                f"期望={expected_layout.get('changeSummary')!r}"
+            )
+
     for field in ("gridRows", "gridCols"):
         if data.get(field) != expected_layout.get(field):
             mismatches.append(f"{field}: 现有={data.get(field)!r} 期望={expected_layout.get(field)!r}")
@@ -333,7 +363,7 @@ def verify_layout_matches(base_url: str, token: str, room_id: str,
         shown = "；".join(mismatches[:8])
         more = f"（另有 {len(mismatches) - 8} 项）" if len(mismatches) > 8 else ""
         return False, "已存在布局与期望不一致: " + shown + more
-    return True, "已存在布局的容量/网格/posId/坐标与期望一致"
+    return True, "已存在布局的容量/网格/posId/坐标/changeSummary 与期望一致"
 
 
 def main() -> int:
@@ -419,7 +449,16 @@ def main() -> int:
                 if not ok:
                     print(f"创建楼栋冲突且未能确认与期望一致 {b['buildingId']}: {reason}", file=sys.stderr)
                     return 1
-                print(f"楼栋 {b['buildingId']} 已存在，409 已核验一致，跳过: {reason}")
+                unverified_building_fields = sorted(set(b) - BUILDING_VERIFIABLE_FIELDS)
+                if unverified_building_fields:
+                    print(
+                        f"创建楼栋冲突：回读 IF-A-12 已核对 buildingId/buildingName/buildingType 一致，"
+                        f"但现有接口无法核实字段 {unverified_building_fields}（campus/academicBuildingCode 等）；"
+                        f"无法确认改动是否已生效，停止后续写入，请人工核对 {b['buildingId']}。",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"楼栋 {b['buildingId']} 已存在，409 已核验全部提交字段一致，跳过: {reason}")
                 continue
             print(f"创建楼栋失败 {b['buildingId']}: HTTP {status} {body}", file=sys.stderr)
             return 1
@@ -445,7 +484,16 @@ def main() -> int:
                 if not ok:
                     print(f"创建教室冲突且未能确认与期望一致 {rid}: {reason}", file=sys.stderr)
                     return 1
-                print(f"教室 {rid} 已存在，409 已核验一致，继续核验/发布布局: {reason}")
+                unverified_room_fields = sorted(set(room_req) - ROOM_VERIFIABLE_FIELDS)
+                if unverified_room_fields:
+                    print(
+                        f"创建教室冲突：回读 IF-A-01 已核对 roomId/buildingId/floor/roomNo/venueCategory 一致，"
+                        f"但现有接口无法核实字段 {unverified_room_fields}（academicVenueName）；"
+                        f"无法确认改动是否已生效，停止教室 {rid} 的后续布局发布，请人工核对。",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"教室 {rid} 已存在，409 已核验全部提交字段一致，继续核验/发布布局: {reason}")
             if rid in generated:
                 l_status, l_body = post_json(
                     args.base_url,
@@ -463,7 +511,7 @@ def main() -> int:
                 elif l_status != 200:
                     print(f"发布布局失败 {rid}: HTTP {l_status} {l_body}", file=sys.stderr)
                     return 1
-        print("初始化写入完成（200 新建或幂等重放 / 409 已核验一致跳过）。")
+        print("初始化写入完成（200 新建或幂等重放 / 409 全部提交字段已回读核验一致后跳过）。")
 
     return 0
 

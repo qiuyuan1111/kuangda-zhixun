@@ -45,4 +45,4 @@ export RESOURCE_ADMIN_TOKEN="<管理员JWT或本地开发Token>"
 python services/resource-service/scripts/seed_cumt_resources.py --apply --rooms B2-A302,B1-A203,B5-B101
 ```
 
-`--apply` 对 HTTP 409 不做无条件成功处理：收到 409 后会回读楼栋清单、IF-A-01 教室台账或 IF-A-03 当前已发布布局，核对目标 ID、归属与内容；只有与期望完全一致时才跳过，否则以非零状态退出并停止继续发布该教室布局。`--rooms` 同时限制楼栋写入范围，仅写入所选教室所属楼栋。
+`--apply` 对 HTTP 409 不做无条件成功处理：收到 409 后回读楼栋清单（`IF-A-12`）、教室台账（`IF-A-01`）或当前已发布布局（`IF-A-03` + `A-API-15`），核对目标 ID、归属与全部提交字段。只有全部提交字段都能通过回读接口核实且与期望一致时才跳过；楼栋的 `campus`/`academicBuildingCode`、教室的 `academicVenueName` 当前无读接口可核实，一旦对应建楼/建教室请求返回 409，脚本会明确提示缺失字段并以非零状态退出，停止该教室后续布局发布；布局的 `changeSummary` 通过 `A-API-15` 核对。`--rooms` 同时限制楼栋写入范围，仅写入所选教室所属楼栋。
