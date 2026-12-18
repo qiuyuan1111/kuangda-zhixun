@@ -29,7 +29,12 @@ campus:
         test-governance-admin-token:
           user-id: gov-admin-001
           role: GOVERNANCE_ADMIN
+        test-governance-admin2-token:
+          user-id: gov-admin-002
+          role: GOVERNANCE_ADMIN
     eligibility:
       base-url: http://127.0.0.1:1
       connect-timeout-ms: 200
       budget-ms: 500
+    report:
+      storage-dir: target/test-reports

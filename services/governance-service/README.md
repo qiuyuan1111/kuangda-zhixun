@@ -21,6 +21,16 @@
 - 落库：同一事务写入 `idempotency_record`、`feedback_ticket`、`ticket_audit_log`；工单号规则 `FB-YYYYMMDD-<16位大写十六进制>`（UTC 日期）；不触发座位限制。
 - 契约对齐说明：D 签发的上下文需包含 `date`、`slot` 供 A 资格核验；`observedAt/source` 可为空依赖新迁移 `V20261217_009__allow_null_feedback_observation.sql`，该迁移已由组长于 2026-12-16 确认（记录见 PR #13），尚未在真实 MySQL 执行。
 
+## 已实现切片（US-E-007 / TASK-71279132）
+
+Word 运营报告生成与 DOCX 模板导出（Issue #344）：
+
+- `POST /api/v1/governance/reports`（IF-E-07a）：仅 `GOVERNANCE_ADMIN`；支持结构化 `from/to/roomId` 或自然语言 `prompt`（解析 ISO 日期与 `roomId=`/`教室` 标识；无法解析或无范围返回 `400/40001`）；校验 `from<=to`，同 `Idempotency-Key` 同请求重放原报告、异请求 `409/40901`。
+- 统计口径：按范围（`feedback_ticket.created_at` / `health_event.occurred_at`）与 `roomId` 过滤，统计工单总数/按状态/按类型/已修复数、健康事件总数/按状态/按来源/按类型；保存 `report_snapshot`（statistics、source_records、missing_data_notes、snapshot_hash）。
+- 缺失数据：范围内无工单或无健康事件时，快照 `missing_data_notes` 与 DOCX 均明确写“无记录（所选范围内无…数据）”，不编造数据。
+- DOCX 导出：`ReportDocxExporter` 用 ZIP/OOXML 生成含标题、报告编号、统计范围、工单与健康事件统计、缺失说明、数据来源与生成时间的 `.docx`，写入本地存储目录并记录 `object_key/file_hash`（SHA-256）。
+- `GET /api/v1/governance/reports/{id}`（IF-E-07b）：仅报告 requester 本人可读，返回 `reportId/status/createdAt`。
+- 契约对齐说明：冻结契约未定义下载 HTTP 路径且未接入 OBS，当前响应不返回可选 `downloadUrl`，DOCX 生成服务与文件哈希已落库；下载接口/私有桶短期链接待组长确认。当前在请求内同步生成并返回 `SUCCESS`，后续可替换异步 worker。
 ## 已实现切片（US-E-006 / TASK-71279129）
 
 健康事件落库、去重合并与查询追踪（Issue #340）：
