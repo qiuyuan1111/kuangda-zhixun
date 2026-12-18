@@ -44,7 +44,7 @@ public final class DetailSnapshotReader implements SeatMapQuery.SnapshotReader {
 
     public interface Pages {
         boolean save(String pageId, Caller caller, RoomEligibility slot, long version,
-                     Map<String, String> positions, Duration remaining);
+                     Map<String, String> positions, PageSnapshot snapshot, Duration remaining);
     }
 
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -85,6 +85,7 @@ public final class DetailSnapshotReader implements SeatMapQuery.SnapshotReader {
                 return Denial.ROOM_UNAVAILABLE;
             }
             var positions = new HashMap<String, String>();
+            var snapshotSeats = new HashMap<String, PageSnapshot.SeatState>();
             var seats = new ArrayList<Seat>(layout.capacity());
             SeatObservation latest = null;
             InvalidInfo invalid = null;
@@ -102,18 +103,22 @@ public final class DetailSnapshotReader implements SeatMapQuery.SnapshotReader {
                     }
                     invalid = invalidInfo(invalid, row, eligible, now);
                 }
-                seats.add(new Seat(key, position.x(), position.y(), display, row == null ? null : row.restricted()));
+                Boolean restricted = row == null ? null : row.restricted();
+                seats.add(new Seat(key, position.x(), position.y(), display, restricted));
+                snapshotSeats.put(key, new PageSnapshot.SeatState(display, restricted));
             }
             // C 的跨会话绑定尚不能验证，推荐参数不能直接产生高亮。
             Detail detail = new Detail(resources.room(), layout.version(), eligible.periodPair(),
                     latest == null ? null : Source.valueOf(latest.source()),
                     latest == null ? null : utc(latest.lastValid()), invalid, false, seats);
+            PageSnapshot snapshot = new PageSnapshot(detail.source(), detail.latestCaptureTime(), invalid,
+                    snapshotSeats);
             String pageId = randomKey("pg_");
             Duration remaining = Duration.between(now, eligible.validTo().toInstant());
             if (remaining.toMillis() <= 0) {
                 return Denial.ROOM_UNAVAILABLE;
             }
-            return pages.save(pageId, student, eligible, layout.version(), positions, remaining)
+            return pages.save(pageId, student, eligible, layout.version(), positions, snapshot, remaining)
                     ? new DetailPage(pageId, detail) : Denial.DEPENDENCY_UNAVAILABLE;
         } catch (DataIntegrityViolationException conflict) {
             return Denial.LAYOUT_CONFLICT;
