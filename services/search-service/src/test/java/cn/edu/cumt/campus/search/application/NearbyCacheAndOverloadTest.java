@@ -415,6 +415,12 @@ class NearbyCacheAndOverloadTest {
             NearbyResult leaderResult = leaderFuture.get(5, TimeUnit.SECONDS);
             NearbyResult followerResult = followerFuture.get(5, TimeUnit.SECONDS);
 
+            assertEquals(clock.instant(), leaderResult.generatedAt().toInstant(),
+                    "首个请求在写入缓存期间跨过实测有效期，必须按当前时钟重算，不得原样返回过期快照");
+            assertNull(leaderResult.items().get(0).freeSeatNow(),
+                    "首个请求重算时 B 帧已过期，不得返回过期 MEASURED 空座数");
+            assertEquals("HISTORICAL", leaderResult.items().get(0).basis());
+            assertTrue(leaderResult.degradeReason().contains("NO_LIVE_STATE"));
             assertNotEquals(leaderResult.recommendId(), followerResult.recommendId(),
                     "follower 等待结束发现共享快照过期，必须重算而非直接返回旧实测");
             assertEquals(clock.instant(), followerResult.generatedAt().toInstant(),
@@ -607,6 +613,32 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
+    void postComputeExpiryRetriesAreBoundedThenFallsBackToExplicitDegradation() {
+        properties.getNearby().setRealtimeExpiresSeconds(5);
+        properties.getMonitor().setFreshThresholdSeconds(3);
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        AtomicInteger expirations = new AtomicInteger(2);
+        factory.onPut("v2|nearby|", () -> {
+            if (expirations.getAndUpdate(v -> v > 0 ? v - 1 : 0) > 0) {
+                clock.advance(Duration.ofSeconds(10));
+            }
+        });
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-bounded-degrade");
+
+        NearbyResult result = service.query(query, TRACE);
+
+        assertEquals(NearbyResult.DEFAULT_MESSAGE, result.message());
+        assertNull(result.items().get(0).freeSeatNow(), "重算次数耗尽后必须显式降级，不得返回过期实测空座");
+        assertEquals("HISTORICAL", result.items().get(0).basis());
+        assertEquals("INSUFFICIENT", result.items().get(0).seatProbability());
+        assertTrue(result.degradeReason().contains("NO_LIVE_STATE"));
+        assertTrue(result.expiresAt().toInstant().isAfter(clock.instant()), "显式降级结果应给出新的短有效期");
+        assertEquals(2, resource.arrivalChecks.get(), "首次计算 + 有界重算 1 次");
+        assertEquals(1, monitor.calls.get(), "重算复用缓存 B 帧并重新判定时效");
+    }
+
+    @Test
     void nonPositiveBurstDisablesGlobalRateLimit() {
         properties.getNearby().setGlobalQps(1);
         properties.getNearby().setGlobalBurstCapacity(0);
@@ -693,10 +725,17 @@ class NearbyCacheAndOverloadTest {
         final AtomicBoolean putBlockArmed = new AtomicBoolean(false);
         final CountDownLatch putBlocked = new CountDownLatch(1);
         final CountDownLatch putRelease = new CountDownLatch(1);
+        final AtomicReference<String> putActionPrefix = new AtomicReference<>();
+        final AtomicReference<Runnable> putAction = new AtomicReference<>();
 
         private void armBlock(String anonymousHash, int skipsBeforeBlock) {
             blockPrefix.set("sess|v2|" + anonymousHash + "|");
             skipGets.set(skipsBeforeBlock);
+        }
+
+        private void onPut(String prefix, Runnable action) {
+            putActionPrefix.set(prefix);
+            putAction.set(action);
         }
 
         private void armPostMissBlock(String threadName) {
@@ -767,6 +806,15 @@ class NearbyCacheAndOverloadTest {
                         }
                     }
                     delegate.put(key, value);
+                    if (key instanceof String s) {
+                        String actionPrefix = putActionPrefix.get();
+                        if (actionPrefix != null && s.startsWith(actionPrefix)) {
+                            Runnable action = putAction.get();
+                            if (action != null) {
+                                action.run();
+                            }
+                        }
+                    }
                 }
 
                 @Override

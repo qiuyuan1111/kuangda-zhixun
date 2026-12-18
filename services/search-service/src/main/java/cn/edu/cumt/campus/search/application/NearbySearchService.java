@@ -91,6 +91,8 @@ public class NearbySearchService {
     private static final int REALTIME_WINDOW_SECONDS = 30 * 60;
     private static final int FOUR_HOURS = 4 * 60 * 60;
     private static final long SESSION_WINDOW_SECONDS = 30 * 60L;
+    /** 计算完成后快照在会话签发前过期时的最大尝试次数（首次计算 + 1 次重算），耗尽后显式降级。 */
+    private static final int MAX_POST_COMPUTE_ATTEMPTS = 2;
 
     private final ResourceQueryPort resourceQueryPort;
     private final MonitorQueryPort monitorQueryPort;
@@ -313,22 +315,49 @@ public class NearbySearchService {
                 created.complete(NearbyOutcome.normal(snapshot));
                 return replayAfterClaim.get().result();
             }
-            NearbyOutcome outcome = computeWithGuard(
-                    query, start, byId, matrix, matrixFresh, claimNow, traceId, versionVector);
-            if (outcome.overloaded()) {
-                // 先完成共享 future：follower 依据各自会话快照/同键基础缓存独立回退；leader 自身也走同一回退规则。
-                created.complete(outcome);
-                return resolveOverloadFallback(sessionKey, baseKey);
+            int attempts = 0;
+            Instant attemptNow = claimNow;
+            while (true) {
+                NearbyOutcome outcome = computeWithGuard(
+                        query, start, byId, matrix, matrixFresh, attemptNow, traceId, versionVector);
+                if (outcome.overloaded()) {
+                    // 先完成共享 future：follower 依据各自会话快照/同键基础缓存独立回退；leader 自身也走同一回退规则。
+                    created.complete(outcome);
+                    return resolveOverloadFallback(sessionKey, baseKey);
+                }
+                CachedNearbySnapshot snapshot = outcome.snapshot();
+                freshCache.put(baseKey, snapshot);
+                nearbyStaleCache.put(baseKey, snapshot);
+                NearbyResult leaderResult = replayOrMaterializeSession(sessionKey, snapshot, true);
+                if (leaderResult != null) {
+                    created.complete(NearbyOutcome.normal(snapshot));
+                    return leaderResult;
+                }
+                // 锁内复查发现快照在计算/写缓存后已过期：移除过期基础缓存，不得把过期实测作为成功响应返回。
+                freshCache.remove(baseKey);
+                Optional<CachedSessionResult> replay = validSession(sessionKey);
+                if (replay.isPresent()) {
+                    CachedNearbySnapshot sessionSnapshot =
+                            snapshotFromSessionResult(replay.get(), versionVector);
+                    created.complete(NearbyOutcome.normal(sessionSnapshot));
+                    return replay.get().result();
+                }
+                if (++attempts >= MAX_POST_COMPUTE_ATTEMPTS) {
+                    CachedNearbySnapshot degraded = degradeExpiredSnapshot(snapshot, clock.instant());
+                    freshCache.put(baseKey, degraded);
+                    nearbyStaleCache.put(baseKey, degraded);
+                    NearbyResult degradedResult = replayOrMaterializeSession(sessionKey, degraded, true);
+                    if (degradedResult != null) {
+                        created.complete(NearbyOutcome.normal(degraded));
+                        return degradedResult;
+                    }
+                    BizException ex = new BizException(
+                            ErrorCode.SERVICE_UNAVAILABLE, "检索结果时效校验未通过，请稍后重试");
+                    created.completeExceptionally(ex);
+                    throw ex;
+                }
+                attemptNow = clock.instant();
             }
-            CachedNearbySnapshot snapshot = outcome.snapshot();
-            freshCache.put(baseKey, snapshot);
-            nearbyStaleCache.put(baseKey, snapshot);
-            NearbyResult leaderResult = replayOrMaterializeSession(sessionKey, snapshot, true);
-            if (leaderResult == null) {
-                leaderResult = materializeOriginal(snapshot, NearbyResult.DEFAULT_MESSAGE);
-            }
-            created.complete(outcome);
-            return leaderResult;
         } catch (RuntimeException | Error ex) {
             created.completeExceptionally(ex);
             throw ex;
@@ -406,21 +435,48 @@ public class NearbySearchService {
                     created.complete(NearbyOutcome.normal(snapshot));
                     return replayAfterClaim.get().result();
                 }
-                NearbyOutcome outcome = computeWithGuard(
-                        query, start, byId, matrix, matrixFresh, claimNow, traceId, versionVector);
-                if (outcome.overloaded()) {
-                    created.complete(outcome);
-                    return resolveOverloadFallback(sessionKey, baseKey);
+                int attempts = 0;
+                Instant attemptNow = claimNow;
+                while (true) {
+                    NearbyOutcome outcome = computeWithGuard(
+                            query, start, byId, matrix, matrixFresh, attemptNow, traceId, versionVector);
+                    if (outcome.overloaded()) {
+                        created.complete(outcome);
+                        return resolveOverloadFallback(sessionKey, baseKey);
+                    }
+                    CachedNearbySnapshot snapshot = outcome.snapshot();
+                    freshCache.put(baseKey, snapshot);
+                    nearbyStaleCache.put(baseKey, snapshot);
+                    NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
+                    if (result != null) {
+                        created.complete(NearbyOutcome.normal(snapshot));
+                        return result;
+                    }
+                    // 锁内复查发现快照在计算/写缓存后已过期：不得返回过期实测，按当前时刻有界重算或明确降级。
+                    freshCache.remove(baseKey);
+                    Optional<CachedSessionResult> replayAfterExpire = validSession(sessionKey);
+                    if (replayAfterExpire.isPresent()) {
+                        CachedNearbySnapshot sessionSnapshot =
+                                snapshotFromSessionResult(replayAfterExpire.get(), versionVector);
+                        created.complete(NearbyOutcome.normal(sessionSnapshot));
+                        return replayAfterExpire.get().result();
+                    }
+                    if (++attempts >= MAX_POST_COMPUTE_ATTEMPTS) {
+                        CachedNearbySnapshot degraded = degradeExpiredSnapshot(snapshot, clock.instant());
+                        freshCache.put(baseKey, degraded);
+                        nearbyStaleCache.put(baseKey, degraded);
+                        NearbyResult degradedResult = replayOrMaterializeSession(sessionKey, degraded, false);
+                        if (degradedResult != null) {
+                            created.complete(NearbyOutcome.normal(degraded));
+                            return degradedResult;
+                        }
+                        BizException ex = new BizException(
+                                ErrorCode.SERVICE_UNAVAILABLE, "检索结果时效校验未通过，请稍后重试");
+                        created.completeExceptionally(ex);
+                        throw ex;
+                    }
+                    attemptNow = clock.instant();
                 }
-                CachedNearbySnapshot snapshot = outcome.snapshot();
-                freshCache.put(baseKey, snapshot);
-                nearbyStaleCache.put(baseKey, snapshot);
-                NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
-                if (result == null) {
-                    result = materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
-                }
-                created.complete(outcome);
-                return result;
             } catch (RuntimeException | Error ex) {
                 created.completeExceptionally(ex);
                 throw ex;
@@ -834,6 +890,57 @@ public class NearbySearchService {
                     new CachedSessionResult(result, now, snapshot.validUntil()));
             return result;
         }
+    }
+
+    /**
+     * 有界重算仍无法在有效期内完成会话签发时的显式降级：清除已过期的实测空座并标注 NO_LIVE_STATE，
+     * 避免把过期 MEASURED 数据当作成功结果返回（module-c.yaml 时效要求）。
+     */
+    private CachedNearbySnapshot degradeExpiredSnapshot(CachedNearbySnapshot snapshot, Instant now) {
+        SearchProperties.Nearby nearby = properties.getNearby();
+        int expiresSeconds = Math.max(1, nearby.getRealtimeExpiresSeconds());
+        List<NearbyRoomItem> degradedItems = new ArrayList<>();
+        boolean anyDegraded = false;
+        for (NearbyRoomItem item : snapshot.items()) {
+            boolean hadMeasured = item.freeSeatNow() != null || "MEASURED".equals(item.basis());
+            if (hadMeasured) {
+                anyDegraded = true;
+            }
+            degradedItems.add(new NearbyRoomItem(
+                    item.roomId(),
+                    item.building(),
+                    item.floor(),
+                    item.roomNo(),
+                    item.eligibility(),
+                    null,
+                    item.freeSeatLow(),
+                    item.freeSeatHigh(),
+                    hadMeasured ? "INSUFFICIENT" : item.seatProbability(),
+                    item.horizon(),
+                    hadMeasured ? "HISTORICAL" : item.basis(),
+                    item.selectedCount(),
+                    item.sortRule()
+            ));
+        }
+        Set<String> degrade = new LinkedHashSet<>(snapshot.degradeReason());
+        if (anyDegraded) {
+            degrade.add("NO_LIVE_STATE");
+        }
+        OffsetDateTime degradedGeneratedAt = now.atZone(CAMPUS_ZONE).toOffsetDateTime();
+        OffsetDateTime degradedExpiresAt = degradedGeneratedAt.plusSeconds(expiresSeconds);
+        return new CachedNearbySnapshot(
+                snapshot.recommendId(),
+                snapshot.targetBuildings(),
+                degradedItems,
+                orderDegrade(degrade),
+                snapshot.tideRuleVersion(),
+                snapshot.floorCostVersion(),
+                degradedGeneratedAt,
+                degradedExpiresAt,
+                snapshot.unavailableScopes(),
+                now.plusSeconds(expiresSeconds),
+                snapshot.versionVector()
+        );
     }
 
     /** 原样返回基础快照首次生成时的 recommendId（同键最近一次结果 / 过载回退口径，不重新签发）。 */
