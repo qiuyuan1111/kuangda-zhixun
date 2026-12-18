@@ -1193,13 +1193,18 @@ paths:
                             layoutVersion: *id006
                             version: *id006
                             createdAt: *id005
-                            observedAt: *id005
+                            observedAt:
+                              anyOf:
+                              - *id005
+                              - type: "null"
                             source:
-                              type: string
-                              enum:
-                              - SIMULATED
-                              - REPLAY
-                              - LIVE
+                              anyOf:
+                              - type: string
+                                enum:
+                                - SIMULATED
+                                - REPLAY
+                                - LIVE
+                              - type: "null"
                           required:
                           - ticketNo
                           - status
@@ -1625,7 +1630,7 @@ paths:
     post:
       operationId: E_API_11
       summary: E-API-11 verify
-      description: 仅确认影响使用时创建独立故障项并更新聚合限制；同一事务写outbox。
+      description: 仅确认影响使用时创建独立故障项并更新聚合限制；同一事务写outbox；响应返回本次核实生成的 conditionId（affectsUse=false 时为 null）。
       security:
       - bearerAuth: []
       parameters:
@@ -1662,7 +1667,22 @@ paths:
                   traceId:
                     type: string
                     format: uuid
-                  data: *id013
+                  data:
+                    type: object
+                    properties:
+                      ticketNo: *id002
+                      status: *id003
+                      version: *id006
+                      conditionId:
+                        anyOf:
+                        - *id002
+                        - type: "null"
+                    required:
+                    - ticketNo
+                    - status
+                    - version
+                    - conditionId
+                    additionalProperties: false
                 required:
                 - code
                 - message

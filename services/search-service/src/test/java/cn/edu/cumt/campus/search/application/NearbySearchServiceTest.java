@@ -35,6 +35,7 @@ import cn.edu.cumt.campus.search.infrastructure.geo.InMemoryTravelTimeMatrixStor
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -335,6 +336,113 @@ class NearbySearchServiceTest {
     }
 
     @Test
+    void mismatchedArrivalEligibilityRoomIsExcludedAndAllMismatchesReturn50301() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
+        resource.arrivalRoomIdOverrides.put("J1-101", "J1-999");
+        monitor.freeSeats.put("J1-201", 4);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+
+        assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "IF-A-02 错配教室的 AVAILABLE 结论不得放行 J1-101，只保留复核一致的候选");
+
+        resource.arrivalRoomIdOverrides.put("J1-201", "J1-999");
+        BizException ex = assertThrows(BizException.class, () -> service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE));
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
+                "全部候选均因 IF-A-02 响应错配被剔除时按上游异常返回 50301");
+    }
+
+    @Test
+    void sameBuildingOnlyAllArrivalChecksTimeoutReturns50301() {
+        properties.getQuery().setTotalBudgetMs(200);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalDelays.put("J1-101", 2000L);
+
+        BizException ex = assertThrows(BizException.class, () -> service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE));
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
+                "仅查本楼且唯一候选 IF-A-02 复核超时、无可用结果时返回 50301，不得返回 200 空列表");
+    }
+
+    @Test
+    void partialArrivalCheckTimeoutKeepsUsableResult() {
+        properties.getQuery().setTotalBudgetMs(300);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalDelays.put("J1-101", 2000L);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-201", 4);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+
+        assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
+                "部分复核超时但已有可用复核结论时，保留可用候选而非整体 50301");
+    }
+
+    @Test
+    void partialArrivalCheckTimeoutWithoutUsableResultReturnsEmpty() {
+        properties.getQuery().setTotalBudgetMs(300);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalDelays.put("J1-101", 2000L);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.UNAVAILABLE);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+
+        assertTrue(result.items().isEmpty(), "部分超时且其余教室明确不可用时返回空候选（非全部不可读，不返回 50301）");
+        assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList());
+        assertEquals(2, resource.arrivalChecks.size());
+    }
+
+    @Test
+    void allExplicitArrivalUnavailableReturnsEmptyNot50301() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        resource.snapshot = new EligibilitySnapshot(List.of(
+                room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                room("J1-201", "J1", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.UNAVAILABLE);
+        resource.arrivalEligibility.put("J1-201", RoomEligibility.UNAVAILABLE);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+
+        assertTrue(result.items().isEmpty(), "全部教室均明确不可用返回 200 空候选，不得返回 50301");
+        assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList());
+        assertEquals(2, resource.arrivalChecks.size());
+    }
+
+    @Test
     void travelModeControlsBuildingOrderAndSameBuildingOnlySkipsComparison() {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
@@ -450,6 +558,73 @@ class NearbySearchServiceTest {
         assertEquals(ErrorCode.NOT_FOUND, missing.getErrorCode());
     }
 
+    @Test
+    void seatFreshnessUsesEvaluationTimeAfterMonitorReadReceivesNewFrame() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z");
+        MutableClock clock = new MutableClock(base);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(), clock);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(base,
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        // 读取 B 监测帧期间收到新帧：captureTime 晚于请求起始 now，但不应被判为负年龄过期。
+        monitor.captureTime = base.plusSeconds(2);
+        monitor.onRead = () -> clock.set(base.plusSeconds(5));
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.ofInstant(base.plusSeconds(600), CAMPUS), null, false, "anon-1"),
+                TRACE);
+
+        assertEquals(List.of("J1-101"), result.items().stream().map(NearbyRoomItem::roomId).toList());
+        assertEquals(5, result.items().get(0).freeSeatNow(), "读取期间新采集的有效帧应按读取完成后的时间判定为新鲜");
+        assertEquals("MEASURED", result.items().get(0).basis());
+        assertFalse(result.degradeReason().contains("NO_LIVE_STATE"));
+    }
+
+    @Test
+    void seatFreshnessUsesEvaluationTimeAfterRestrictionReadExpiresOldFrame() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z");
+        MutableClock clock = new MutableClock(base);
+        properties.getMonitor().setFreshThresholdSeconds(40);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(), clock);
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(base,
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        // 请求开始时 age=39s 尚未过期；读取 E 限制快照期间时钟推进 2s，读取完成时已超过 40s 有效期。
+        monitor.captureTime = base.minusSeconds(39);
+        governance.onRead = () -> clock.set(base.plusSeconds(2));
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.ofInstant(base.plusSeconds(600), CAMPUS), null, false, "anon-1"),
+                TRACE);
+
+        assertEquals(List.of("J1-101"), result.items().stream().map(NearbyRoomItem::roomId).toList());
+        assertEquals(null, result.items().get(0).freeSeatNow(), "读取期间刚超期的帧不得继续标为 MEASURED");
+        assertEquals("HISTORICAL", result.items().get(0).basis());
+        assertTrue(result.degradeReason().contains("NO_LIVE_STATE"));
+    }
+
     private static OpeningSlotMapping fullDayMapping() {
         Map<String, String> map = new LinkedHashMap<>();
         map.put("S3", "3-4");
@@ -511,6 +686,8 @@ class NearbySearchServiceTest {
         final Map<String, String> arrivalEligibility = new ConcurrentHashMap<>();
         final List<ArrivalCheck> arrivalChecks = new CopyOnWriteArrayList<>();
         final Set<String> arrivalFailures = ConcurrentHashMap.newKeySet();
+        final Map<String, String> arrivalRoomIdOverrides = new ConcurrentHashMap<>();
+        final Map<String, Long> arrivalDelays = new ConcurrentHashMap<>();
 
         @Override
         public EligibilitySnapshot listRoomEligibility(LocalDate date, String slot, String building, String traceId) {
@@ -536,6 +713,15 @@ class NearbySearchServiceTest {
         public Optional<RoomEligibility> getRoomEligibility(String roomId, LocalDate date, String slot,
                                                             String traceId) {
             arrivalChecks.add(new ArrivalCheck(roomId, date, slot));
+            Long delayMs = arrivalDelays.get(roomId);
+            if (delayMs != null && delayMs > 0) {
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return Optional.empty();
+                }
+            }
             if (arrivalFailures.contains(roomId)) {
                 throw new UpstreamUnavailableException("IF-A-02 unavailable for " + roomId);
             }
@@ -543,16 +729,23 @@ class NearbySearchServiceTest {
             if (status == null) {
                 return Optional.empty();
             }
-            return Optional.of(new RoomEligibility(roomId, null, null, 0, null, null,
+            String responseRoomId = arrivalRoomIdOverrides.getOrDefault(roomId, roomId);
+            return Optional.of(new RoomEligibility(responseRoomId, null, null, 0, null, null,
                     status, null, false, "N-V1", "R-V1", null, null));
         }
     }
 
     static class FakeMonitor implements MonitorQueryPort {
         final Map<String, Integer> freeSeats = new ConcurrentHashMap<>();
+        volatile Instant captureTime;
+        volatile Runnable onRead;
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
+            Runnable hook = onRead;
+            if (hook != null) {
+                hook.run();
+            }
             Integer count = freeSeats.get(roomId);
             if (count == null) {
                 return Optional.empty();
@@ -561,14 +754,48 @@ class NearbySearchServiceTest {
             for (int i = 0; i < count; i++) {
                 seats.add(new SeatState("P" + i, SeatState.AVAILABLE, true));
             }
-            return Optional.of(new MonitorFrame(roomId, 1, Instant.now(), seats));
+            Instant captured = captureTime != null ? captureTime : Instant.now().minusSeconds(1);
+            return Optional.of(new MonitorFrame(roomId, 1, captured, seats));
         }
     }
 
     static class FakeGovernance implements GovernanceQueryPort {
+        volatile Runnable onRead;
+
         @Override
         public RestrictionSnapshot getRestrictionSnapshot(String roomId, Integer layoutVersion, String traceId) {
+            Runnable hook = onRead;
+            if (hook != null) {
+                hook.run();
+            }
             return new RestrictionSnapshot(roomId, layoutVersion, 1, List.<RestrictionItem>of());
+        }
+    }
+
+    static class MutableClock extends Clock {
+        private volatile Instant current;
+
+        MutableClock(Instant initial) {
+            this.current = initial;
+        }
+
+        void set(Instant instant) {
+            this.current = instant;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return java.time.ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
         }
     }
 }
