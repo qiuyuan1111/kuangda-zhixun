@@ -79,12 +79,18 @@ public final class SseStreamTransport {
         long remaining = Duration.between(clock.instant(), session.validTo()).toMillis();
         long timeout = Math.max(MIN_TIMEOUT_MILLIS, remaining + MIN_TIMEOUT_MILLIS);
         var emitter = new SseEmitter(timeout);
+        var stopped = new AtomicBoolean(false);
+        Runnable stopSession = () -> {
+            if (stopped.compareAndSet(false, true)) {
+                session.stop();
+            }
+        };
         try {
             // 先发送 SSE 注释以立即提交响应头，空闲教室不产生业务事件时客户端也能确认建连成功。
             emitter.send(SseEmitter.event().comment("connected"));
         } catch (IOException unavailable) {
             emitter.completeWithError(unavailable);
-            session.stop();
+            stopSession.run();
             throw new IllegalStateException("无法初始化流式连接", unavailable);
         }
         var queue = new ArrayBlockingQueue<List<StreamEvent>>(queueCapacity);
@@ -108,12 +114,12 @@ public final class SseStreamTransport {
             if (running != null && running != Thread.currentThread()) {
                 running.interrupt();
             }
-            session.stop();
+            stopSession.run();
         };
         emitter.onCompletion(() -> {
             active.set(false);
             stopTicker.run();
-            session.stop();
+            stopSession.run();
         });
         emitter.onTimeout(halt);
         emitter.onError(failure -> halt.run());
@@ -174,7 +180,7 @@ public final class SseStreamTransport {
         } catch (RuntimeException unavailable) {
             aborted.set(true);
             active.set(false);
-            session.stop();
+            stopSession.run();
             throw unavailable;
         }
         ticket.set(handle);
@@ -182,12 +188,12 @@ public final class SseStreamTransport {
             handle.cancel();
         }
         try {
-            writers.execute(() -> writeLoop(emitter, queue, active, aborted, ticket, session));
+            writers.execute(() -> writeLoop(emitter, queue, active, aborted, ticket, session, stopSession));
         } catch (RuntimeException unavailable) {
             aborted.set(true);
             active.set(false);
             handle.cancel();
-            session.stop();
+            stopSession.run();
             throw unavailable;
         }
         return emitter;
@@ -195,7 +201,7 @@ public final class SseStreamTransport {
 
     private static void writeLoop(SseEmitter emitter, ArrayBlockingQueue<List<StreamEvent>> queue,
                                   AtomicBoolean active, AtomicBoolean aborted, AtomicReference<Cancellation> ticket,
-                                  SeatStreamService.Session session) {
+                                  SeatStreamService.Session session, Runnable stopSession) {
         try {
             while (!aborted.get()) {
                 List<StreamEvent> batch;
@@ -225,7 +231,7 @@ public final class SseStreamTransport {
             if (handle != null) {
                 handle.cancel();
             }
-            session.stop();
+            stopSession.run();
             try {
                 emitter.complete();
             } catch (RuntimeException completed) {
