@@ -5,6 +5,7 @@ import cn.edu.cumt.seatmap.application.ProjectionSyncService.Outcome;
 import cn.edu.cumt.seatmap.domain.EventConflictException;
 import cn.edu.cumt.seatmap.domain.InvalidProjectionEventException;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.LayoutChanged;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatFrame;
 import cn.edu.cumt.seatmap.domain.RetryableProjectionException;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -28,6 +29,7 @@ class SeatMapEventConsumerTest {
     private static final String SEAT_TOPIC = "campus.seat.state.published.v1";
     private static final String INVALID_TOPIC = "campus.monitor.invalid.v1";
     private static final String LAYOUT_TOPIC = "campus.layout.changed.v1";
+    private static final String RESTRICTION_TOPIC = "campus.restriction.changed.v1";
 
     private final ProjectionSyncService sync = mock(ProjectionSyncService.class);
     private final SeatMapEventConsumer consumer = new SeatMapEventConsumer(new EventJsonParser(), sync);
@@ -69,6 +71,9 @@ class SeatMapEventConsumerTest {
                 .isInstanceOf(RetryableProjectionException.class);
         assertThatThrownBy(() -> consumer.onLayoutChanged(record(LAYOUT_TOPIC, example("layout_changed"))))
                 .isInstanceOf(RetryableProjectionException.class);
+        assertThatThrownBy(() -> consumer.onRestrictionChanged(
+                record(RESTRICTION_TOPIC, example("restriction_changed"))))
+                .isInstanceOf(RetryableProjectionException.class);
     }
 
     @Test
@@ -76,9 +81,13 @@ class SeatMapEventConsumerTest {
         when(sync.handle(any())).thenReturn(Outcome.VERSION_MISMATCH);
         assertThatThrownBy(() -> consumer.onLayoutChanged(record(LAYOUT_TOPIC, example("layout_changed"))))
                 .isInstanceOf(RetryableProjectionException.class);
+        assertThatThrownBy(() -> consumer.onRestrictionChanged(
+                record(RESTRICTION_TOPIC, example("restriction_changed"))))
+                .isInstanceOf(RetryableProjectionException.class);
         assertThatCode(() -> consumer.onSeatState(record(SEAT_TOPIC, example("seat_state_published"))))
                 .doesNotThrowAnyException();
         verify(sync).handle(any(LayoutChanged.class));
+        verify(sync).handle(any(RestrictionChanged.class));
         verify(sync).handle(any(SeatFrame.class));
     }
 
@@ -88,6 +97,24 @@ class SeatMapEventConsumerTest {
         assertThatCode(() -> consumer.onLayoutChanged(record(LAYOUT_TOPIC, example("layout_changed"))))
                 .doesNotThrowAnyException();
         verify(sync).handle(any(LayoutChanged.class));
+    }
+
+    @Test
+    void restrictionOutcomesAreAcknowledgedWithoutRetry() {
+        when(sync.handle(any())).thenReturn(Outcome.APPLIED, Outcome.DUPLICATE, Outcome.LATE, Outcome.STALE);
+        for (int i = 0; i < 4; i++) {
+            assertThatCode(() -> consumer.onRestrictionChanged(
+                    record(RESTRICTION_TOPIC, example("restriction_changed"))))
+                    .doesNotThrowAnyException();
+        }
+        verify(sync, org.mockito.Mockito.times(4)).handle(any(RestrictionChanged.class));
+    }
+
+    @Test
+    void malformedRestrictionPayloadNeverReachesSync() {
+        assertThatThrownBy(() -> consumer.onRestrictionChanged(record(RESTRICTION_TOPIC, "{}")))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        verifyNoInteractions(sync);
     }
 
     @Test

@@ -7,9 +7,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** AsyncAPI V0.2 中 D 消费的三类上游事件。 */
+/** AsyncAPI V0.2 中 D 消费的四类上游事件。 */
 public sealed interface ProjectionEvent permits ProjectionEvent.SeatFrame,
-        ProjectionEvent.MonitorInvalid, ProjectionEvent.LayoutChanged {
+        ProjectionEvent.MonitorInvalid, ProjectionEvent.LayoutChanged, ProjectionEvent.RestrictionChanged {
     UUID eventId();
 
     String eventType();
@@ -110,6 +110,34 @@ public sealed interface ProjectionEvent permits ProjectionEvent.SeatFrame,
                 throw new IllegalArgumentException("布局版本无效");
             }
             occurredAt = millis(occurredAt);
+        }
+    }
+
+    record RestrictionChanged(UUID eventId, String eventType, int schemaVersion, String sourceModule,
+                              String aggregateKey, long aggregateVersion, Instant occurredAt, UUID traceId,
+                              String roomId, String posId, long layoutVersion, boolean restricted,
+                              String reason, Instant verifiedAt, Instant repairedAt, String ticketNo,
+                              long snapshotVersion) implements ProjectionEvent {
+        public RestrictionChanged {
+            envelope(eventId, eventType, schemaVersion, sourceModule, aggregateKey, aggregateVersion,
+                    occurredAt, traceId);
+            text(roomId, 64, "roomId");
+            text(posId, 64, "posId");
+            text(reason, 256, "reason");
+            text(ticketNo, 64, "ticketNo");
+            if (layoutVersion < 1 || layoutVersion > 0xffff_ffffL || snapshotVersion < 1) {
+                throw new IllegalArgumentException("限制事件版本无效");
+            }
+            if (restricted ? verifiedAt == null : repairedAt == null) {
+                throw new IllegalArgumentException("限制事件缺少核验或修复时间");
+            }
+            occurredAt = millis(occurredAt);
+            if (verifiedAt != null) {
+                verifiedAt = millis(verifiedAt);
+            }
+            if (repairedAt != null) {
+                repairedAt = millis(repairedAt);
+            }
         }
     }
 

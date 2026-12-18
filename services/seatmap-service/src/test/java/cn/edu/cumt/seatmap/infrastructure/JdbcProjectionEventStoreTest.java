@@ -6,12 +6,14 @@ import cn.edu.cumt.seatmap.domain.InvalidProjectionEventException;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.InvalidType;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.LayoutChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.MonitorInvalid;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatFrame;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatState;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.SeatUpdate;
 import cn.edu.cumt.seatmap.domain.ProjectionEvent.Source;
 import cn.edu.cumt.seatmap.domain.PublishedLayout;
 import cn.edu.cumt.seatmap.domain.PublishedLayout.Position;
+import cn.edu.cumt.seatmap.domain.RestrictionSnapshot;
 import cn.edu.cumt.seatmap.domain.SeatSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,7 +82,10 @@ class JdbcProjectionEventStoreTest {
                   CONSTRAINT ck_source CHECK (source IS NULL OR source IN ('SIMULATED','LIVE')),
                   CONSTRAINT ck_display_identifiers CHECK (
                     (camera_id IS NULL OR CHAR_LENGTH(TRIM(camera_id)) > 0)
-                    AND (session_id IS NULL OR CHAR_LENGTH(TRIM(session_id)) > 0)))
+                    AND (session_id IS NULL OR CHAR_LENGTH(TRIM(session_id)) > 0)),
+                  CONSTRAINT ck_display_restriction CHECK (
+                    (restricted IS NULL AND restriction_at IS NULL)
+                    OR (restricted IS NOT NULL AND restriction_at IS NOT NULL)))
                 """);
         jdbc.execute("""
                 CREATE TABLE inbox_event (event_id CHAR(36) NOT NULL PRIMARY KEY,
@@ -383,6 +388,177 @@ class JdbcProjectionEventStoreTest {
         assertThat(count("inbox_event")).isZero();
     }
 
+    @Test
+    void restrictionSnapshotUpdatesOnlyRestrictionColumnsAndDeduplicatesEvent() {
+        install(v1());
+        assertThat(store.applyFrame(frame(UUID.randomUUID(), 2, T0, Source.LIVE, List.of(
+                new SeatUpdate("P1", SeatState.AVAILABLE, true),
+                new SeatUpdate("P2", SeatState.OCCUPIED, true))))).isEqualTo(Outcome.APPLIED);
+
+        var event = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 1, true, 3);
+        var snapshot = restriction(3, T0.plusSeconds(10),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(9)));
+        assertThat(store.applyRestrictionChanged(event, snapshot)).isEqualTo(Outcome.APPLIED);
+
+        assertThat(booleanValue("P1", "restricted")).isTrue();
+        assertThat(time("P1", "restriction_at")).isEqualTo(watermark(3));
+        assertThat(booleanValue("P2", "restricted")).isFalse();
+        assertThat(time("P2", "restriction_at")).isEqualTo(watermark(3));
+        assertThat(text("P1", "display_state")).isEqualTo("FREE");
+        assertThat(booleanValue("P1", "valid")).isTrue();
+        assertThat(text("P1", "source")).isEqualTo("LIVE");
+        assertThat(time("P1", "capture_time")).isEqualTo(utc(T0));
+        assertThat(text("P2", "display_state")).isEqualTo("OCCUPIED");
+        assertThat(count("inbox_event")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM inbox_event WHERE event_type = ?",
+                Integer.class, "restriction.changed")).isOne();
+
+        assertThat(store.applyRestrictionChanged(event, snapshot)).isEqualTo(Outcome.DUPLICATE);
+        assertThat(count("inbox_event")).isEqualTo(2);
+    }
+
+    @Test
+    void restrictionSnapshotRepairAndEmptySnapshotClearOnlyRestrictedFlags() {
+        install(v1());
+        var blocked = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 1, true, 3);
+        assertThat(store.applyRestrictionChanged(blocked, restriction(3, T0.plusSeconds(10),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(9)),
+                new RestrictionSnapshot.Item("P2", true, T0.plusSeconds(9))))).isEqualTo(Outcome.APPLIED);
+        assertThat(booleanValue("P1", "restricted")).isTrue();
+        assertThat(booleanValue("P2", "restricted")).isTrue();
+
+        var partialRepair = restrictionChanged(UUID.randomUUID(), 4, T0.plusSeconds(30), ROOM, "P1", 1, false, 4);
+        assertThat(store.applyRestrictionChanged(partialRepair, restriction(4, T0.plusSeconds(25),
+                new RestrictionSnapshot.Item("P2", true, T0.plusSeconds(24))))).isEqualTo(Outcome.APPLIED);
+        assertThat(booleanValue("P1", "restricted")).isFalse();
+        assertThat(time("P1", "restriction_at")).isEqualTo(watermark(4));
+        assertThat(booleanValue("P2", "restricted")).isTrue();
+        assertThat(time("P2", "restriction_at")).isEqualTo(watermark(4));
+
+        var clearAll = restrictionChanged(UUID.randomUUID(), 5, T0.plusSeconds(40), ROOM, "P2", 1, false, 5);
+        assertThat(store.applyRestrictionChanged(clearAll, restriction(5, T0.plusSeconds(35))))
+                .isEqualTo(Outcome.APPLIED);
+        assertThat(booleanValue("P1", "restricted")).isFalse();
+        assertThat(booleanValue("P2", "restricted")).isFalse();
+        assertThat(time("P2", "restriction_at")).isEqualTo(watermark(5));
+        assertThat(count("inbox_event")).isEqualTo(3);
+    }
+
+    @Test
+    void olderRestrictionSnapshotCannotOverrideNewerRestrictionState() {
+        install(v1());
+        var newer = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(50), ROOM, "P1", 1, true, 5);
+        assertThat(store.applyRestrictionChanged(newer, restriction(5, T0.plusSeconds(40),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(40))))).isEqualTo(Outcome.APPLIED);
+        assertThat(booleanValue("P1", "restricted")).isTrue();
+
+        var older = restrictionChanged(UUID.randomUUID(), 3, T0.plusSeconds(55), ROOM, "P1", 1, false, 5);
+        assertThat(store.applyRestrictionChanged(older, restriction(5, T0.plusSeconds(30))))
+                .isEqualTo(Outcome.LATE);
+        assertThat(booleanValue("P1", "restricted")).isTrue();
+        assertThat(time("P1", "restriction_at")).isEqualTo(watermark(5));
+        assertThat(count("inbox_event")).isEqualTo(2);
+
+        var next = restrictionChanged(UUID.randomUUID(), 4, T0.plusSeconds(60), ROOM, "P2", 1, true, 6);
+        assertThat(store.applyRestrictionChanged(next, restriction(6, T0.plusSeconds(45),
+                new RestrictionSnapshot.Item("P2", true, T0.plusSeconds(45))))).isEqualTo(Outcome.APPLIED);
+        assertThat(booleanValue("P1", "restricted")).isFalse();
+        assertThat(booleanValue("P2", "restricted")).isTrue();
+        assertThat(time("P2", "restriction_at")).isEqualTo(watermark(6));
+    }
+
+    @Test
+    void olderSnapshotVersionWithEqualAsOfCannotOverrideAppliedWatermark() {
+        install(v1());
+        var newer = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(70), ROOM, "P1", 1, true, 12);
+        assertThat(store.applyRestrictionChanged(newer, restriction(12, T0.plusSeconds(60),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(60))))).isEqualTo(Outcome.APPLIED);
+
+        var older = restrictionChanged(UUID.randomUUID(), 3, T0.plusSeconds(71), ROOM, "P1", 1, false, 11);
+        assertThat(store.applyRestrictionChanged(older, restriction(11, T0.plusSeconds(60))))
+                .isEqualTo(Outcome.LATE);
+        assertThat(booleanValue("P1", "restricted")).isTrue();
+        assertThat(time("P1", "restriction_at")).isEqualTo(watermark(12));
+        assertThat(count("inbox_event")).isEqualTo(2);
+    }
+
+    @Test
+    void restrictionSnapshotRejectsInvalidScopePositionsAndLayoutStateAtomically() {
+        var event = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 1, true, 3);
+        var valid = restriction(3, T0.plusSeconds(10),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(9)));
+        assertThat(store.applyRestrictionChanged(event, valid)).isEqualTo(Outcome.LAYOUT_MISSING);
+        assertThat(count("inbox_event")).isZero();
+
+        install(v1());
+        assertThatThrownBy(() -> store.applyRestrictionChanged(event,
+                new RestrictionSnapshot("other", 1, 3, T0.plusSeconds(10), List.of())))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> store.applyRestrictionChanged(event,
+                new RestrictionSnapshot(ROOM, 2, 3, T0.plusSeconds(10), List.of())))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> store.applyRestrictionChanged(event,
+                new RestrictionSnapshot(ROOM, 1, 2, T0.plusSeconds(10), List.of())))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThatThrownBy(() -> store.applyRestrictionChanged(event, null))
+                .isInstanceOf(InvalidProjectionEventException.class);
+
+        var unknownEventPos = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P9", 1, true, 3);
+        assertThatThrownBy(() -> store.applyRestrictionChanged(unknownEventPos, valid))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        var unknownSnapshotPos = restriction(3, T0.plusSeconds(10),
+                new RestrictionSnapshot.Item("P9", true, T0.plusSeconds(9)));
+        assertThatThrownBy(() -> store.applyRestrictionChanged(event, unknownSnapshotPos))
+                .isInstanceOf(InvalidProjectionEventException.class);
+        assertThat(booleanValue("P1", "restricted")).isNull();
+        assertThat(time("P1", "restriction_at")).isNull();
+        assertThat(count("inbox_event")).isZero();
+
+        var futureEvent = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 2, true, 3);
+        var futureSnapshot = new RestrictionSnapshot(ROOM, 2, 3, T0.plusSeconds(10), List.of());
+        assertThat(store.applyRestrictionChanged(futureEvent, futureSnapshot))
+                .isEqualTo(Outcome.VERSION_MISMATCH);
+        assertThat(count("inbox_event")).isZero();
+
+        assertThat(store.applyRestrictionChanged(event, valid)).isEqualTo(Outcome.APPLIED);
+        var changed = new LayoutChanged(UUID.randomUUID(), "layout.changed", 1, "A", ROOM, 2,
+                T0.plusSeconds(60), TRACE, ROOM, 2);
+        assertThat(store.applyLayoutChanged(changed, v2())).isEqualTo(Outcome.APPLIED);
+        var oldEvent = restrictionChanged(UUID.randomUUID(), 3, T0.plusSeconds(70), ROOM, "P1", 1, true, 4);
+        assertThat(store.applyRestrictionChanged(oldEvent, restriction(4, T0.plusSeconds(65),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(65))))).isEqualTo(Outcome.STALE);
+        assertThat(count("inbox_event")).isEqualTo(2);
+    }
+
+    @Test
+    void restrictionEventConflictsRollBackAndKeepPriorRestriction() {
+        install(v1());
+        var first = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 1, true, 3);
+        var snapshot = restriction(3, T0.plusSeconds(10),
+                new RestrictionSnapshot.Item("P1", true, T0.plusSeconds(9)));
+        assertThat(store.applyRestrictionChanged(first, snapshot)).isEqualTo(Outcome.APPLIED);
+
+        var sameIdDifferent = new RestrictionChanged(first.eventId(), "restriction.changed", 1, "E",
+                first.aggregateKey(), 2, first.occurredAt(), TRACE, ROOM, "P1", 1, false, "DAMAGED", null,
+                first.occurredAt().minusSeconds(1), "T001", 3);
+        assertThatThrownBy(() -> store.applyRestrictionChanged(sameIdDifferent,
+                restriction(3, T0.plusSeconds(11))))
+                .isInstanceOf(EventConflictException.class);
+        assertThat(booleanValue("P1", "restricted")).isTrue();
+        assertThat(count("inbox_event")).isOne();
+
+        var sameBusinessDifferent = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 1,
+                false, 3);
+        assertThatThrownBy(() -> store.applyRestrictionChanged(sameBusinessDifferent,
+                restriction(3, T0.plusSeconds(11))))
+                .isInstanceOf(EventConflictException.class);
+        assertThat(count("inbox_event")).isOne();
+
+        var sameBusinessSame = restrictionChanged(UUID.randomUUID(), 2, T0.plusSeconds(20), ROOM, "P1", 1, true, 3);
+        assertThat(store.applyRestrictionChanged(sameBusinessSame, snapshot)).isEqualTo(Outcome.DUPLICATE);
+        assertThat(count("inbox_event")).isOne();
+    }
+
     private void install(PublishedLayout layout) {
         projection.install(layout);
     }
@@ -413,6 +589,20 @@ class JdbcProjectionEventStoreTest {
                 occurredAt.plusSeconds(1), TRACE, ROOM, "CAM1", type, null, occurredAt, recoveredAt);
     }
 
+    private static RestrictionChanged restrictionChanged(UUID eventId, long aggregateVersion, Instant occurredAt,
+                                                         String room, String posId, long layoutVersion,
+                                                         boolean restricted, long snapshotVersion) {
+        return new RestrictionChanged(eventId, "restriction.changed", 1, "E",
+                room + ":" + layoutVersion + ":" + posId, aggregateVersion, occurredAt, TRACE, room, posId,
+                layoutVersion, restricted, "DAMAGED", restricted ? occurredAt.minusSeconds(2) : null,
+                restricted ? null : occurredAt.minusSeconds(2), "T001", snapshotVersion);
+    }
+
+    private static RestrictionSnapshot restriction(long snapshotVersion, Instant asOf,
+                                                   RestrictionSnapshot.Item... items) {
+        return new RestrictionSnapshot(ROOM, 1, snapshotVersion, asOf, List.of(items));
+    }
+
     private String text(String posId, String column) {
         return jdbc.queryForObject("SELECT " + column + " FROM seat_display_state WHERE layout_version=1 "
                 + "AND pos_id=?", String.class, posId);
@@ -432,6 +622,10 @@ class JdbcProjectionEventStoreTest {
     private int count(String table) {
         Integer value = jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
         return value == null ? 0 : value;
+    }
+
+    private static LocalDateTime watermark(long snapshotVersion) {
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(snapshotVersion), ZoneOffset.UTC);
     }
 
     private static LocalDateTime utc(Instant instant) {
