@@ -4,12 +4,16 @@ import cn.edu.cumt.campus.governance.domain.AdminTicket;
 import cn.edu.cumt.campus.governance.domain.AdminTicketPage;
 import cn.edu.cumt.campus.governance.domain.AdminTicketSummary;
 import cn.edu.cumt.campus.governance.domain.RestrictionCaseRow;
+import cn.edu.cumt.campus.governance.domain.RestrictionItem;
 import cn.edu.cumt.campus.governance.domain.RestrictionRow;
+import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotData;
+import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotState;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
 import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
@@ -401,6 +405,47 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
             throw new IllegalStateException("restriction_snapshot_state upsert failed");
         }
         return current;
+    }
+
+    @Override
+    public Optional<RestrictionSnapshotData> findRestrictionSnapshot(String roomId, long layoutVersion) {
+        RestrictionSnapshotData result = jdbcTemplate.query("""
+                        SELECT s.snapshot_version, s.updated_at AS snapshot_updated_at,
+                               r.room_id, r.pos_id, r.layout_version, r.restricted, r.reason,
+                               r.version AS restriction_version, r.updated_at AS restriction_updated_at
+                        FROM restriction_snapshot_state s
+                        LEFT JOIN seat_restriction r
+                          ON r.room_id = s.room_id
+                         AND r.layout_version = s.layout_version
+                         AND r.restricted = TRUE
+                        WHERE s.room_id = ? AND s.layout_version = ?
+                        ORDER BY r.pos_id ASC
+                        """,
+                (ResultSetExtractor<RestrictionSnapshotData>) rs -> {
+                    RestrictionSnapshotState state = null;
+                    List<RestrictionItem> items = new ArrayList<>();
+                    while (rs.next()) {
+                        if (state == null) {
+                            state = new RestrictionSnapshotState(
+                                    rs.getLong("snapshot_version"),
+                                    instant(rs, "snapshot_updated_at"));
+                        }
+                        String posId = rs.getString("pos_id");
+                        if (posId != null) {
+                            items.add(new RestrictionItem(
+                                    rs.getString("room_id"),
+                                    posId,
+                                    rs.getLong("layout_version"),
+                                    rs.getBoolean("restricted"),
+                                    rs.getString("reason"),
+                                    rs.getLong("restriction_version"),
+                                    formatInstant(instant(rs, "restriction_updated_at"))));
+                        }
+                    }
+                    return state == null ? null : new RestrictionSnapshotData(state, items);
+                },
+                roomId, layoutVersion);
+        return Optional.ofNullable(result);
     }
 
     @Override
