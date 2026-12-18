@@ -112,3 +112,21 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 - 浏览中教室 `temporarilyClosed=true` 时重新回查台账后返回 HTTP 403 / `40302`、`data=null`、无 `X-Page-Id`、不泄露地点且不再读取布局；`UNAVAILABLE` 资格在读取台账前直接拒绝。
 
 执行命令：`mvn -B -ntp -Dtest=LocationGuidanceAcceptanceTest test`。2026-12-16 本地执行记录：该用例 `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`，模块全量 `mvn -B -ntp clean verify` 为 `Tests run: 158, Failures: 0, Errors: 0, Skipped: 0`，SpotBugs `BugInstance size is 0`。前端将 `null` 显示为“未提供”、人工页面截图与真实 A 服务/MySQL 联调未在本地默认测试执行。
+
+### D-02-T3 四态图例一致性验收（TC-D-002）
+
+`LegendConsistencyAcceptanceTest` 通过 H2 投影、`JdbcLayoutProjection`、`JdbcProjectionEventStore`、`ProjectionSyncService`、`DetailSnapshotReader`、`SeatMapQuery` 与 `DetailController`（MockMvc + `DetailErrorAdvice`）执行 4 项本地自动化验收，固定时钟 `2026-12-16T02:30:00Z`（北京时间 10:30），教室 `B2-A302`，日期 `2026-12-16`，时段 `S1`，资格时段 `S1-S2`（北京时间 10:00–12:00），4 座布局（内部位置 `pos-a-internal`…`pos-d-internal`，响应仅返回随机 `seatKey`）。测试数据由测试内事件构造与内存 H2 提供，不依赖外部 A/B/E 服务。
+
+测试步骤、测试数据与预期结果：
+
+| 步骤 | 测试数据 | 预期结果 | 本地执行 |
+| --- | --- | --- | --- |
+| 1. 无 B 帧时请求详情 | 新装 4 座布局，无帧、无 E 快照 | HTTP 200；四座均为 `UNCONFIRMED`；`restricted` 省略（限制未知）；`source/latestCaptureTime/invalid` 为 `null`；四态枚举恰为契约 4 值 | 通过 |
+| 2. 输入 B 四态帧 | `SIMULATED` 帧，采集时间 `02:29:40Z`：`AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN(valid=false)` | `displayState` 依次 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED`；`source=SIMULATED`、`latestCaptureTime=02:29:40Z`、`invalid=null`；座位字段仅 `seatKey/x/y/displayState`（无内部编号、无 `posId`） | 通过 |
+| 3. 观测超龄边界 | `SIMULATED` 帧采集 `02:29:50Z`；时钟推进到采集后 90 秒及 90 秒零 1 毫秒 | 恰为 90 秒仍 `FREE` 且 `invalid=null`；超过 1 毫秒四座全部 `UNCONFIRMED`，`invalid.type=STALE`、`invalid.since=02:31:20Z`，`latestCaptureTime/source` 保留，响应不含 `FREE` | 通过 |
+| 4. 失效与恢复信号 | `LIVE` 帧采集 `02:29:35Z`，随后 `STREAM_LOST` 信号 `02:29:40Z`、恢复信号 `02:29:43Z`（均无新帧），再发 `SIMULATED` 新帧采集 `02:29:45Z` | 初始四座 `FREE`；失效后全部 `UNCONFIRMED`、`invalid=STREAM_LOST`；恢复后无新帧仍全部 `UNCONFIRMED`、`invalid=null`；新帧后恢复为 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED` 且 `latestCaptureTime=02:29:45Z` | 通过 |
+| 5. E 限制叠加与修复 | B 帧后 E 完整快照 v3（`pos-b-internal` 受限），再以空快照 v4 修复 | v3 后仅 `pos-b-internal` 为 `restricted=true`，其余为 `false`；v4 后全部 `restricted=false`；两次操作前后 `displayState` 与数据库 B 列（`display_state/valid/source/capture_time/publish_time/last_valid_capture_time/invalid_type/signal_at`）均不变 | 通过 |
+
+执行命令：`mvn -B -ntp -Dtest=LegendConsistencyAcceptanceTest test`。2026-12-16 本地执行记录：该用例 `Tests run: 4, Failures: 0, Errors: 0, Skipped: 0`，模块全量 `mvn -B -ntp clean verify` 为 `Tests run: 180, Failures: 0, Errors: 0, Skipped: 0`，SpotBugs `BugInstance size is 0` / `Error size is 0`。
+
+未执行项：四态语义与颜色的前端图例组件、普通/去色截图人工辨识判读（TC-D-002 人工项）、真实 A/B/E 服务与 MySQL/Kafka 联调，以及 CodeArts 测试计划结果录入均未在本地默认测试执行（本仓库无 `frontend/` 源码，且禁止修改 `frontend/`）。
