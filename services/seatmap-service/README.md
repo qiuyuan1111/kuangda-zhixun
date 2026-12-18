@@ -302,3 +302,15 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=StudentAdminAttemptsAcceptanceTest test` 通过 1 项（0 failures/errors/skipped）；全量 `mvn -B -ntp clean verify` 通过 162 项（0 failures/errors/skipped）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`。
 
 未执行项：学生账号尝试修改布局/修改监测（属模块 A/B 管理接口，D 仓库无对应实现，需跨模块联调/系统集成环境验证）；真实认证网关与令牌校验、真实 MySQL/Redis 与前端页面越权访问、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-05-T3 TN-D-005 四态一致性验收归档
+
+归档运行编号 `20261217-d-tn-d-005`，本地归档目录 `04-测试/20261217-d-tn-d-005/`，包含 `TN-D-005.md`、三组定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-05-T1 四态切换、乱序与换版 | `test/d-state-consistency` @ `d19b523` | 3 项通过 | 4 座连续 5 帧四态 20/20；重复/乱序覆盖 0 次；换版后旧帧被拒绝 |
+| D-NFR-05-T2 四态正确率与乱序覆盖 | `test/d-four-state-accuracy` @ `775196a` | 1 项通过 | 12 座 4 帧四态 48/48；乱序后保持 48/48；合计 96/96 |
+| D-NFR-05-T4 观测时间、可用数与来源 | `test/d-source-observation` @ `17c9d0c` | 1 项通过 | 5 个场景来源/时间/可用数/四态均 5/5 匹配 |
+
+未执行项：真实模块 C 联调、真实 MySQL/Redis/Kafka、前端页面四态展示与去色辨识、CodeArts 测试计划录入及组长签审均“未执行”。
