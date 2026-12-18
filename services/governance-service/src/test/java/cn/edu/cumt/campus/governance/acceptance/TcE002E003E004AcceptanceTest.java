@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -247,8 +248,12 @@ class TcE002E003E004AcceptanceTest {
                 TICKETS + "/" + ticketNo + "/verify", ADMIN_TOKEN, "tc3-verify", TRACE_1,
                 "{\"version\":2,\"affectsUse\":true,\"conclusion\":\"确认影响使用\","
                         + "\"evidence\":\"现场照片与核查记录\"}"), TRACE_1);
+        assertEquals(4, verified.size());
         assertEquals("PROCESSING", verified.get("status").asText());
         assertEquals(3, verified.get("version").asLong());
+        assertTrue(verified.get("conditionId").isTextual());
+        String conditionId = verified.get("conditionId").asText();
+        assertFalse(conditionId.isBlank());
         Map<String, Object> afterVerify = jdbcTemplate.queryForMap(
                 "SELECT affects_use, conclusion, verified_at FROM feedback_ticket WHERE ticket_no = ?", ticketNo);
         assertEquals(true, afterVerify.get("affects_use"));
@@ -260,8 +265,8 @@ class TcE002E003E004AcceptanceTest {
         assertEquals(1, count("seat_restriction_case"));
         assertEquals(true, jdbcTemplate.queryForObject("SELECT restricted FROM seat_restriction", Boolean.class));
         assertEquals(1, count("outbox_event"));
-        String conditionId = jdbcTemplate.queryForObject(
-                "SELECT condition_id FROM seat_restriction_case WHERE ticket_no = ?", String.class, ticketNo);
+        assertEquals(conditionId, jdbcTemplate.queryForObject(
+                "SELECT condition_id FROM seat_restriction_case WHERE ticket_no = ?", String.class, ticketNo));
 
         JsonNode repaired = assertSuccess(postJson(
                 TICKETS + "/" + ticketNo + "/repair", ADMIN_TOKEN, "tc3-repair", TRACE_1,
