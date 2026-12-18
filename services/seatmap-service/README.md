@@ -231,3 +231,19 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=UnauthorizedAccessAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
 
 未执行项：真实认证网关/令牌校验联调、真实 MySQL 审计表写入与前端页面越权访问验证均未执行。
+
+### D-NFR-05-T4 观测时间、可用数与来源标识场景核验
+
+对应任务 TASK-71279230、验收用例 D-NFR-05-T4：在模块 D 侧按联调场景比对 `latestCaptureTime`、可用座位数与 `source`。
+
+| 场景 | 输入与操作 | 预期（观测时间 / 来源 / 可用数 / 四态） |
+| --- | --- | --- |
+| 1 无观测 | 布局刚初始化、尚未收到有效帧 | `null` / `null` / `0` / 全部 `UNCONFIRMED` |
+| 2 模拟观测 | 应用 `SIMULATED` 帧（CAM1，采集时刻 `NOW-50s`，2 `AVAILABLE`、1 `OCCUPIED`、1 `RESERVED_BY_ITEM`） | `NOW-50s` / `SIMULATED` / `2` / `FREE×2`、`OCCUPIED`、`RESERVED_BY_ITEM` |
+| 3 实时观测 | 应用更晚的 `LIVE` 帧（CAM2，采集时刻 `NOW-40s`，3 `AVAILABLE`、1 `OCCUPIED`） | `NOW-40s` / `LIVE` / `3` / `FREE×3`、`OCCUPIED` |
+| 4 实时帧含无效座位 | 应用更晚的 `LIVE` 帧（CAM2，采集时刻 `NOW-30s`，1 `AVAILABLE`、1 `OCCUPIED`、1 `RESERVED_BY_ITEM`、1 `UNKNOWN(valid=false)`） | `NOW-30s` / `LIVE` / `1` / `FREE`、`OCCUPIED`、`RESERVED_BY_ITEM`、`UNCONFIRMED` |
+| 5 回到模拟来源 | 应用更新的 `SIMULATED` 帧（CAM1，采集时刻 `NOW-20s`，1 `OCCUPIED`、3 `AVAILABLE`） | `NOW-20s` / `SIMULATED` / `3` / `OCCUPIED`、`FREE×3` |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=ObservationSourceAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`），5 个场景的来源标识、观测时间、可用数、四态均 5/5 匹配；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：与模块 C 真实服务的联调比对未执行（本测试以模块 D 侧预设场景验证）；真实前端页面展示、真实 Kafka/MySQL/Redis 环境未执行。
