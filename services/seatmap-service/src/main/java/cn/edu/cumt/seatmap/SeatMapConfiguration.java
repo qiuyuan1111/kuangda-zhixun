@@ -2,13 +2,19 @@ package cn.edu.cumt.seatmap;
 
 import cn.edu.cumt.seatmap.api.DetailController;
 import cn.edu.cumt.seatmap.api.DetailErrorAdvice;
+import cn.edu.cumt.seatmap.api.FeedbackContextController;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader;
+import cn.edu.cumt.seatmap.application.FeedbackContextService;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
+import cn.edu.cumt.seatmap.infrastructure.AesGcmFeedbackContextSigner;
 import cn.edu.cumt.seatmap.infrastructure.EventJsonParser;
 import cn.edu.cumt.seatmap.infrastructure.JdbcAccessAudit;
+import cn.edu.cumt.seatmap.infrastructure.JdbcFeedbackAudit;
+import cn.edu.cumt.seatmap.infrastructure.JdbcFeedbackContextStore;
 import cn.edu.cumt.seatmap.infrastructure.JdbcLayoutProjection;
 import cn.edu.cumt.seatmap.infrastructure.JdbcProjectionEventStore;
+import cn.edu.cumt.seatmap.infrastructure.RedisFeedbackIdempotency;
 import cn.edu.cumt.seatmap.infrastructure.RedisPageMappings;
 import cn.edu.cumt.seatmap.infrastructure.ResourceCatalog;
 import cn.edu.cumt.seatmap.infrastructure.ResourceEligibilityClient;
@@ -58,6 +64,47 @@ public class SeatMapConfiguration {
         var jdbc = new JdbcTemplate(dataSource);
         var reader = new DetailSnapshotReader(catalog, projection, pages, clock);
         return new SeatMapQuery(resource, reader, new JdbcAccessAudit(jdbc, version), clock);
+    }
+
+
+    @Bean
+    AesGcmFeedbackContextSigner feedbackContextSigner(
+            @Value("${seatmap.feedback-context-key:}") String key) {
+        return new AesGcmFeedbackContextSigner(key);
+    }
+
+    @Bean
+    JdbcFeedbackContextStore feedbackContextStore(DataSource dataSource) {
+        var jdbc = new JdbcTemplate(dataSource);
+        var tx = new TransactionTemplate(new JdbcTransactionManager(dataSource));
+        return new JdbcFeedbackContextStore(jdbc, tx);
+    }
+
+    @Bean
+    JdbcFeedbackAudit feedbackAudit(DataSource dataSource,
+                                    @Value("${seatmap.service-version:dev}") String version) {
+        return new JdbcFeedbackAudit(new JdbcTemplate(dataSource), version);
+    }
+
+    @Bean
+    RedisFeedbackIdempotency feedbackIdempotency(StringRedisTemplate redis,
+            @Value("${seatmap.feedback-idempotency-ttl:PT24H}") String ttl) {
+        return new RedisFeedbackIdempotency(redis, Duration.parse(ttl));
+    }
+
+    @Bean
+    FeedbackContextService feedbackContextService(ResourceEligibilityClient resource, RedisPageMappings pages,
+                                                  JdbcFeedbackContextStore store,
+                                                  AesGcmFeedbackContextSigner signer,
+                                                  RedisFeedbackIdempotency idempotency,
+                                                  JdbcFeedbackAudit audit, Clock clock) {
+        return new FeedbackContextService(resource, pages, store, signer, idempotency, audit, clock);
+    }
+
+    @Bean
+    FeedbackContextController feedbackContextController(
+            ObjectProvider<DetailController.IdentityResolver> identities, FeedbackContextService service) {
+        return new FeedbackContextController(identities.getIfAvailable(), service);
     }
 
     @Bean
