@@ -75,3 +75,20 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 单独执行 `mvn -Dtest=JdbcAccessAuditIT test` 需要本机隔离 MySQL 8.0.30+ 和空库 `campus_seatmap`。通过环境变量 `SEATMAP_TEST_MYSQL_PORT`、`SEATMAP_TEST_MYSQL_USER`、`SEATMAP_TEST_MYSQL_PASSWORD` 注入连接信息。测试只连接 127.0.0.1，会先检查空库，再执行并校验仓库内 D 的冻结迁移，复跑迁移并写入测试审计。禁止指向共享库或正式环境。
 
 单独执行 `mvn -Dtest=DetailSnapshotIT test` 使用另一份隔离空库，沿用上述变量，另以 `SEATMAP_TEST_REDIS_PORT` 指向本机隔离 Redis。测试通过 MockMvc、测试身份和 HTTP 模拟的 A 服务驱动真实 D 查询链路，逐点比较两套布局，检查跨页、跨会话和换版隔离。此测试禁用布局短缓存以确定性地切换测试版本。
+
+## D-01 验收用例（本地可执行部分）
+
+`DetailAcceptanceCasesTest`（包 `cn.edu.cumt.seatmap.acceptance`）使用内存 H2 与本机回环模拟 A，经 `MockMvc → DetailController/DetailErrorAdvice → SeatMapQuery → DetailSnapshotReader → ProjectionSyncService/JdbcProjectionEventStore → JdbcAccessAudit` 真实 HTTP 控制器链路验收。H2 表按冻结迁移补充了 `CHECK`、唯一键与外键约束，但 `ON DUPLICATE KEY UPDATE`、`FOR UPDATE` 与并发隔离仍只是近似，不等于 MySQL 实测：
+
+| 用例 | 本地步骤与数据 | 断言证据 |
+|---|---|---|
+| TC-D-001 | 发布两套行列/容量不同的布局（V1 2×2/4 座、V2 3×2/6 座），通过 IF-D-01 HTTP 请求 | 200 四字段信封、`X-Trace-Id`、`X-Page-Id`；每座 `x/y` 与 IF-A-03 坐标逐点一致，座位数等于容量；页键/响应体不含 `internal-`；`highlightFlag=false`、限制未知省略 `restricted`、时间戳带时区 |
+| TC-D-004 | B 发布四态帧（AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN+valid=false）及连续更新帧，经 IF-D-01 HTTP 读取 | 映射为 FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED，`latestCaptureTime` 取 B 采集时间且为带偏移 ISO 时间；90 秒边界仍有效、超龄 1ms 转 UNCONFIRMED 与 `invalid.type=STALE` |
+| TC-D-007 | 资格返回 UNAVAILABLE（CLOSED/DISABLED/NO_NOTICE/EXPIRED/NOT_LISTED/SOURCE_UNAVAILABLE）、台账临时关闭，以及 A 超时/503/畸形响应/缺 `X-Trace-Id` 导致资格无法确认 | HTTP 403/40302、四字段信封、`data=null`、无 `X-Page-Id`；不请求布局、不签发页键；`display_audit_log` 记录 ACCESS_DENIED 且 `reason_code` 属于固定白名单（`SeatMapQuery.Denial` 枚举名，≤48 字符；冻结契约/迁移本身仅校验非空） |
+| TC-D-012 | V1 有观测后发布 V2 `layout.changed`，随后注入旧版帧与新版帧 | 新版 6 座初始化 UNCONFIRMED，同名位置不继承旧值，旧页键/座位键不复用，旧版帧返回 `STALE`、不写入 `inbox_event` 且不改新版；新版全量帧正常刷新 |
+| 约束校验 | 尝试写入 REPLAY 来源帧、非法 displayState、空白审计原因 | H2 上的冻结 CHECK 约束拒绝，事务/语句失败 |
+
+**本地已验证**：默认 `mvn clean verify`（含 SpotBugs 绑定）可通过上述用例。**未执行/不在此层验证**：UI-21 列表入口与交互提示、真实 MySQL/Redis 集成测试（`DetailSnapshotIT`、`JdbcAccessAuditIT`，需 `mvn -Pintegration-tests verify` 与隔离环境）、真实 MySQL 锁/upsert 并发语义、真实 A/B 服务联动、CodeArts TestPlan 录入与共享环境验收。
+
+在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A 的 HTTP 响应；事件同步单测使用内存 H2 验证事务提交/回滚、去重、乱序、换版、失效与恢复，并覆盖消费端重试/DLT 分类及 DLT 目标主题。默认 `verify` 已绑定 SpotBugs `check`（0 项问题）。真实 Kafka 与 DLT 端到端投递未在本地默认测试中执行，需联调环境验证。
+单独执行 `mvn -Dtest=DetailSnapshotIT test` 使用另一份隔离空库，沿用上述变量，另以 `SEATMAP_TEST_REDIS_PORT` 指向本机隔离 Redis。测试通过 MockMvc、测试身份和 HTTP 模拟的 A 服务驱动真实 D 查询链路，逐点比较两套布局，检查跨页、跨会话和换版隔离。此测试禁用布局短缓存以确定性地切换测试版本。也可使用 `mvn -Pintegration-tests verify` 由 Failsafe 统一运行 `*IT`，同样需要上述隔离 MySQL/Redis 环境。
