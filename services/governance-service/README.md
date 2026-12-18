@@ -31,6 +31,15 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - DOCX 导出：`ReportDocxExporter` 用 ZIP/OOXML 生成含标题、报告编号、统计范围、工单与健康事件统计、缺失说明、数据来源与生成时间的 `.docx`，写入本地存储目录并记录 `object_key/file_hash`（SHA-256）。
 - `GET /api/v1/governance/reports/{id}`（IF-E-07b）：仅报告 requester 本人可读，返回 `reportId/status/createdAt`。
 - 契约对齐说明：冻结契约未定义下载 HTTP 路径且未接入 OBS，当前响应不返回可选 `downloadUrl`，DOCX 生成服务与文件哈希已落库；下载接口/私有桶短期链接待组长确认。当前在请求内同步生成并返回 `SUCCESS`，后续可替换异步 worker。
+## 已实现切片（IF-E-02）
+
+`GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：
+
+- 认证：`Bearer` 令牌占位实现要求 `STUDENT` 角色；只按认证主体 `student_id` 过滤，不接受客户端传入用户标识。
+- 查询参数：`page` 默认 1 且 `>=1`；`pageSize` 默认 20 且 `1..100`；`status` 可选，仅接受 `PENDING/PROCESSING/MANUAL_REVIEW/REPAIRED/CLOSED`；非法参数返回 `400/40001`。
+- 响应：`items[{ticketNo,status,type,description,createdAt,updatedAt}]、page、pageSize、total`；不返回 `room_id`、`pos_id`、`layout_version`、`student_id`、审计或证据信息。
+- 排序：按 `created_at DESC, ticket_no DESC` 稳定排序；支持分页并返回本人（或过滤后）总数。
+- 定位：冻结契约仅定义学生列表接口 IF-E-02，未定义学生端单条详情接口；本切片不新增契约外接口。
 
 ## 配置与验证
 
