@@ -97,7 +97,9 @@ class DetailSnapshotIT {
                 Duration.ofSeconds(2), () -> credential);
 
         context.setServletContext(new MockServletContext());
-        context.setEnvironment(new MockEnvironment().withProperty("seatmap.layout-recheck", "PT0S"));
+        context.setEnvironment(new MockEnvironment()
+                .withProperty("seatmap.layout-recheck", "PT0S")
+                .withProperty("seatmap.kafka.error-handler-enabled", "false"));
         var beans = context.getBeanFactory();
         beans.registerSingleton("clock", CLOCK);
         beans.registerSingleton("dataSource", db);

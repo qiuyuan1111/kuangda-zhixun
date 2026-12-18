@@ -27,9 +27,20 @@
 - 快照只读 D 已有的 B 观测与 E 限制。采集时刻按 UTC 读取，年龄超过 90 秒后失效。缺失、非本时段、失效或恢复后未收到新帧的座位均为 `UNCONFIRMED`。限制未知时省略 `restricted`。后续任务接入事件刷新和 B、E 回查。C 的跨会话绑定待确认，当前按普通详情展示。
 - 每次成功请求生成独立的 `X-Page-Id` 和随机 `seatKey`。Redis 原子保存整页映射，`seatmap.page-ttl` 默认 `PT10M`，不超过时段剩余时间。解析前须重新确认身份、资格及当前布局版本。旧版键不能在新版解析，旧映射由 TTL 清理。两个缓存默认时长均为本模块可调参数，待联调确认。
 
+### 事件消费与投影刷新
+
+- `SeatMapEventConsumer` 订阅 `campus.seat.state.published.v1`、`campus.monitor.invalid.v1`、`campus.layout.changed.v1`，使用 D 消费组。`EventJsonParser` 按 `contracts/asyncapi/` 严格校验信封与载荷，拒绝未知字段、错版、越界和非法时间（如 `publishTime < captureTime`、`recoveredAt < signal.occurredAt`、`lastValidCaptureTime > signal.occurredAt`），不记录原始载荷。所有标识字符串拒绝空白字符：schema 仅约束 `minLength=1`，这里对齐冻结迁移 `TRIM(...) > 0` 的数据库约束，避免空白标识进入事务后触发 MySQL CHECK（待组长确认收紧口径）。
+- 消费结果分三类：已应用/重复/乱序/旧版帧/旧版 `layout.changed` 正常确认；依赖不可用、布局缺失及 `layout.changed` 回查范围不符等版本未就绪抛可重试异常；解析失败、`REPLAY` 实时帧、冲突与业务拒绝不重试。`SeatMapKafkaConfiguration` 配置 `DefaultErrorHandler`（500ms 间隔、最多 2 次重试），调用 `DeadLetterPublishingRecoverer` 把仍失败或不可重试事件投递到 `topics.csv` 约定的 `<topic>.dlt.<module>`（`seatmap.kafka.dlt-module` 默认 `d`，仅接受小写字母/数字/连字符）。消费端日志只输出事件元数据。
+- `JdbcProjectionEventStore` 先校验 `layout_head` 再写 `inbox_event`：布局缺失或版本不匹配时直接返回失败结果且不写 inbox，修复投递后可重新处理；`layout.changed` 同版本仅校验已安装布局而不重复安装，旧版本事件（`layout_head` 已高于事件版本）返回 `STALE` 且不写 inbox，由消费者正常确认。同 `eventId` 同内容按重复忽略；同 `eventId` 或同业务键异文抛冲突并回滚；未知位置、帧未覆盖当前布局全部位置或数据库失败同样整体回滚。
+- 帧只在 `layout_head` 当前版本内应用，按 `posId` 排序更新，且必须覆盖当前布局全部位置（数量与 `capacity` 一致）。采集时间早于或等于已有值的乱序帧、故旧失效信号不覆盖新值；`valid=false` 只能映射 `UNCONFIRMED`，`AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN` 分别映射四态，并保留原 `last_valid_capture_time`。
+- 实时投影只接受 `SIMULATED/LIVE`。`REPLAY` 来源帧不写入实时表（迁移约束仅允许 SIMULATED/LIVE），按不可重试拒绝进入 DLT，待组长确认历史回放输入边界。
+- `monitor.invalid` 按机位更新 `invalid_type/signal_at`；无可映射机位时保守降级当前版本全部座位。携带 `recoveredAt` 的恢复信号仅清除匹配类型的失效标记并推进 `signal_at`，之后仍需采集时间晚于信号的新有效帧才能恢复显示。超龄仍由读取路径按 T=90 秒判断。`lastValidCaptureTime` 已做时间线校验，但冻结迁移的 `ck_display_frame` 只允许带帧行保存 `last_valid_capture_time`，无帧行暂不落库，待组长确认存储方案。
+- `layout.changed` 先由存储层按 `layout_head` 判断是否旧版：`head > layoutVersion` 直接返回 `STALE` 并正常确认，不回查 IF-A-03、不写 `inbox_event`、不使缓存失效；否则在事务外通过 IF-A-03 回查指定版本并校验容量、行列、坐标，再在事务内写 `inbox_event`、安装新版本和前移指针、初始化座位为 `UNCONFIRMED`；回查失败不改指针并清缓存以便重试，事务回滚或提交后再使台账与布局短缓存失效，避免提交前并发读回填旧布局。
+- `MonitorStateClient` 通过 IF-B-02 读取最近状态，校验服务身份、响应信封与唯一 `X-Trace-Id`；宿主将其注册为 `ProjectionSyncService.LatestStateSource` bean 后，可经 `ProjectionSyncService.reconcileLatest` 在启动/漏收时对账。回查帧不写 `inbox_event`，无快照或依赖不可用保守返回，`REPLAY` 不进入实时投影。
+
 ## 本地验证
 
-在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A 的 HTTP 响应。静态检查可执行 `mvn compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check`。
+在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A 的 HTTP 响应；事件同步单测使用内存 H2 验证事务提交/回滚、去重、乱序、换版、失效与恢复，并覆盖消费端重试/DLT 分类及 DLT 目标主题。真实 Kafka 与 DLT 端到端投递未在本地默认测试中执行，需联调环境验证。静态检查可执行 `mvn compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check`。
 
 单独执行 `mvn -Dtest=JdbcAccessAuditIT test` 需要本机隔离 MySQL 8.0.30+ 和空库 `campus_seatmap`。通过环境变量 `SEATMAP_TEST_MYSQL_PORT`、`SEATMAP_TEST_MYSQL_USER`、`SEATMAP_TEST_MYSQL_PASSWORD` 注入连接信息。测试只连接 127.0.0.1，会先检查空库，再执行并校验仓库内 D 的冻结迁移，复跑迁移并写入测试审计。禁止指向共享库或正式环境。
 

@@ -3,12 +3,18 @@ package cn.edu.cumt.seatmap;
 import cn.edu.cumt.seatmap.api.DetailController;
 import cn.edu.cumt.seatmap.api.DetailErrorAdvice;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader;
+import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
+import cn.edu.cumt.seatmap.infrastructure.EventJsonParser;
 import cn.edu.cumt.seatmap.infrastructure.JdbcAccessAudit;
 import cn.edu.cumt.seatmap.infrastructure.JdbcLayoutProjection;
+import cn.edu.cumt.seatmap.infrastructure.JdbcProjectionEventStore;
 import cn.edu.cumt.seatmap.infrastructure.RedisPageMappings;
 import cn.edu.cumt.seatmap.infrastructure.ResourceCatalog;
 import cn.edu.cumt.seatmap.infrastructure.ResourceEligibilityClient;
+import cn.edu.cumt.seatmap.infrastructure.SeatMapEventConsumer;
+import cn.edu.cumt.seatmap.infrastructure.SeatMapKafkaConfiguration;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -24,7 +30,7 @@ import java.time.Duration;
 
 /** 认证层提供 IdentityResolver 与使用 SERVICE_D 的 ResourceEligibilityClient。 */
 @Configuration(proxyBeanMethods = false)
-@Import({DetailController.class, DetailErrorAdvice.class})
+@Import({DetailController.class, DetailErrorAdvice.class, SeatMapKafkaConfiguration.class})
 public class SeatMapConfiguration {
     @Bean
     RedisPageMappings seatMapPages(StringRedisTemplate redis,
@@ -33,13 +39,48 @@ public class SeatMapConfiguration {
     }
 
     @Bean
-    SeatMapQuery seatMapQuery(DataSource dataSource, RedisPageMappings pages, ResourceEligibilityClient resource,
-                              Clock clock, @Value("${seatmap.layout-recheck:PT2S}") String recheck,
-                              @Value("${seatmap.service-version:dev}") String version) {
+    ResourceCatalog resourceCatalog(ResourceEligibilityClient resource,
+                                    @Value("${seatmap.layout-recheck:PT2S}") String recheck) {
+        return new ResourceCatalog(resource, Duration.parse(recheck));
+    }
+
+    @Bean
+    JdbcLayoutProjection layoutProjection(DataSource dataSource) {
         var jdbc = new JdbcTemplate(dataSource);
         var tx = new TransactionTemplate(new JdbcTransactionManager(dataSource));
-        var reader = new DetailSnapshotReader(new ResourceCatalog(resource, Duration.parse(recheck)),
-                new JdbcLayoutProjection(jdbc, tx), pages, clock);
+        return new JdbcLayoutProjection(jdbc, tx);
+    }
+
+    @Bean
+    SeatMapQuery seatMapQuery(DataSource dataSource, RedisPageMappings pages, ResourceEligibilityClient resource,
+                              ResourceCatalog catalog, JdbcLayoutProjection projection, Clock clock,
+                              @Value("${seatmap.service-version:dev}") String version) {
+        var jdbc = new JdbcTemplate(dataSource);
+        var reader = new DetailSnapshotReader(catalog, projection, pages, clock);
         return new SeatMapQuery(resource, reader, new JdbcAccessAudit(jdbc, version), clock);
+    }
+
+    @Bean
+    EventJsonParser eventJsonParser() {
+        return new EventJsonParser();
+    }
+
+    @Bean
+    JdbcProjectionEventStore projectionEventStore(DataSource dataSource, JdbcLayoutProjection projection) {
+        var jdbc = new JdbcTemplate(dataSource);
+        var tx = new TransactionTemplate(new JdbcTransactionManager(dataSource));
+        return new JdbcProjectionEventStore(jdbc, tx, projection);
+    }
+
+    @Bean
+    ProjectionSyncService projectionSyncService(ResourceCatalog catalog, JdbcProjectionEventStore store,
+                                                ObjectProvider<ProjectionSyncService.LatestStateSource> latest) {
+        return new ProjectionSyncService((roomId, version, traceId) -> catalog.fetch(roomId, version, traceId),
+                store, catalog::invalidate, latest.getIfAvailable());
+    }
+
+    @Bean
+    SeatMapEventConsumer seatMapEventConsumer(EventJsonParser parser, ProjectionSyncService sync) {
+        return new SeatMapEventConsumer(parser, sync);
     }
 }

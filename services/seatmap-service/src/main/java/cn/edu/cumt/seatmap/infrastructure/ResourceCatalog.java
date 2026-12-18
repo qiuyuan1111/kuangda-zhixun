@@ -45,6 +45,14 @@ public final class ResourceCatalog implements Catalog {
         return new Resources(result.room(), false, Optional.ofNullable(layout));
     }
 
+    public void invalidate(String roomId) {
+        if (roomId == null || roomId.isBlank()) {
+            return;
+        }
+        layouts.invalidate(roomId);
+        rooms.asMap().keySet().removeIf(slot -> roomId.equals(slot.roomId()));
+    }
+
     public PublishedLayout fetch(String roomId, Long version, UUID traceId) {
         String path = "/api/v1/resource/rooms/{roomId}/layout";
         JsonNode data = version == null ? resource.get(traceId, path, roomId)
