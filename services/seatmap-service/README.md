@@ -144,3 +144,17 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=StateConsistencyAcceptanceTest test` 通过（`Tests run: 3, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 155, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
 
 未执行项：CodeArts 测试计划录入与状态回写未执行（需组长按流程同步）；真实 MySQL/Redis/Kafka/A/B/E 联调环境测试与 C 模块对照比对未执行（本地内存 H2 与时钟模拟）；生产性能/长时间运行测试未执行。
+
+### D-NFR-06-T1 失效/中断信号模拟验收
+
+`InvalidSignalAcceptanceTest` 使用内存 H2、真实事件投影链路与 MockMvc（IF-D-01），在固定时钟 `2026-12-16T02:30:00Z`、教室 `B2-C201`、时段 `S2`（`3-4`，`10:00-12:00+08:00`）下模拟模块 B 的 `monitor.invalid` 信号。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 四类失效信号 | 先应用有效帧（`FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED`），再分别推送 `PAUSED/STREAM_LOST/INFERENCE_FAILED/STALE` 机位信号 | 信号 `APPLIED`；详情 `invalid={type,since}` 匹配信号；全部座位降级 `UNCONFIRMED`，`FREE` 数量 0 |
+| 未映射机位降级 | 推送未映射机位 `CAM-404` 的 `STREAM_LOST` 信号 | 返回 `DEGRADED` 并保守降级当前布局全部座位，详情展示失效提示且无可用座位 |
+| 恢复信号边界 | 推送带 `recoveredAt` 的恢复信号后先读取详情，再推送采集时间晚于恢复信号的新有效帧 | 恢复后立即清除 `invalid` 但座位仍为 `UNCONFIRMED`；收到新帧后才恢复四态并更新 `latestCaptureTime/source` |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=InvalidSignalAcceptanceTest test` 通过（`Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`，含四类信号参数化 4 组）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 158, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行；真实 Kafka/B 服务联调、SSE/页面失效提示 1 秒时延与截图判读、真实 MySQL/Redis 环境测试未执行（本测试仅验证 D 后端快照链路与信号归约）。
