@@ -6,12 +6,14 @@ import cn.edu.cumt.campus.governance.domain.AdminTicketSummary;
 import cn.edu.cumt.campus.governance.domain.RestrictionCaseRow;
 import cn.edu.cumt.campus.governance.domain.RestrictionItem;
 import cn.edu.cumt.campus.governance.domain.RestrictionRow;
+import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotData;
 import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotState;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
 import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
@@ -406,34 +408,44 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
     }
 
     @Override
-    public Optional<RestrictionSnapshotState> findSnapshotState(String roomId, long layoutVersion) {
-        List<RestrictionSnapshotState> rows = jdbcTemplate.query(
-                "SELECT snapshot_version, updated_at FROM restriction_snapshot_state "
-                        + "WHERE room_id = ? AND layout_version = ?",
-                (rs, rowNum) -> new RestrictionSnapshotState(
-                        rs.getLong("snapshot_version"),
-                        instant(rs, "updated_at")),
-                roomId, layoutVersion);
-        return rows.stream().findFirst();
-    }
-
-    @Override
-    public List<RestrictionItem> findActiveRestrictions(String roomId, long layoutVersion) {
-        return jdbcTemplate.query("""
-                        SELECT room_id, pos_id, layout_version, restricted, reason, version, updated_at
-                        FROM seat_restriction
-                        WHERE room_id = ? AND layout_version = ? AND restricted = TRUE
-                        ORDER BY pos_id ASC
+    public Optional<RestrictionSnapshotData> findRestrictionSnapshot(String roomId, long layoutVersion) {
+        RestrictionSnapshotData result = jdbcTemplate.query("""
+                        SELECT s.snapshot_version, s.updated_at AS snapshot_updated_at,
+                               r.room_id, r.pos_id, r.layout_version, r.restricted, r.reason,
+                               r.version AS restriction_version, r.updated_at AS restriction_updated_at
+                        FROM restriction_snapshot_state s
+                        LEFT JOIN seat_restriction r
+                          ON r.room_id = s.room_id
+                         AND r.layout_version = s.layout_version
+                         AND r.restricted = TRUE
+                        WHERE s.room_id = ? AND s.layout_version = ?
+                        ORDER BY r.pos_id ASC
                         """,
-                (rs, rowNum) -> new RestrictionItem(
-                        rs.getString("room_id"),
-                        rs.getString("pos_id"),
-                        rs.getLong("layout_version"),
-                        rs.getBoolean("restricted"),
-                        rs.getString("reason"),
-                        rs.getLong("version"),
-                        formatInstant(instant(rs, "updated_at"))),
+                (ResultSetExtractor<RestrictionSnapshotData>) rs -> {
+                    RestrictionSnapshotState state = null;
+                    List<RestrictionItem> items = new ArrayList<>();
+                    while (rs.next()) {
+                        if (state == null) {
+                            state = new RestrictionSnapshotState(
+                                    rs.getLong("snapshot_version"),
+                                    instant(rs, "snapshot_updated_at"));
+                        }
+                        String posId = rs.getString("pos_id");
+                        if (posId != null) {
+                            items.add(new RestrictionItem(
+                                    rs.getString("room_id"),
+                                    posId,
+                                    rs.getLong("layout_version"),
+                                    rs.getBoolean("restricted"),
+                                    rs.getString("reason"),
+                                    rs.getLong("restriction_version"),
+                                    formatInstant(instant(rs, "restriction_updated_at"))));
+                        }
+                    }
+                    return state == null ? null : new RestrictionSnapshotData(state, items);
+                },
                 roomId, layoutVersion);
+        return Optional.ofNullable(result);
     }
 
     @Override

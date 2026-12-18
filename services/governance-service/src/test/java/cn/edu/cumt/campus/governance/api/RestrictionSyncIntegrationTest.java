@@ -1,5 +1,6 @@
 package cn.edu.cumt.campus.governance.api;
 
+import cn.edu.cumt.campus.governance.application.TicketWorkflowService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,11 @@ import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,6 +61,9 @@ class RestrictionSyncIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private TicketWorkflowService ticketWorkflowService;
 
     @BeforeEach
     void resetState() {
@@ -306,5 +315,45 @@ class RestrictionSyncIntegrationTest {
                 503, 50301, TRACE_1);
         assertError(getJson(RESTRICTIONS + "?roomId=B2-A303&layoutVersion=1", SERVICE_C_TOKEN, TRACE_1),
                 503, 50301, TRACE_1);
+    }
+
+    @Test
+    @DisplayName("IF-E-03 快照读取一致性：并发 repair 期间 snapshotVersion 与 items 始终来自同一快照")
+    void snapshotReadIsConsistentDuringConcurrentRepair() throws Exception {
+        String ticket = "FB-20261216-0000000000000831";
+        insertTicket(ticket, "B2-A302", "P-831", "DAMAGED");
+        accept(ticket, 1);
+        verifyWithRestriction(ticket, 2);
+        String conditionId = jdbcTemplate.queryForObject(
+                "SELECT condition_id FROM seat_restriction_case WHERE ticket_no = ?", String.class, ticket);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> repairFuture = pool.submit(() -> {
+                start.await();
+                return ticketWorkflowService.repair(
+                        ADMIN_TOKEN, "repair-concurrent", ticket, 3L, conditionId,
+                        "修复证据", "修复确认", TRACE_1);
+            });
+            start.countDown();
+            for (int i = 0; i < 20; i++) {
+                JsonNode snapshot = assertSuccess(getJson(
+                        RESTRICTIONS + "?roomId=B2-A302&layoutVersion=1", SERVICE_C_TOKEN, TRACE_1), TRACE_1);
+                int snapshotVersion = snapshot.get("snapshotVersion").asInt();
+                int itemCount = snapshot.get("items").size();
+                assertTrue(
+                        (snapshotVersion == 1 && itemCount == 1) || (snapshotVersion == 2 && itemCount == 0),
+                        "inconsistent snapshot: version=" + snapshotVersion + " items=" + itemCount);
+            }
+            repairFuture.get(15, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        JsonNode finalSnapshot = assertSuccess(getJson(
+                RESTRICTIONS + "?roomId=B2-A302&layoutVersion=1", SERVICE_C_TOKEN, TRACE_1), TRACE_1);
+        assertEquals(2, finalSnapshot.get("snapshotVersion").asInt());
+        assertEquals(0, finalSnapshot.get("items").size());
     }
 }

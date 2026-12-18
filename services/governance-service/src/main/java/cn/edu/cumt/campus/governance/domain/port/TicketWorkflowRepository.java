@@ -3,9 +3,8 @@ package cn.edu.cumt.campus.governance.domain.port;
 import cn.edu.cumt.campus.governance.domain.AdminTicket;
 import cn.edu.cumt.campus.governance.domain.AdminTicketPage;
 import cn.edu.cumt.campus.governance.domain.RestrictionCaseRow;
-import cn.edu.cumt.campus.governance.domain.RestrictionItem;
 import cn.edu.cumt.campus.governance.domain.RestrictionRow;
-import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotState;
+import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotData;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketAuditItem;
 import cn.edu.cumt.campus.governance.domain.TicketEvidenceItem;
@@ -77,9 +76,7 @@ public interface TicketWorkflowRepository {
 
     long nextSnapshotVersion(String roomId, long layoutVersion, Instant now);
 
-    Optional<RestrictionSnapshotState> findSnapshotState(String roomId, long layoutVersion);
-
-    List<RestrictionItem> findActiveRestrictions(String roomId, long layoutVersion);
+    Optional<RestrictionSnapshotData> findRestrictionSnapshot(String roomId, long layoutVersion);
 
     void insertOutbox(
             String eventId,

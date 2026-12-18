@@ -2,8 +2,7 @@ package cn.edu.cumt.campus.governance.application;
 
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
-import cn.edu.cumt.campus.governance.domain.RestrictionItem;
-import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotState;
+import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotData;
 import cn.edu.cumt.campus.governance.domain.RestrictionSnapshotView;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
@@ -13,7 +12,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.format.DateTimeFormatter;
-import java.util.List;
 
 @Service
 public class RestrictionQueryService {
@@ -44,16 +42,15 @@ public class RestrictionQueryService {
         if (layoutVersion == null || layoutVersion < 1) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
-        RestrictionSnapshotState state = repository.findSnapshotState(roomId, layoutVersion)
+        RestrictionSnapshotData snapshot = repository.findRestrictionSnapshot(roomId, layoutVersion)
                 .orElseThrow(() -> new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE));
-        List<RestrictionItem> items = repository.findActiveRestrictions(roomId, layoutVersion);
         log.info("event=restriction_snapshot route=/api/v1/governance/restrictions traceId={} status=200 code=0 outcome=SUCCESS",
                 traceId);
         return new RestrictionSnapshotView(
-                items,
+                snapshot.items(),
                 roomId,
                 layoutVersion,
-                state.snapshotVersion(),
-                DateTimeFormatter.ISO_INSTANT.format(state.updatedAt()));
+                snapshot.state().snapshotVersion(),
+                DateTimeFormatter.ISO_INSTANT.format(snapshot.state().updatedAt()));
     }
 }
