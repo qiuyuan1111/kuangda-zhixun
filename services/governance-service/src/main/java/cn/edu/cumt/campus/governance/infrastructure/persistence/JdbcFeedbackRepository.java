@@ -5,7 +5,10 @@ import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.FeedbackSubmissionResult;
 import cn.edu.cumt.campus.governance.domain.FeedbackTicket;
 import cn.edu.cumt.campus.governance.domain.IdempotencyRecord;
+import cn.edu.cumt.campus.governance.domain.MyFeedbackItem;
+import cn.edu.cumt.campus.governance.domain.MyFeedbackPage;
 import cn.edu.cumt.campus.governance.domain.TicketAudit;
+import cn.edu.cumt.campus.governance.domain.TicketStatus;
 import cn.edu.cumt.campus.governance.domain.port.FeedbackRepository;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -19,8 +22,10 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -74,8 +79,7 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
     }
 
     @Override
-    public void save(IdempotencyRecord record, FeedbackTicket ticket, TicketAudit audit) {
-        String responseJson = serializeResponse(record.response());
+    public void save(IdempotencyRecord record, FeedbackTicket ticket, TicketAudit audit) {        String responseJson = serializeResponse(record.response());
         LocalDateTime createdAt = toUtcDateTime(ticket.createdAt());
         jdbcTemplate.update(INSERT_IDEMPOTENCY, ps -> {
             ps.setString(1, record.callerId());
@@ -122,6 +126,51 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
             ps.setObject(7, occurredAt);
             ps.setString(8, audit.traceId());
         });
+    }
+
+    @Override
+    public MyFeedbackPage findMine(String studentId, TicketStatus status, int page, int pageSize) {
+        String statusClause = status == null ? "" : " AND ticket_status = ?";
+        Object[] countArgs = status == null
+                ? new Object[]{studentId}
+                : new Object[]{studentId, status.name()};
+        Long countResult = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM feedback_ticket WHERE student_id = ?" + statusClause,
+                Long.class,
+                countArgs);
+        long total = countResult == null ? 0L : countResult;
+
+        long offset = (long) (page - 1) * pageSize;
+        if (total == 0 || offset >= total) {
+            return new MyFeedbackPage(List.of(), page, pageSize, total);
+        }
+
+        String selectSql = """
+                SELECT ticket_no, ticket_status, problem_type, description, created_at, updated_at
+                FROM feedback_ticket
+                WHERE student_id = ?%s
+                ORDER BY created_at DESC, ticket_no DESC
+                LIMIT ? OFFSET ?
+                """.formatted(statusClause);
+        Object[] selectArgs = status == null
+                ? new Object[]{studentId, pageSize, offset}
+                : new Object[]{studentId, status.name(), pageSize, offset};
+        List<MyFeedbackItem> items = jdbcTemplate.query(selectSql, (rs, rowNum) -> new MyFeedbackItem(
+                rs.getString("ticket_no"),
+                rs.getString("ticket_status"),
+                rs.getString("problem_type"),
+                rs.getString("description"),
+                formatInstant(rs.getObject("created_at", LocalDateTime.class)),
+                formatInstant(rs.getObject("updated_at", LocalDateTime.class))
+        ), selectArgs);
+        return new MyFeedbackPage(items, page, pageSize, total);
+    }
+
+    private static String formatInstant(LocalDateTime value) {
+        if (value == null) {
+            return null;
+        }
+        return DateTimeFormatter.ISO_INSTANT.format(value.toInstant(ZoneOffset.UTC));
     }
 
     private String serializeResponse(FeedbackSubmissionResult result) {
