@@ -201,3 +201,18 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=MappingAccuracyAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
 
 未执行项：真实前端页面/DOM 逐座位位置与显示状态比对（本仓库无前端源码，且 `frontend/` 不在可修改范围）未执行；真实 MySQL/Redis/浏览器环境的 100 座联调未执行。
+
+### D-NFR-05-T2 四态正确率与乱序覆盖核验
+
+对应任务 TASK-71279228、验收用例 D-NFR-05-T2：核验四态正确率 100% 且乱序帧覆盖为 0。
+
+| 步骤 | 输入与操作 | 预期 |
+| --- | --- | --- |
+| 1 | 安装 3×4、容量 12 的已发布布局，以 `SIMULATED` 来源连续应用 4 帧四态轮换数据（每帧覆盖全部 12 座并包含 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED` 四态，采集时刻递增 10 秒） | 每帧返回 `APPLIED`；每次详情逐座核对 12 座四态与坐标，4 帧共 48/48 正确（100%） |
+| 2 | 在最新帧（采集时刻 `NOW-30s`）之后依次投递：更早采集时刻帧（聚合版本更高）、同采集时刻但聚合版本更高的帧、相同 `eventId` 重复帧、布局版本高于当前 `layout_head` 的帧 | 分别返回 `LATE`、`LATE`、`DUPLICATE`、`LAYOUT_NOT_READY`，均不写入投影 |
+| 3 | 每次乱序投递后读取详情，逐座对比最新帧状态并核对 `latestCaptureTime`、`source` 与 `invalid` | 4 次共 48/48 座位保持最新帧状态，乱序覆盖数 0；`latestCaptureTime` 仍等于最新帧采集时刻，`source=SIMULATED`，`invalid=null` |
+| 4 | 汇总全部 96 条逐座核验记录并检查响应字段白名单与原文 | 一致 96/96（100%）；`seats` 仅含 `seatKey/x/y/displayState`，原文不泄露内部 `posId` |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=StateAccuracyAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：与模块 C 真实服务联调比对观测时间与可用数、真实 Kafka/MySQL/Redis 与前端页面验证均未执行。
