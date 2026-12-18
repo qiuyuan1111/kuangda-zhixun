@@ -24,15 +24,16 @@ public final class JdbcLayoutProjection implements Projection {
                    s.display_state, s.source, s.last_valid_capture_time, s.valid,
                    s.invalid_type, s.signal_at, s.restricted
               FROM layout_head h
-              JOIN layout_projection l USING (room_id, layout_version)
-              LEFT JOIN layout_position p USING (room_id, layout_version)
-              LEFT JOIN seat_display_state s USING (room_id, layout_version, pos_id)
+              JOIN layout_projection l ON l.room_id = h.room_id AND l.layout_version = h.layout_version
+              LEFT JOIN layout_position p ON p.room_id = l.room_id AND p.layout_version = l.layout_version
+              LEFT JOIN seat_display_state s ON s.room_id = p.room_id
+                   AND s.layout_version = p.layout_version AND s.pos_id = p.pos_id
              WHERE h.room_id = ?
             """;
     private static final String SWITCH = """
             INSERT INTO layout_head (room_id, layout_version) VALUES (?, ?)
             ON DUPLICATE KEY UPDATE
-              switched_at = IF(layout_version < ?, CURRENT_TIMESTAMP(3), switched_at),
+              switched_at = CASE WHEN layout_version < ? THEN CURRENT_TIMESTAMP(3) ELSE switched_at END,
               layout_version = GREATEST(layout_version, ?)
             """;
     private final JdbcOperations jdbc;
@@ -61,7 +62,13 @@ public final class JdbcLayoutProjection implements Projection {
         return loaded;
     }
 
-    private void install(PublishedLayout layout) {
+    void verify(PublishedLayout layout) {
+        if (current(layout) == null) {
+            throw conflict();
+        }
+    }
+
+    void install(PublishedLayout layout) {
         String room = layout.roomId();
         long version = layout.version();
         jdbc.update("""
