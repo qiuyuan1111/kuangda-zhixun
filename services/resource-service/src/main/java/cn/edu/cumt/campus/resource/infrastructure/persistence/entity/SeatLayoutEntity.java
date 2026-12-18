@@ -29,6 +29,12 @@ public class SeatLayoutEntity {
     @Column(name = "status", nullable = false, length = 16)
     private String status = "PUBLISHED";
 
+    @Column(name = "change_summary", length = 255)
+    private String changeSummary;
+
+    @Column(name = "published_by", length = 64)
+    private String publishedBy;
+
     @Column(name = "published_at")
     private Instant publishedAt = Instant.now();
 
@@ -51,6 +57,10 @@ public class SeatLayoutEntity {
     public void setGridCols(int gridCols) { this.gridCols = gridCols; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public String getChangeSummary() { return changeSummary; }
+    public void setChangeSummary(String changeSummary) { this.changeSummary = changeSummary; }
+    public String getPublishedBy() { return publishedBy; }
+    public void setPublishedBy(String publishedBy) { this.publishedBy = publishedBy; }
     public Instant getPublishedAt() { return publishedAt; }
     public void setPublishedAt(Instant publishedAt) { this.publishedAt = publishedAt; }
     public Instant getCreatedAt() { return createdAt; }

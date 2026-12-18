@@ -12,4 +12,5 @@ public interface ClassroomRepository extends JpaRepository<ClassroomEntity, Long
     List<ClassroomEntity> findByBuildingIdAndVenueCategory(String buildingId, String venueCategory);
     Optional<ClassroomEntity> findByBuildingIdAndVenueCategoryAndAcademicVenueName(
             String buildingId, String venueCategory, String academicVenueName);
+    boolean existsByBuildingIdAndRoomNo(String buildingId, String roomNo);
 }

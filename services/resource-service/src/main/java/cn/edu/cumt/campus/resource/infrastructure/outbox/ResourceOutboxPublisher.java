@@ -149,6 +149,20 @@ public class ResourceOutboxPublisher implements EventPublisher {
                 scopeKey, Math.max(1L, System.currentTimeMillis()), now, safeTraceId, payload);
     }
 
+    @Override
+    public void publishLayoutChanged(String roomId, int layoutVersion, Instant occurredAt, String traceId) {
+        String eventId = UUID.randomUUID().toString();
+        String safeTraceId = normalizeUuid(traceId);
+        Instant now = (occurredAt != null) ? occurredAt : Instant.now();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("roomId", roomId);
+        payload.put("layoutVersion", layoutVersion);
+
+        saveEnvelope(eventId, "layout.changed", TOPIC_LAYOUT_CHANGED,
+                roomId, layoutVersion, now, safeTraceId, payload);
+    }
+
     protected void saveEnvelope(String eventId, String eventType, String topic,
                                 String aggregateKey, long aggregateVersion, Instant occurredAt,
                                 String traceId, Map<String, Object> payload) {
