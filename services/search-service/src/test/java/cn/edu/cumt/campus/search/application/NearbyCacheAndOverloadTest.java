@@ -639,6 +639,60 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
+    void rejectedExpiredSnapshotIsNotServedAsOverloadFallbackWithoutHistory() {
+        properties.getNearby().setRealtimeExpiresSeconds(5);
+        properties.getNearby().setGlobalQps(1);
+        properties.getNearby().setGlobalBurstCapacity(1);
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        AtomicInteger expirations = new AtomicInteger(1);
+        factory.onPut("v2|nearby|", () -> {
+            if (expirations.getAndUpdate(v -> v > 0 ? v - 1 : 0) > 0) {
+                clock.advance(Duration.ofSeconds(10));
+            }
+        });
+        // 唯一令牌被首次计算消耗；写缓存期间快照过期，锁内复查拒签，重算被限流，且同键无任何历史结果。
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-rejected-no-history");
+
+        BizException ex = assertThrows(BizException.class, () -> service.query(query, TRACE));
+
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("当前高峰"),
+                "无历史时必须按无缓存过载路径处理，不得把被拒签的过期快照当作最近一次结果返回");
+        assertEquals(1, resource.arrivalChecks.get(), "重算被限流，不得再次计算");
+    }
+
+    @Test
+    void rejectedExpiredSnapshotDoesNotOverwriteEarlierValidStaleResult() {
+        properties.getNearby().setRealtimeExpiresSeconds(5);
+        properties.getNearby().setGlobalQps(1);
+        properties.getNearby().setGlobalBurstCapacity(2);
+        BlockingCacheFactory factory = new BlockingCacheFactory();
+        service = new NearbySearchService(resource, monitor, resource.governance, store, properties, factory, clock);
+        NearbyResult first = service.query(new NearbyQuery("D1", arriveAt, null, false, "anon-history-a"), TRACE);
+        assertEquals(1, resource.arrivalChecks.get());
+
+        // 上一份同键结果已过有效期但仍在回退缓存内；新会话重新计算，写缓存期间快照过期，重算因令牌耗尽被限流。
+        clock.advance(Duration.ofSeconds(10));
+        AtomicInteger expirations = new AtomicInteger(1);
+        factory.onPut("v2|nearby|", () -> {
+            if (expirations.getAndUpdate(v -> v > 0 ? v - 1 : 0) > 0) {
+                clock.advance(Duration.ofSeconds(10));
+            }
+        });
+        NearbyResult fallback = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-history-b"), TRACE);
+
+        assertEquals(NearbyResult.OVERLOAD_MESSAGE, fallback.message());
+        assertEquals(first.recommendId(), fallback.recommendId(), "过载回退必须保留上一份有效结果的原始编号");
+        assertEquals(first.generatedAt(), fallback.generatedAt(), "过载回退必须保留上一份有效结果的原始时间");
+        assertEquals(first.expiresAt(), fallback.expiresAt());
+        assertEquals(first.items().get(0).freeSeatNow(), fallback.items().get(0).freeSeatNow(),
+                "返回的是上一份有效结果的实测值，而不是被拒签的过期快照");
+        assertEquals(2, resource.arrivalChecks.get(), "仅首个计算与本次首轮计算，重算被限流");
+    }
+
+    @Test
     void nonPositiveBurstDisablesGlobalRateLimit() {
         properties.getNearby().setGlobalQps(1);
         properties.getNearby().setGlobalBurstCapacity(0);

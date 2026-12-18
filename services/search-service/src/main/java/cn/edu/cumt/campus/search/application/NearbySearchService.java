@@ -326,10 +326,12 @@ public class NearbySearchService {
                     return resolveOverloadFallback(sessionKey, baseKey);
                 }
                 CachedNearbySnapshot snapshot = outcome.snapshot();
+                // 仅先写新鲜缓存供并发请求复查；回退缓存必须等快照通过锁内时效校验后才更新，
+                // 否则被拒签的过期快照会覆盖同键上一份有效结果，并在过载回退时被当作“最近一次结果”返回。
                 freshCache.put(baseKey, snapshot);
-                nearbyStaleCache.put(baseKey, snapshot);
                 NearbyResult leaderResult = replayOrMaterializeSession(sessionKey, snapshot, true);
                 if (leaderResult != null) {
+                    nearbyStaleCache.put(baseKey, snapshot);
                     created.complete(NearbyOutcome.normal(snapshot));
                     return leaderResult;
                 }
@@ -345,9 +347,10 @@ public class NearbySearchService {
                 if (++attempts >= MAX_POST_COMPUTE_ATTEMPTS) {
                     CachedNearbySnapshot degraded = degradeExpiredSnapshot(snapshot, clock.instant());
                     freshCache.put(baseKey, degraded);
-                    nearbyStaleCache.put(baseKey, degraded);
                     NearbyResult degradedResult = replayOrMaterializeSession(sessionKey, degraded, true);
                     if (degradedResult != null) {
+                        // 显式降级结果不覆盖回退缓存中上一份有效结果（保留其原始编号与时间）；无历史时才写入。
+                        keepEarlierValidStaleResult(baseKey, degraded);
                         created.complete(NearbyOutcome.normal(degraded));
                         return degradedResult;
                     }
@@ -445,10 +448,11 @@ public class NearbySearchService {
                         return resolveOverloadFallback(sessionKey, baseKey);
                     }
                     CachedNearbySnapshot snapshot = outcome.snapshot();
+                    // 同上：回退缓存只接收通过锁内时效校验的快照。
                     freshCache.put(baseKey, snapshot);
-                    nearbyStaleCache.put(baseKey, snapshot);
                     NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
                     if (result != null) {
+                        nearbyStaleCache.put(baseKey, snapshot);
                         created.complete(NearbyOutcome.normal(snapshot));
                         return result;
                     }
@@ -464,9 +468,9 @@ public class NearbySearchService {
                     if (++attempts >= MAX_POST_COMPUTE_ATTEMPTS) {
                         CachedNearbySnapshot degraded = degradeExpiredSnapshot(snapshot, clock.instant());
                         freshCache.put(baseKey, degraded);
-                        nearbyStaleCache.put(baseKey, degraded);
                         NearbyResult degradedResult = replayOrMaterializeSession(sessionKey, degraded, false);
                         if (degradedResult != null) {
+                            keepEarlierValidStaleResult(baseKey, degraded);
                             created.complete(NearbyOutcome.normal(degraded));
                             return degradedResult;
                         }
@@ -889,6 +893,16 @@ public class NearbySearchService {
             nearbySessionCache.put(sessionKey,
                     new CachedSessionResult(result, now, snapshot.validUntil()));
             return result;
+        }
+    }
+
+    /**
+     * 回退缓存只在同键尚无历史结果时写入显式降级快照：已有上一份有效结果时保留其原始 recommendId 与时间，
+     * 避免降级结果覆盖更完整的历史结果。
+     */
+    private void keepEarlierValidStaleResult(String baseKey, CachedNearbySnapshot degraded) {
+        if (nearbyStaleCache.get(baseKey).isEmpty()) {
+            nearbyStaleCache.put(baseKey, degraded);
         }
     }
 
