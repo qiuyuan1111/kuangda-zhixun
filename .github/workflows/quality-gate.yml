@@ -1,0 +1,134 @@
+name: quality-gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: quality-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Self-test change classification
+        shell: bash
+        run: bash .github/scripts/test_classify_changes.sh
+
+      - name: Detect changes and validate migration immutability
+        id: changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          else
+            base="$(git rev-parse HEAD^)"
+            head="$(git rev-parse HEAD)"
+          fi
+          merge_base="$(git merge-base "$base" "$head")"
+          git diff --name-only "$merge_base" "$head" > /tmp/changed_files.txt
+          echo "Changed files:"
+          cat /tmp/changed_files.txt
+
+          if git diff --no-renames --diff-filter=MD --name-only "$merge_base" "$head" -- database | grep -Eq '\.sql$'; then
+            echo "::error::Existing Flyway migration files must not be modified or deleted; add a higher-version migration instead."
+            exit 1
+          fi
+
+          bash .github/scripts/classify_changes.sh /tmp/changed_files.txt /tmp/code_changed_files.txt "$GITHUB_OUTPUT"
+          echo "Code changed files:"
+          cat /tmp/code_changed_files.txt
+
+      - name: Setup Java 21
+        if: steps.changes.outputs.java == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Run changed Java module tests
+        if: steps.changes.outputs.java == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for svc in governance-service resource-service search-service seatmap-service; do
+            if grep -q "^services/$svc/" /tmp/code_changed_files.txt; then
+              if [ ! -f "services/$svc/pom.xml" ]; then
+                echo "::error::Missing services/$svc/pom.xml"
+                exit 1
+              fi
+              echo "::group::Maven test $svc"
+              mvn -B -ntp -f "services/$svc/pom.xml" test
+              echo "::endgroup::"
+            fi
+          done
+
+      - name: Setup Python 3.12
+        if: steps.changes.outputs.monitor == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run monitor-service static checks and tests
+        if: steps.changes.outputs.monitor == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f services/monitor-service/requirements-test.txt ]; then
+            echo "::error::Missing services/monitor-service/requirements-test.txt"
+            exit 1
+          fi
+          python -m pip install --upgrade pip
+          python -m pip install -r services/monitor-service/requirements-test.txt
+          cd services/monitor-service
+          if [ -f pyproject.toml ]; then
+            python -m ruff check .
+          fi
+          python -m pytest -q
+
+      - name: Setup Node.js 20
+        if: steps.changes.outputs.frontend == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run frontend checks when package.json exists
+        if: steps.changes.outputs.frontend == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f frontend/package.json ]; then
+            echo "frontend/package.json not present yet; skipping frontend checks."
+            exit 0
+          fi
+          cd frontend
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          ran=0
+          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+            npm run build
+            ran=1
+          fi
+          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.test ? 0 : 1)"; then
+            npm test -- --run
+            ran=1
+          fi
+          if [ "$ran" = "0" ]; then
+            echo "No frontend build/test script found; skipping."
+          fi
