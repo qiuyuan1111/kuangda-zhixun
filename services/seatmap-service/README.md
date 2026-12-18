@@ -92,3 +92,7 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 
 在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A 的 HTTP 响应；事件同步单测使用内存 H2 验证事务提交/回滚、去重、乱序、换版、失效与恢复，并覆盖消费端重试/DLT 分类及 DLT 目标主题。默认 `verify` 已绑定 SpotBugs `check`（0 项问题）。真实 Kafka 与 DLT 端到端投递未在本地默认测试中执行，需联调环境验证。
 单独执行 `mvn -Dtest=DetailSnapshotIT test` 使用另一份隔离空库，沿用上述变量，另以 `SEATMAP_TEST_REDIS_PORT` 指向本机隔离 Redis。测试通过 MockMvc、测试身份和 HTTP 模拟的 A 服务驱动真实 D 查询链路，逐点比较两套布局，检查跨页、跨会话和换版隔离。此测试禁用布局短缓存以确定性地切换测试版本。也可使用 `mvn -Pintegration-tests verify` 由 Failsafe 统一运行 `*IT`，同样需要上述隔离 MySQL/Redis 环境。
+
+## D-05-T3 动态孪生验收用例（本地部分）
+
+`DynamicTwinAcceptanceTest` 使用内存 H2 与固定时钟驱动真实投影读写链路：TC-D-008 逐轮发布 `SIMULATED` 四态帧（首次有人、连续有人、无人有物），核对 D 直接采用 B 业务结论、来源标注 `SIMULATED` 与采集时间；TC-D-012 在布局换版后核对同名位置 `internal-a` 不继承旧 `OCCUPIED`、被移除位置不出现在新页、页键/座位键不复用、旧版帧返回 `STALE`、更早新版帧返回 `LATE`。未执行：真实 B 模拟视频/模型采样、UI 渲染、共享环境与 CodeArts TestPlan 录入。
