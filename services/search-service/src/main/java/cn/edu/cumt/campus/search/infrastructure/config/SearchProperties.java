@@ -1,0 +1,377 @@
+package cn.edu.cumt.campus.search.infrastructure.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * C 模块外部化配置（campus.search.*）。主配置严禁内置静态凭据。
+ */
+@ConfigurationProperties(prefix = "campus.search")
+public class SearchProperties {
+
+    private Auth auth = new Auth();
+    private Upstream upstream = new Upstream();
+    private Monitor monitor = new Monitor();
+    private RateLimit rateLimit = new RateLimit();
+    private OpenWeek openWeek = new OpenWeek();
+    private Query query = new Query();
+    private Cache cache = new Cache();
+    private Agent agent = new Agent();
+
+    public Auth getAuth() {
+        return auth;
+    }
+
+    public void setAuth(Auth auth) {
+        this.auth = auth;
+    }
+
+    public Upstream getUpstream() {
+        return upstream;
+    }
+
+    public void setUpstream(Upstream upstream) {
+        this.upstream = upstream;
+    }
+
+    public Monitor getMonitor() {
+        return monitor;
+    }
+
+    public void setMonitor(Monitor monitor) {
+        this.monitor = monitor;
+    }
+
+    public RateLimit getRateLimit() {
+        return rateLimit;
+    }
+
+    public void setRateLimit(RateLimit rateLimit) {
+        this.rateLimit = rateLimit;
+    }
+
+    public OpenWeek getOpenWeek() {
+        return openWeek;
+    }
+
+    public void setOpenWeek(OpenWeek openWeek) {
+        this.openWeek = openWeek;
+    }
+
+    public Query getQuery() {
+        return query;
+    }
+
+    public void setQuery(Query query) {
+        this.query = query;
+    }
+
+    public Cache getCache() {
+        return cache;
+    }
+
+    public void setCache(Cache cache) {
+        this.cache = cache;
+    }
+
+    public Agent getAgent() {
+        return agent;
+    }
+
+    public void setAgent(Agent agent) {
+        this.agent = agent;
+    }
+
+    public static class Auth {
+        private Map<String, TokenPrincipal> tokens = new LinkedHashMap<>();
+
+        public Map<String, TokenPrincipal> getTokens() {
+            return tokens;
+        }
+
+        public void setTokens(Map<String, TokenPrincipal> tokens) {
+            this.tokens = tokens;
+        }
+    }
+
+    public static class TokenPrincipal {
+        private String operatorId;
+        private String role;
+
+        public String getOperatorId() {
+            return operatorId;
+        }
+
+        public void setOperatorId(String operatorId) {
+            this.operatorId = operatorId;
+        }
+
+        public String getRole() {
+            return role;
+        }
+
+        public void setRole(String role) {
+            this.role = role;
+        }
+    }
+
+    public static class Upstream {
+        private String resourceBaseUrl = "http://127.0.0.1:8081";
+        private String monitorBaseUrl = "http://127.0.0.1:8082";
+        private String governanceBaseUrl = "http://127.0.0.1:8085";
+        private String serviceToken = "";
+        private int connectTimeoutMs = 200;
+        private int readTimeoutMs = 3000;
+
+        public String getResourceBaseUrl() {
+            return resourceBaseUrl;
+        }
+
+        public void setResourceBaseUrl(String resourceBaseUrl) {
+            this.resourceBaseUrl = resourceBaseUrl;
+        }
+
+        public String getMonitorBaseUrl() {
+            return monitorBaseUrl;
+        }
+
+        public void setMonitorBaseUrl(String monitorBaseUrl) {
+            this.monitorBaseUrl = monitorBaseUrl;
+        }
+
+        public String getGovernanceBaseUrl() {
+            return governanceBaseUrl;
+        }
+
+        public void setGovernanceBaseUrl(String governanceBaseUrl) {
+            this.governanceBaseUrl = governanceBaseUrl;
+        }
+
+        public String getServiceToken() {
+            return serviceToken;
+        }
+
+        public void setServiceToken(String serviceToken) {
+            this.serviceToken = serviceToken;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
+        }
+    }
+
+    public static class Monitor {
+        private int freshThresholdSeconds = 90;
+
+        public int getFreshThresholdSeconds() {
+            return freshThresholdSeconds;
+        }
+
+        public void setFreshThresholdSeconds(int freshThresholdSeconds) {
+            this.freshThresholdSeconds = freshThresholdSeconds;
+        }
+    }
+
+    public static class RateLimit {
+        private int perSecond = 20;
+
+        public int getPerSecond() {
+            return perSecond;
+        }
+
+        public void setPerSecond(int perSecond) {
+            this.perSecond = perSecond;
+        }
+    }
+
+    public static class OpenWeek {
+        private boolean enabled = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+    }
+
+    /**
+     * 候选查询的并发与总耗时预算（PR #210 评审主要问题 1）。
+     */
+    public static class Query {
+        private int upstreamParallelism = 16;
+        private int totalBudgetMs = 3000;
+
+        public int getUpstreamParallelism() {
+            return upstreamParallelism;
+        }
+
+        public void setUpstreamParallelism(int upstreamParallelism) {
+            this.upstreamParallelism = upstreamParallelism;
+        }
+
+        public int getTotalBudgetMs() {
+            return totalBudgetMs;
+        }
+
+        public void setTotalBudgetMs(int totalBudgetMs) {
+            this.totalBudgetMs = totalBudgetMs;
+        }
+    }
+
+    /**
+     * 进程内只读投影短 TTL 缓存（仅缓存成功读取结果，单位秒；0 表示禁用）。
+     */
+    public static class Cache {
+        private int eligibilityTtlSeconds = 5;
+        private int metadataTtlSeconds = 300;
+        private int monitorTtlSeconds = 2;
+        private int restrictionTtlSeconds = 2;
+        /** US-C-002 热点查询缓存：当日查询（近实时）TTL，秒。 */
+        private int hotNearTtlSeconds = 60;
+        /** US-C-002 热点查询缓存：未来日期（同日远期口径）TTL，秒。 */
+        private int hotFarTtlSeconds = 900;
+        private int maxEntries = 4096;
+
+        public int getEligibilityTtlSeconds() {
+            return eligibilityTtlSeconds;
+        }
+
+        public void setEligibilityTtlSeconds(int eligibilityTtlSeconds) {
+            this.eligibilityTtlSeconds = eligibilityTtlSeconds;
+        }
+
+        public int getMetadataTtlSeconds() {
+            return metadataTtlSeconds;
+        }
+
+        public void setMetadataTtlSeconds(int metadataTtlSeconds) {
+            this.metadataTtlSeconds = metadataTtlSeconds;
+        }
+
+        public int getMonitorTtlSeconds() {
+            return monitorTtlSeconds;
+        }
+
+        public void setMonitorTtlSeconds(int monitorTtlSeconds) {
+            this.monitorTtlSeconds = monitorTtlSeconds;
+        }
+
+        public int getRestrictionTtlSeconds() {
+            return restrictionTtlSeconds;
+        }
+
+        public void setRestrictionTtlSeconds(int restrictionTtlSeconds) {
+            this.restrictionTtlSeconds = restrictionTtlSeconds;
+        }
+
+        public int getHotNearTtlSeconds() {
+            return hotNearTtlSeconds;
+        }
+
+        public void setHotNearTtlSeconds(int hotNearTtlSeconds) {
+            this.hotNearTtlSeconds = hotNearTtlSeconds;
+        }
+
+        public int getHotFarTtlSeconds() {
+            return hotFarTtlSeconds;
+        }
+
+        public void setHotFarTtlSeconds(int hotFarTtlSeconds) {
+            this.hotFarTtlSeconds = hotFarTtlSeconds;
+        }
+
+        public int getMaxEntries() {
+            return maxEntries;
+        }
+
+        public void setMaxEntries(int maxEntries) {
+            this.maxEntries = maxEntries;
+        }
+    }
+
+    /**
+     * IF-C-02 智能寻座（FR-C-008 / FR-C-009 / FR-C-016）配置：
+     * 槽位解析硬超时 3 秒、同句 10 分钟缓存、澄清最多 2 轮、幂等结果 10 分钟、解析档限流 50 QPS。
+     */
+    public static class Agent {
+        private int parseTimeoutMs = 3000;
+        private int parseCacheTtlSeconds = 600;
+        private int maxClarifyRounds = 2;
+        private int sessionTtlSeconds = 600;
+        private int idempotencyTtlSeconds = 600;
+        private int parseQps = 50;
+        private String serviceVersion = "1.0.0";
+
+        public int getParseTimeoutMs() {
+            return parseTimeoutMs;
+        }
+
+        public void setParseTimeoutMs(int parseTimeoutMs) {
+            this.parseTimeoutMs = parseTimeoutMs;
+        }
+
+        public int getParseCacheTtlSeconds() {
+            return parseCacheTtlSeconds;
+        }
+
+        public void setParseCacheTtlSeconds(int parseCacheTtlSeconds) {
+            this.parseCacheTtlSeconds = parseCacheTtlSeconds;
+        }
+
+        public int getMaxClarifyRounds() {
+            return maxClarifyRounds;
+        }
+
+        public void setMaxClarifyRounds(int maxClarifyRounds) {
+            this.maxClarifyRounds = maxClarifyRounds;
+        }
+
+        public int getSessionTtlSeconds() {
+            return sessionTtlSeconds;
+        }
+
+        public void setSessionTtlSeconds(int sessionTtlSeconds) {
+            this.sessionTtlSeconds = sessionTtlSeconds;
+        }
+
+        public int getIdempotencyTtlSeconds() {
+            return idempotencyTtlSeconds;
+        }
+
+        public void setIdempotencyTtlSeconds(int idempotencyTtlSeconds) {
+            this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public int getParseQps() {
+            return parseQps;
+        }
+
+        public void setParseQps(int parseQps) {
+            this.parseQps = parseQps;
+        }
+
+        public String getServiceVersion() {
+            return serviceVersion;
+        }
+
+        public void setServiceVersion(String serviceVersion) {
+            this.serviceVersion = serviceVersion;
+        }
+    }
+}
