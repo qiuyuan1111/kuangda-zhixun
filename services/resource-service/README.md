@@ -9,3 +9,97 @@
 职责边界：模块 A 的采集任务、Excel 解析、公告审核、资格/布局维护、管理扩展端点与 Outbox 事件；不得访问其他模块数据库。详细设计文档由组长在组内另行分发，不在本仓库。
 
 编码前先读根目录 `AGENTS.md`。AI 只可修改本目录和经确认的 `database/resource/` 新迁移。
+
+## 环境变量配置说明
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MYSQL_HOST` / `MYSQL_PORT` / `RESOURCE_DB_NAME` | `127.0.0.1` / `3306` / `campus_resource` | MySQL 8 连接地址与库名 |
+| `RESOURCE_DB_USER` / `RESOURCE_DB_PASSWORD` | `svc_resource_app` / 空 | 数据库账号与密码（禁止硬编码提交） |
+| `FLYWAY_ENABLED` | `false` | 是否启用应用内 Flyway（生产默认由部署统一迁移） |
+| `KAFKA_BOOTSTRAP_SERVERS` / `KAFKA_ENABLED` | `127.0.0.1:9092` / `false` | Kafka 集群地址与 Outbox 中继开关 |
+| `REVIEW_OVERDUE_CHECK_INTERVAL_MS` | `60000` | 待审公告 60 分钟核验逾期扫描间隔（毫秒） |
+| `AUTH_JWKS_URI` | 空 | 统一认证中心 JWKS 地址（`GET /api/v1/auth/jwks`），非空时互斥启用 RS256 验签 |
+| `AUTH_ISSUER` | 空 | 启用 JWKS 时必填，强制校验 JWT `iss` |
+| `AUTH_AUDIENCE` | 空 | 启用 JWKS 时必填，强制校验 JWT `aud`（支持逗号分隔多受众，兼容字符串/数组 `aud`） |
+| `AUTH_JWKS_CACHE_SECONDS` | `300` | JWKS 公钥缓存 TTL（秒） |
+| `AUTH_JWKS_MAX_STALE_SECONDS` | `300` | JWKS 刷新失败时的最大容忍陈旧宽限时长（秒，超时后严拒旧键） |
+| `AUTH_JWKS_FAILURE_BACKOFF_SECONDS` | `30` | JWKS 刷新失败后的退避冷却时间（秒） |
+| `STORAGE_TYPE` | `local` | 归档存储后端：`local`（本地私有目录）或 `obs`（华为云 OBS / MinIO S3 兼容桶） |
+| `STORAGE_LOCAL_ROOT` | `./data/obs` | `local` 模式归档根目录 |
+| `OBS_ENDPOINT` / `OBS_BUCKET` / `OBS_REGION` | 空 / `campus-resource-obs` / `cn-east-3` | `obs` 模式 S3/OBS 接入点、桶名与区域 |
+| `OBS_ACCESS_KEY` / `OBS_SECRET_KEY` | 空 | `obs` 模式 AK/SK（仅通过环境变量注入） |
+| `COLLECTOR_ENABLED` / `COLLECTOR_FETCHER_MODE` | `true` / `mock` | 教务采集调度开关与模式（`mock` / `http` / `playwright`） |
+| `JWXT_COOKIE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库） |
+
+> 角色映射说明：默认通过 `campus.resource.auth.role-aliases` 将认证库种子角色 `COLLECTOR` 映射为 `COLLECTOR_SVC`，并通过 `campus.resource.auth.service-client-roles` 将 `/api/v1/auth/service-token` 的 `clientId`/`sub`（`monitor-service` / `recommendation-service` / `student-query-service` / `governance-service` / `collector-service`）映射为 `SERVICE_B~E` / `COLLECTOR_SVC`，可在部署配置中按统一认证最终约定的 `clientId` 覆盖。
+
+## 矿大南湖校区基线数据与布局模板
+
+- 依据 `DB-STD §5`，Flyway 迁移不包含演示/业务初始化数据；联调初始化脚本位于 [`scripts/seed_cumt_resources.py`](./scripts/seed_cumt_resources.py)，包含矿大教务实采的博 1~博 5 共 236 间实体教室（[cumt_nanhu_rooms.json](./scripts/cumt_nanhu_rooms.json)）及三区两过道基准布局生成与自检，详见 [LAYOUT_TEMPLATES.md](./scripts/LAYOUT_TEMPLATES.md)。
+
+## 非功能验收记录
+
+### TN-A-002（数据时效性验收，关联 `STORY-71287443` / `TASK-71287445`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/TimelinessAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=TimelinessAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 重复执行 **100 次**闭环（34 次 `IF-A-07a/b` 公告上传与发布 + 33 次 `IF-A-09` 教室临关/恢复 + 33 次 `IF-A-08` 教学楼停用/启用），提交后立即调用 `IF-A-02`（`GET /api/v1/resource/rooms/{roomId}/eligibility`）**100/100 实时生效**，且同事务写入 100 条 `room.eligibility.changed` Outbox 事件（范围水位单调递增）。
+  - 模块 A 提交至立即查询实测耗时（`n=100`）：`min=7.39ms`、`P50=13.45ms`、`P95=40.02ms`、`max=132.65ms`（公告发布 max `132.65ms`、教室临关 max `26.52ms`、楼栋启停 max `18.92ms`），均远低于 3000ms。
+- **未执行项**：跨模块 C/D 查询端真实 Kafka 消费与真实 MySQL 查询端 `<= 3 秒` 同步实测 **未执行**（待公共联调环境 C/D/Kafka 就绪后开展联合验收）。
+
+### TN-A-003（规则正确性验收，关联 `STORY-71287447` / `TASK-71287449`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/RuleCorrectnessAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=RuleCorrectnessAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 执行 **100 组**边界用例，覆盖默认 `DISABLED > CLOSED > SOURCE_UNAVAILABLE > NO_NOTICE > EXPIRED > NOT_LISTED > AVAILABLE` 短路优先级（可通过 `disablePolicy.priorityOrder` 配置覆盖）、`[validFrom, validTo]` 毫秒级边界、4 种 `sourceStatus`、0 间合法空表撤下、`S1~S10`/`s1~s10`/非法时段拦截、同时间复用到期/缺失 `baseVersion`、以及布局 `posId`/坐标唯一性与精度范围校验，**100/100 全部通过（通过率 100%）**。
+
+### TN-A-004（可靠性容错与恢复验收，关联 `STORY-71287451` / `TASK-71287453`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/ReliabilityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=ReliabilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - **教务查询/导出失败**：复查 1 次（共 2 次调用）后进入 `FETCH_FAILED`，生成 `campus.health.notice.v1` 健康告警，既有 `3-4` 节基线已发布公告零受损、零误发布。
+  - **上传中断与回执丢失**：上传中断进入 `UPLOAD_FAILED`（不误标 `SOURCE_UNAVAILABLE`），恢复后按阶段就地续传推进至 `PARSED` 且未重查教务；完整原件回执丢失按同一 `Idempotency-Key` 重复上传返回完全一致的 `noticeId`，无重复建单/归档。
+  - **Excel 明细解析失败与损坏文件**：含未匹配实体教室/非法座位数明细行时 `IF-A-07b CONFIRM` 返回 `40001` 严禁发布，损坏 `.xlsx` 字节直接返回 `40001` 拒绝入库，基线公告 `100%` 完好。
+  - **健康探针与持久化台账**：`/actuator/health` 响应 `UP`（实测 `22.26ms << 60000ms`），已核验发布公告、`notice_scope_state`、`room_slot_eligibility` 与采集任务记录零丢失。
+- **未执行项**：独立 OS 进程强杀重启连接真实 MySQL 8.0 实例的 60 秒恢复实测 **未执行**（待公共部署环境就绪后验证）。
+
+### TN-A-005（安全性与权限隔离验收，关联 `STORY-71287455` / `TASK-71287457`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/SecurityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=SecurityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 构造 **25 组**未授权与越权请求（无令牌 / 伪造令牌 `40101`、`STUDENT` 越权访问资格/布局/上传/审核/规则/审计、`COLLECTOR_SVC` 越权审核/改行/停楼、`SERVICE_C` 越权查 `posId` 布局及停用楼栋、`SERVICE_B` 越权读规则、`RESOURCE_ADMIN` 越权登记移交、`SERVICE_E` 越权处置工单 `40301`），**25/25 100% 拦截**，全库 15 张业务表行数、`seat_position`/`notice_scope_state`/`room_slot_eligibility` 等受保护字段与实体版本号**零变更**（401/403 不写业务审计；若后续记录安全审计仅允许 `SECURITY` 类别）。
+
+### TN-A-006（扩展性与零代码改动配置生效验收，关联 `STORY-71287459` / `TASK-71287461`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/ExtensibilityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=ExtensibilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 在不修改任何核心业务代码的前提下，通过配置与管理接口动态新增教学楼 `B6`（`博6`）与新宿舍 `DORM-NEW`、新增教室 `B6-A101`（发布 `5x6=30` 座新布局）与 `B2-C999`，并将开放规则从 `RULE-2026-V1.0` 动态升级扩展晚间 `11-12` 节（`S11`/`S12` -> `11-12`，升级前查 `B6-A101` 的 `S11` 返回 `40001`，升级至 `RULE-2026-V1.1` 后查 `S11` 返回 `200`（`periodPair=11-12`、`reason=NO_NOTICE`）；随后导入并确认 `B2-C999` 的 `3-4` 节公告后查 `S3` 返回 `AVAILABLE`；进一步以 `B6` + `periods=[11,12]` 导入并确认 `博6-A101` 的教务明细（台账动态匹配 `VALID`），查 `B6-A101` 的 `S11` 返回 `AVAILABLE`；校历写入亦正常生效），**1/1 通过**。
+  - 教务明细物理教室匹配已改为**按台账动态匹配**（`classroom.academic_venue_name` + 楼栋/场地类别范围），支持 `博6` 等零代码新增楼栋；仅名称含“线上”的非实体场地（如“博5-BC区线上教室”）自动留痕 `REMOVED`，其余无法匹配的场地一律标记 `ERROR(VENUE_NAME)` 并在 `CONFIRM` 时阻断发布，不再静默丢弃。
+
+### TN-A-007（可追溯性与审计日志完整率验收，关联 `STORY-71287463` / `TASK-71287465`）
+
+- **测试类**：`src/test/java/cn/edu/cumt/campus/resource/TraceabilityAcceptanceTest.java`
+- **执行命令**：`mvn test -Dtest=TraceabilityAcceptanceTest`（H2 MySQL 兼容模式 + MockMvc）
+- **实测结果**：
+  - 连续执行 **100 次**核心变更写操作（楼栋建档 1 次 + 教室建档 1 次 + 楼栋启停 24 次 + 教室临关/恢复 24 次 + 布局迭代发布 10 次 + 校历配置 10 次 + 开放规则升级 10 次 + 公告核验确认发布 20 次；连同前置 20 次公告录入共生成 **120 条**审计日志）。
+  - 数据库与 `A-API-22`（`GET /api/v1/resource/audit-logs` 分页拉取）均按 **120 条**精确断言：100 次核心操作逐项记录 `traceId`/`eventCategory`/`actionType`/`targetType`/`targetId` 并与数据库一一对照，20 次前置上传单独核算；再以 `auditId` 为键比较数据库与分页接口的 ID 集合，并逐字段核对 `eventCategory`/`actionType`/`targetType`/`targetId`/`resultCode`/`operatorId`/`operatorRole`/`traceId`/`createdAt`/`beforeSnapshot`/`afterSnapshot` 一致，关键字段**完整率 100%**，**1/1 通过**。
+
+## 复审阻塞项修复与回归验证（2026-12-19）
+
+针对 `#349` 复审阻塞项已完成修复并补充回归测试：
+
+- **规则配置运行期生效**：公告有效期按 `slotMapping.doubleSlots.{periodPair}.start/end` 与 `validityPolicy.expireAtSlotEnd` 计算（`true` 为 `[时段开始, 时段结束]`，`false` 为整日 `[00:00:00, 23:59:59]`，缺省 `true`；规则缺时段时回落 V20261216_002 默认时段）；`disablePolicy.priorityOrder` 按配置顺序决定不可用原因优先级（默认顺序与冻结迁移一致，未知令牌忽略并补齐默认项）；`prefetchHourLocal` 通过每小时调度的动态预取轮次和 `runHourlyTodayRound` 避让逻辑生效；`reEvaluateOnRestore` 在本服务中恒等价生效（资格每次查询均按当前状态实时重算，无停用缓存覆盖）。
+- **教务明细动态匹配**：移除 `^博[1-5]-` 固定正则；先按 `building_id + venue_category + academic_venue_name` 查台账，命中即 `VALID`；仅名称含“线上”的非实体场地标记 `REMOVED`；其余无法匹配场地标记 `ERROR(VENUE_NAME)` 计入 `unresolvedErrorCount` 并阻断 `CONFIRM`。
+- **幂等键与任务台账**：人工补传写入 `collection_task.upload_idempotency_key` 前统一归一化并按 `(callerId, endpoint, normalizedKey)` 做 SHA-256 得 64 字符存储键，支持 65~128 字符合法 `Idempotency-Key` 且避免跨调用方同键撞唯一约束；`IdempotencyService` 命中过期记录时按未命中处理；`A-API-18 uploadIdempotencyKey` 校验 ≤64 且占用冲突返回 40901；`A-API-19` 保持 `uploadIdempotencyKey` `null` 语义。
+- **A-API-13/14/16/17/18 校验**：UseCase 层补齐枚举（`triggerMode`/`sourceType`/`stage`）、必填、长度（楼栋/教室/布局/任务字段）、非负计数、`(campus, academicBuildingCode)` 唯一性与 `additionalProperties:false` 未知字段拒绝；全局 Jackson 开启 `fail-on-unknown-properties` 使 record DTO 同样拒绝未知字段。
+- **ScopeObject.periods 契约范围**：`CollectionScope.toPeriodPair()` 支持单节（映射到所属双节段）与 `1-2`/`3-4`/`5-6`/`7-8`/`9-10`/`11-12` 连续双节段，拒绝越界（>12）、非连续、空数组及长度 >2，非法输入统一返回 `40001`。
+- **未录入明细的公众号图片禁止发布**：`NoticeReviewUseCase` 在 `CONFIRM` 归档旧版前校验，`WECHAT_IMAGE` 且明细行为空时返回 `40001`，旧公告/逐室资格/范围状态/Outbox 事件均不变；`ACADEMIC_EXCEL` 的合法 0 间空表（`isZeroEmptyList=true`）仍按 `BR-A-013` 正常撤下全部教室。
+- **上传归属校验**：上传前校验 `scope.campus` 与楼栋 `building.campus` 一致；采集上传额外核对任务 `campus/termCode/academicWeek/weekday/buildingId/venueCategory/periodPair/targetDate`，副本“查询信息”同步核对校区/学期/周次/星期，只改校区或任务归属不一致即 `40001` 且无写入。
+- **上传幂等摘要包含 `roundId`**：`computeRequestHash` 纳入 `roundId`，同轮次同键重试返回原 `noticeId`，只改 `roundId` 复用同一 `Idempotency-Key` 返回 `40901`。
+- **回归测试**：新增 `NoticePolicyValidityRegressionTest`（8 用例）、`ApiValidationRegressionTest`（3 用例）、`UploadPublishGuardRegressionTest`（3 用例）、`MigrationConstraintAlignmentTest`（冻结迁移 SQL 与 UseCase 校验/默认策略静态对照，始终执行）、`MySqlMigrationSchemaTest`（Testcontainers MySQL 8.0.36 + Flyway 迁移与 CHECK/UNIQUE 约束，需可用 Docker 守护进程）；`ExtensibilityAcceptanceTest` 补充 `博6-A101` + `11-12` 全链路。本机全量 `mvn test`：**Tests run: 48, Failures: 0, Errors: 0, Skipped: 1**（仅 `MySqlMigrationSchemaTest` 因本机无 Docker 跳过）。当前 GitHub Actions `quality-gate` 运行环境同样未提供可连接的 Docker 守护进程，该用例在 CI 也按约定跳过，因此 **真实 MySQL 8.0 + Flyway 迁移执行未完成，不得记为通过**；需在具备 Docker/MySQL 的环境补跑 `MySqlMigrationSchemaTest` 后再闭环该项验证。
