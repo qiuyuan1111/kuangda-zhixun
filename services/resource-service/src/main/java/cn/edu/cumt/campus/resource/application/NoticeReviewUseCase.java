@@ -489,6 +489,13 @@ public class NoticeReviewUseCase {
                 throw new BizException(ErrorCode.BAD_REQUEST,
                         "清单仍有 " + notice.getUnresolvedErrorCount() + " 行未解决错误，阻断发布（40001）");
             }
+            // 公众号原图没有人工录入明细接口：未录入任何明细的图片草稿禁止发布，避免空集合把该范围全部教室写成未列出；
+            // ACADEMIC_EXCEL 的合法 0 间空表（isZeroEmptyList=true）仍允许按 BR-A-013 撤下全部教室。
+            if ("WECHAT_IMAGE".equals(notice.getSourceType())
+                    && detailRepository.findByNoticeIdOrderByRowNoAsc(noticeId).isEmpty()) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "公众号原图尚未录入明细行，禁止确认发布（会撤下该范围全部教室）；请先补充明细或驳回");
+            }
 
             String comparedNoticeVersion = optionalBoundedTextField(body, "comparedNoticeVersion", 36);
             String baseVersion = optionalBoundedTextField(body, "baseVersion", 36);

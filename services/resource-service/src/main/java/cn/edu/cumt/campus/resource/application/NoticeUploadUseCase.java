@@ -45,6 +45,7 @@ public class NoticeUploadUseCase {
     private final cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService;
     private final IdempotencyStore idempotencyService;
     private final CollectionTaskRepository taskRepository;
+    private final BuildingRepository buildingRepository;
     private final ClassroomRepository classroomRepository;
     private final SeatLayoutRepository seatLayoutRepository;
     private final OpeningRuleRepository openingRuleRepository;
@@ -59,6 +60,7 @@ public class NoticeUploadUseCase {
                                cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort storageService,
                                IdempotencyStore idempotencyService,
                                CollectionTaskRepository taskRepository,
+                               BuildingRepository buildingRepository,
                                ClassroomRepository classroomRepository,
                                SeatLayoutRepository seatLayoutRepository,
                                OpeningRuleRepository openingRuleRepository,
@@ -72,6 +74,7 @@ public class NoticeUploadUseCase {
         this.storageService = storageService;
         this.idempotencyService = idempotencyService;
         this.taskRepository = taskRepository;
+        this.buildingRepository = buildingRepository;
         this.classroomRepository = classroomRepository;
         this.seatLayoutRepository = seatLayoutRepository;
         this.openingRuleRepository = openingRuleRepository;
@@ -138,6 +141,7 @@ public class NoticeUploadUseCase {
         if (cmd.scope() == null || cmd.targetDate() == null || cmd.capturedAt() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必需元数据 date / capturedAt / scope");
         }
+        validateScopeOwnership(cmd);
 
         // 2. 幂等校验（SRS §3.2.1 / BR-A-020 / TC-A-004 / TC-A-024）
         String requestHash = computeRequestHash(cmd);
@@ -303,11 +307,17 @@ public class NoticeUploadUseCase {
             }
             CollectionTaskEntity task = taskRepository.findByTaskId(cmd.taskId())
                     .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST, "未找到已登记的采集任务: " + cmd.taskId()));
-            // 核对任务与上传条件归属一致（TC-A-022）
-            if (!task.getTargetDate().equals(cmd.targetDate())
-                    || !task.getBuildingId().equals(cmd.scope().buildingId())
-                    || !task.getPeriodPair().equals(periodPair)
-                    || !task.getVenueCategory().equals(cmd.scope().venueCategory())) {
+            String scopeCampus = cmd.scope().campus() == null ? "" : cmd.scope().campus().trim();
+            String scopeTerm = cmd.scope().term() == null ? "" : cmd.scope().term().trim();
+            // 核对任务与上传条件归属一致（TC-A-022，含校区/学期/周次/星期避免跨校区误覆盖）
+            if (!Objects.equals(task.getTargetDate(), cmd.targetDate())
+                    || !Objects.equals(task.getCampus(), scopeCampus)
+                    || !Objects.equals(task.getTermCode(), scopeTerm)
+                    || task.getAcademicWeek() != cmd.scope().week()
+                    || task.getWeekday() != cmd.scope().weekday()
+                    || !Objects.equals(task.getBuildingId(), cmd.scope().buildingId().trim())
+                    || !Objects.equals(task.getPeriodPair(), periodPair)
+                    || !Objects.equals(task.getVenueCategory(), cmd.scope().venueCategory().trim())) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "上传范围与已登记采集任务条件不匹配");
             }
             if (cmd.expectedRowCount() != null) {
@@ -321,9 +331,12 @@ public class NoticeUploadUseCase {
             if (existing.isPresent()) {
                 CollectionTaskEntity existingTask = existing.get();
                 boolean sameScope = Objects.equals(existingTask.getTargetDate(), cmd.targetDate())
-                        && Objects.equals(existingTask.getCampus(), cmd.scope().campus())
-                        && Objects.equals(existingTask.getBuildingId(), cmd.scope().buildingId())
-                        && Objects.equals(existingTask.getVenueCategory(), cmd.scope().venueCategory())
+                        && Objects.equals(existingTask.getCampus(), cmd.scope().campus().trim())
+                        && Objects.equals(existingTask.getTermCode(), cmd.scope().term().trim())
+                        && existingTask.getAcademicWeek() == cmd.scope().week()
+                        && existingTask.getWeekday() == cmd.scope().weekday()
+                        && Objects.equals(existingTask.getBuildingId(), cmd.scope().buildingId().trim())
+                        && Objects.equals(existingTask.getVenueCategory(), cmd.scope().venueCategory().trim())
                         && Objects.equals(existingTask.getPeriodPair(), periodPair);
                 if (!sameScope) {
                     throw new BizException(ErrorCode.BAD_REQUEST,
@@ -358,6 +371,10 @@ public class NoticeUploadUseCase {
                                                 CollectionTaskEntity task, String periodPair) {
         if (!Objects.equals(meta.get("taskId"), task.getTaskId())
                 || !Objects.equals(meta.get("targetDate"), cmd.targetDate().toString())
+                || !Objects.equals(meta.get("term"), cmd.scope().term())
+                || !Objects.equals(meta.get("week"), String.valueOf(cmd.scope().week()))
+                || !Objects.equals(meta.get("weekday"), String.valueOf(cmd.scope().weekday()))
+                || !Objects.equals(meta.get("campus"), cmd.scope().campus())
                 || !Objects.equals(meta.get("buildingId"), cmd.scope().buildingId())
                 || !Objects.equals(meta.get("periodPair"), periodPair)
                 || !Objects.equals(meta.get("venueCategory"), cmd.scope().venueCategory())) {
@@ -497,11 +514,24 @@ public class NoticeUploadUseCase {
                 cmd.capturedAt().toInstant().toString(),
                 String.valueOf(cmd.scope()),
                 String.valueOf(cmd.taskId()),
+                String.valueOf(cmd.roundId()),
                 String.valueOf(cmd.expectedRowCount()),
                 origHash,
                 annHash
         );
         return LocalObjectStorageAdapter.sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 上传前校验 scope 校区与楼栋归属一致，避免跨校区公告覆盖同楼栋教室资格。 */
+    private void validateScopeOwnership(UploadCommand cmd) {
+        String scopeBuildingId = cmd.scope().buildingId() == null ? "" : cmd.scope().buildingId().trim();
+        String scopeCampus = cmd.scope().campus() == null ? "" : cmd.scope().campus().trim();
+        BuildingEntity building = buildingRepository.findByBuildingId(scopeBuildingId)
+                .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST, "上传范围楼栋不存在: " + scopeBuildingId));
+        if (!Objects.equals(building.getCampus(), scopeCampus)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "上传 scope 校区与楼栋归属不一致: scope=" + scopeCampus + ", building=" + building.getCampus());
+        }
     }
 
     private record ValidityWindow(Instant validFrom, Instant validTo) {
