@@ -6,6 +6,107 @@
 - 数据库：`database/monitor/migration/`（`campus_monitor`）
 - 公共契约：`contracts/common/`、`contracts/asyncapi/`
 
+## 视觉识别与四态测试
+
+在本目录使用 Python 3.12 的独立环境。仅部署外观判定时，运行 `python -m pip install -r monitor/appearance-requirements.txt`。单独验证视觉分支时执行以下命令，测试清单会安装同一组 NumPy 运行依赖。
+
+```text
+python -m pip install -r requirements-vision-test.txt
+python -m pip check
+python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
+```
+
+**与 B 服务一起安装时**，用下表的完整命令替换仅安装基础服务的步骤。单独的基础服务清单不含视觉依赖。
+
+| 环境 | 安装命令 |
+| --- | --- |
+| 运行 | `python -m pip install -r requirements.txt -r monitor/appearance-requirements.txt` |
+| 测试 | `python -m pip install -r requirements-test.txt -r requirements-vision-test.txt` |
+
+`SeatAppearance.detect` 通过 B-05 的 `Detection` 交给 B-01 的 `SeatSequence`。只有视觉分支时会跳过该集成测试。合入基础服务和观测模块后运行 `python -m pytest -q`。标定只使用训练帧，排除复核帧及其前一帧。模型、视频与私有参照库保留在本机。
+
 职责边界：媒体任务、帧/推理 worker、座位映射、四态时序策略、观测记录与事件发布；模型与阈值需经真实验证，不得用未验证模型宣称达标。详细设计文档由组长在组内另行分发，不在本仓库。
 
 编码前先读根目录 `AGENTS.md`。AI 只可修改本目录和经确认的 `database/monitor/` 新迁移。
+
+## B-01 测试监测任务
+
+`POST /api/v1/monitor/tasks` 只受理授权素材，成功返回 `200` 和 `PENDING` 回执。请求需携带监测管理员的 Bearer 令牌和 `Idempotency-Key`。照片、视频、模拟序列的请求示例见 [IF-B-05](../../contracts/openapi/module-b.yaml)。B-API-06 按 R13 延期。
+
+首次受理前，B 通过 IF-A-01 查询对应日期、节次的开放清单，通过 IF-A-03 检查最新布局。B 校验授权目录、机位与教室的绑定，再将任务和幂等回执写入同一个事务。重试先复核身份和对象权限，命中相同内容时复用任务号。单进程按用户限制每秒 20 次，多副本部署需要网关统一限流。
+
+### 启动
+
+在本目录使用 Python 3.12 的独立环境，执行 `python -m pip install -r requirements.txt`。由部署方在 `campus_monitor` 执行 [三份冻结迁移](../../database/monitor/migration/)，并登记已启用的机位。服务不执行 DDL。
+
+| 环境变量 | 配置 |
+| --- | --- |
+| `B_ENV` | 日志环境标识 |
+| `B_DB_HOST`、`B_DB_PORT`、`B_DB_USER`、`B_DB_PASSWORD` | B 的 MySQL 连接，默认端口 3306 |
+| `B_IDEMPOTENCY_HOURS` | 幂等保留小时数，正整数，由部署方设置 |
+| `B_ISSUER`、`B_AUDIENCE`、`B_JWKS_URL` | Auth 的用户令牌签发者、受众和可信公钥地址 |
+| `B_SERVICE_AUDIENCE` | B 查询接口接受的服务令牌受众，缺省沿用 `B_AUDIENCE` |
+| `B_QUERY_POLICY` | 查询权限及校园节次的只读 JSON 文件路径。对外提供查询时配置，未配置不影响管理员提交任务 |
+| `B_RESOURCE_URL`、`B_SERVICE_TOKEN` | A 服务根地址及受控注入的 SERVICE_B 令牌，轮换时更新服务配置 |
+| `B_CATALOG` | 只读的 B 授权素材目录文件路径。请求时重新加载，授权信息缺失时拒绝访问 |
+
+机位和素材授权暂由 B 侧配置提供。目录使用 JSON，以下为虚拟示例。每个素材键固定对应教室、输入种类、来源和机位，变更绑定时分配新键。照片省略 `camera_id` 并登记带时区的 `captured_at`。实际目录、密钥和令牌放在仓库外。
+
+```json
+{
+  "users": {"demo-admin": {"authVersion": 1, "mediaRefs": ["media_demo_01"]}},
+  "media": {
+    "media_demo_01": {"room_id": "B3-B101", "input_kind": "VIDEO", "source": "REPLAY", "camera_id": "CAM-01"}
+  }
+}
+```
+
+启动命令为 `python -m uvicorn monitor.main:build --factory --port 8082`。只启动 HTTP 服务时，已受理任务保留在待处理队列。
+
+### 处理采样
+
+独立 worker 取得已受理的测试任务号后，调用 `monitor.worker.run_test`，传入 B 库适配器 `TestRuns`、A 资源适配器、素材目录的 `media`、任务号、模型版本及按采集顺序生成的 `Sample`。视频和模拟序列按 30 秒间隔提供观测，漏采时保留序号空档。照片按登记时刻只处理一次。缺失、遮挡和识别失败的位置给出无效的 UNKNOWN。会话和逐座结果分别写入 `monitoring_session`、`seat_observation`，不更新日常快照。
+
+本用例接受检测器提供的观测。持续轮询调度、实际模型推理和日常状态事件发布由后续任务接入。测试中的合成观测只验证状态判定逻辑。
+
+## B-02 座位查询
+
+通过同一个 `monitor.main:build` 入口提供以下接口。请求和响应示例见 [B 接口契约](../../contracts/openapi/module-b.yaml)。
+
+| 调用方 | GET 路径 | 用途 |
+| --- | --- | --- |
+| C、D | `/api/v1/monitor/rooms/{roomId}/states/latest` | 核验 A 的当期开放资格与当前布局后读取 B 快照。无快照返回 40401，超出 90 秒或已失效的帧保留原时间并将各座位置为 UNKNOWN |
+| D、E | `/api/v1/monitor/rooms/{roomId}/states/history` | D 管理回放、E 工单核查。带时区的 `at` 或 `from` 和 `to` 必选一组，按帧分页。历史查询不刷新当前状态 |
+
+B 通过 JWKS 验证 RS256 签名、签发者、受众、时效、主体及令牌编号。服务令牌需有 `tokenType=SERVICE`、`clientId` 和 `scope`（以空格分隔的字符串或数组）。服务身份、教室和用途由本地授权文件限定。历史请求须完整落在单条授权的左闭右开时段内，E 还须绑定工单。不要给不同工单复用同一个授权范围。
+
+`B_QUERY_POLICY` 的虚拟示例如下。联调前与 Auth 确认客户端标识、受众及范围值，与 A 确认北京时间的实际单节作息。配置由部署方维护，保存在仓库外，撤销授权时原子替换文件。每次请求重新读取。
+
+```json
+{
+  "slots": {"S3": ["10:10", "11:00"]},
+  "clients": {
+    "demo-c": {"principal": "SERVICE_C", "latest": {"B3-B101": "read-b101"}},
+    "demo-d": {"principal": "SERVICE_D", "latest": {"B3-B101": "read-b101"},
+      "history": [{"scope": "replay-b101", "roomId": "B3-B101",
+        "start": "2026-12-16T10:00:00+08:00", "end": "2026-12-16T11:00:00+08:00"}]},
+    "demo-e": {"principal": "SERVICE_E",
+      "history": [{"scope": "check-demo-1", "ticketId": "demo-1", "roomId": "B3-B101",
+        "start": "2026-12-16T10:12:00+08:00", "end": "2026-12-16T10:13:00+08:00"}]}
+  }
+}
+```
+
+最新状态通过 IF-A-02 查询当前单节，再通过 IF-A-03 查询当期布局。教室关闭返回 40302，无法核实资格或权限配置时返回 50301。历史查询按授权时段读取已发布的历史帧。未携带身份的请求返回 40101，越权访问返回 40301。
+
+## 本地验证
+
+```text
+python -m pip install -r requirements-test.txt
+python -m compileall -q monitor tests
+python -m ruff check monitor tests
+python -m ruff format --check monitor tests
+python -m pytest -q
+```
+
+默认跳过数据库测试。运行全套测试时使用本机独立的一次性 MySQL 8 空库，库名以 `campus_monitor_test_` 开头。先执行三份 B 迁移，用环境变量注入 `B_TEST_DATABASE`、`B_TEST_PORT`、`B_TEST_PASSWORD`。测试账号 `monitor_test` 只需对该测试库有数据读写权限。每次全量测试使用新的测试库。A 的 HTTP 响应和 JWKS 公钥获取使用替身，签名验证使用临时生成的 RSA 密钥。
