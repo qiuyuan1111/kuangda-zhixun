@@ -281,6 +281,79 @@ class UploadPublishGuardRegressionTest {
         assertThat(taskRepository.findByTaskId(saved.getTaskId()).orElseThrow().getRoundId()).isEqualTo("MANUAL-R1");
     }
 
+    @Test
+    void shouldRejectWhitespaceCampusAndMissingScopeFieldsWithoutSecondaryScopeOrEligibilityChange() throws Exception {
+        String capturedAt = targetDate.atTime(8, 0).atZone(CAMPUS_ZONE).toOffsetDateTime().toString();
+        String baseNotice = uploadAcademic("IDEM-CAMPUS-NORMAL", capturedAt, "南湖校区", List.of(3, 4), "博2-A302");
+        confirm(baseNotice, "IDEM-CAMPUS-NORMAL-VER", null, 200);
+        NoticeEntity published = noticeRepository.findByNoticeId(baseNotice).orElseThrow();
+        String activeVersion = published.getNoticeVersion();
+        long noticeCountBefore = noticeRepository.count();
+        long scopeCountBefore = scopeStateRepository.count();
+        long outboxBefore = outboxEventRepository.count();
+        long auditBefore = auditLogRepository.count();
+        RoomSlotEligibilityEntity eligBefore = eligibilityRepository
+                .findByRoomIdAndTargetDateAndPeriodPair("B2-A302", targetDate, "3-4").orElseThrow();
+
+        byte[] raw = excelProcessor.buildStandardSampleWorkbook("南湖校区", "博2", "公用多媒体",
+                List.of(new SampleRoomRow("博2-A302", "60", "30", 3)));
+
+        // 先发布正常校区清单；再用“校区名前多一个空格、采集时间相同、明细不同”的人工补传 -> 入口拒绝
+        CollectionScope whitespaceCampus = new CollectionScope("2026-2027-1", " 南湖校区", 15,
+                targetDate.getDayOfWeek().getValue(), "B2", "公用多媒体", List.of(3, 4));
+        mockMvc.perform(multipart("/api/v1/resource/notices")
+                        .file(new MockMultipartFile("file", "raw.xlsx",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", raw))
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "IDEM-CAMPUS-WHITESPACE")
+                        .param("sourceType", "ACADEMIC_EXCEL")
+                        .param("date", targetDate.toString())
+                        .param("capturedAt", capturedAt)
+                        .param("scope", objectMapper.writeValueAsString(whitespaceCampus)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        assertThat(noticeRepository.count()).isEqualTo(noticeCountBefore);
+        assertThat(scopeStateRepository.count()).isEqualTo(scopeCountBefore);
+        assertThat(scopeStateRepository.findByCampusAndBuildingIdAndVenueCategoryAndTargetDateAndPeriodPair(
+                " 南湖校区", "B2", "公用多媒体", targetDate, "3-4")).isEmpty();
+        assertThat(outboxEventRepository.count()).isEqualTo(outboxBefore);
+        assertThat(auditLogRepository.count()).isEqualTo(auditBefore);
+        NoticeScopeStateEntity state = scopeStateRepository
+                .findByCampusAndBuildingIdAndVenueCategoryAndTargetDateAndPeriodPair(
+                        "南湖校区", "B2", "公用多媒体", targetDate, "3-4").orElseThrow();
+        assertThat(state.getActiveNoticeVersion()).isEqualTo(activeVersion);
+        assertThat(state.getActiveNoticeId()).isEqualTo(baseNotice);
+        RoomSlotEligibilityEntity eligAfter = eligibilityRepository
+                .findByRoomIdAndTargetDateAndPeriodPair("B2-A302", targetDate, "3-4").orElseThrow();
+        assertThat(eligAfter.isListedAvailable()).isTrue();
+        assertThat(eligAfter.getNoticeVersion()).isEqualTo(activeVersion);
+        assertThat(eligAfter.getCapturedAt()).isEqualTo(eligBefore.getCapturedAt());
+
+        // 缺失 venueCategory / term 时返回 40001 而非 500
+        List<String> missingFieldScopes = List.of(
+                "{\"term\":\"2026-2027-1\",\"campus\":\"南湖校区\",\"week\":15,\"weekday\":4,"
+                        + "\"buildingId\":\"B2\",\"periods\":[3,4]}",
+                "{\"campus\":\"南湖校区\",\"week\":15,\"weekday\":4,\"buildingId\":\"B2\","
+                        + "\"venueCategory\":\"公用多媒体\",\"periods\":[3,4]}");
+        int idx = 0;
+        for (String scopeJson : missingFieldScopes) {
+            mockMvc.perform(multipart("/api/v1/resource/notices")
+                            .file(new MockMultipartFile("file", "raw.xlsx",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", raw))
+                            .header("Authorization", "Bearer admin-token")
+                            .header("Idempotency-Key", "IDEM-MISSING-SCOPE-" + (++idx))
+                            .param("sourceType", "ACADEMIC_EXCEL")
+                            .param("date", targetDate.toString())
+                            .param("capturedAt", capturedAt)
+                            .param("scope", scopeJson))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(40001));
+        }
+        assertThat(noticeRepository.count()).isEqualTo(noticeCountBefore);
+        assertThat(scopeStateRepository.count()).isEqualTo(scopeCountBefore);
+    }
+
     private String uploadAcademic(String idemKey, String capturedAt, String campus,
                                   List<Integer> periods, String rawVenueName) throws Exception {
         CollectionScope scope = new CollectionScope("2026-2027-1", campus, 15,

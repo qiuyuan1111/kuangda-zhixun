@@ -38,6 +38,7 @@ public class NoticeReviewUseCase {
     private final RoomSlotEligibilityRepository eligibilityRepository;
     private final CollectionTaskRepository taskRepository;
     private final SourceFileRepository sourceFileRepository;
+    private final BuildingRepository buildingRepository;
     private final ClassroomRepository classroomRepository;
     private final SeatLayoutRepository seatLayoutRepository;
     private final EventPublisher eventPublisher;
@@ -52,6 +53,7 @@ public class NoticeReviewUseCase {
                                RoomSlotEligibilityRepository eligibilityRepository,
                                CollectionTaskRepository taskRepository,
                                SourceFileRepository sourceFileRepository,
+                               BuildingRepository buildingRepository,
                                ClassroomRepository classroomRepository,
                                SeatLayoutRepository seatLayoutRepository,
                                EventPublisher eventPublisher,
@@ -65,6 +67,7 @@ public class NoticeReviewUseCase {
         this.eligibilityRepository = eligibilityRepository;
         this.taskRepository = taskRepository;
         this.sourceFileRepository = sourceFileRepository;
+        this.buildingRepository = buildingRepository;
         this.classroomRepository = classroomRepository;
         this.seatLayoutRepository = seatLayoutRepository;
         this.eventPublisher = eventPublisher;
@@ -495,6 +498,15 @@ public class NoticeReviewUseCase {
                     && detailRepository.findByNoticeIdOrderByRowNoAsc(noticeId).isEmpty()) {
                 throw new BizException(ErrorCode.BAD_REQUEST,
                         "公众号原图尚未录入明细行，禁止确认发布（会撤下该范围全部教室）；请先补充明细或驳回");
+            }
+            // 防御：公告校区必须与楼栋台账归属一致，禁止在错误校区名下发布并覆盖同楼栋教室资格
+            BuildingEntity noticeBuilding = buildingRepository.findByBuildingId(notice.getBuildingId())
+                    .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST,
+                            "公告范围楼栋不存在: " + notice.getBuildingId()));
+            if (!Objects.equals(noticeBuilding.getCampus(), notice.getCampus())) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "公告校区与楼栋归属不一致，禁止发布: notice.campus=" + notice.getCampus()
+                                + ", building.campus=" + noticeBuilding.getCampus());
             }
 
             String comparedNoticeVersion = optionalBoundedTextField(body, "comparedNoticeVersion", 36);

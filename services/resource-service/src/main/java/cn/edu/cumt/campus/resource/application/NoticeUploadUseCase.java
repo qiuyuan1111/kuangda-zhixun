@@ -522,16 +522,43 @@ public class NoticeUploadUseCase {
         return LocalObjectStorageAdapter.sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 上传前校验 scope 校区与楼栋归属一致，避免跨校区公告覆盖同楼栋教室资格。 */
+    /**
+     * 上传入口统一校验 scope：范围字段必须为规范值（必填、长度上限、无首尾空白），
+     * 且校区必须与楼栋台账归属一致；后续摘要、任务登记、查询与公告写入均使用同一规范值，
+     * 避免带空白的校区绕过归属校验后在另一校区名下写入公告/覆盖同楼栋教室资格。
+     */
     private void validateScopeOwnership(UploadCommand cmd) {
-        String scopeBuildingId = cmd.scope().buildingId() == null ? "" : cmd.scope().buildingId().trim();
-        String scopeCampus = cmd.scope().campus() == null ? "" : cmd.scope().campus().trim();
-        BuildingEntity building = buildingRepository.findByBuildingId(scopeBuildingId)
-                .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST, "上传范围楼栋不存在: " + scopeBuildingId));
-        if (!Objects.equals(building.getCampus(), scopeCampus)) {
-            throw new BizException(ErrorCode.BAD_REQUEST,
-                    "上传 scope 校区与楼栋归属不一致: scope=" + scopeCampus + ", building=" + building.getCampus());
+        CollectionScope scope = cmd.scope();
+        requireCanonicalScopeString(scope.term(), "term", 32);
+        String campus = requireCanonicalScopeString(scope.campus(), "campus", 32);
+        String buildingId = requireCanonicalScopeString(scope.buildingId(), "buildingId", 16);
+        requireCanonicalScopeString(scope.venueCategory(), "venueCategory", 32);
+        if (scope.week() < 1 || scope.week() > 255) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.week 必须在 1..255 之间");
         }
+        if (scope.weekday() < 1 || scope.weekday() > 7) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope.weekday 必须在 1..7 之间");
+        }
+        scope.toPeriodPair();
+        BuildingEntity building = buildingRepository.findByBuildingId(buildingId)
+                .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST, "上传范围楼栋不存在: " + buildingId));
+        if (!Objects.equals(building.getCampus(), campus)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "上传 scope 校区与楼栋归属不一致: scope=" + campus + ", building=" + building.getCampus());
+        }
+    }
+
+    private static String requireCanonicalScopeString(String value, String field, int maxLength) {
+        if (value == null || value.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope." + field + " 必填");
+        }
+        if (value.length() > maxLength) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope." + field + " 长度不能超过 " + maxLength);
+        }
+        if (!value.equals(value.trim())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "scope." + field + " 不能包含首尾空白");
+        }
+        return value;
     }
 
     private record ValidityWindow(Instant validFrom, Instant validTo) {
