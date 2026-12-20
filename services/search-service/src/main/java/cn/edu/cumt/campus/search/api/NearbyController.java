@@ -98,7 +98,7 @@ public class NearbyController {
                 result.recommendId(), targetBuildings, items, result.degradeReason(),
                 result.tideRuleVersion(), result.floorCostVersion(),
                 result.generatedAt(), result.expiresAt(), scopes);
-        return ApiResponse.ok(data, traceId);
+        return ApiResponse.ok(data, result.message(), traceId);
     }
 
     private static OffsetDateTime parseArriveAt(String raw) {

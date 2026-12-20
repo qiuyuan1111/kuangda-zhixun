@@ -17,7 +17,6 @@ import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 import cn.edu.cumt.campus.search.domain.model.SeatEvaluation;
-import cn.edu.cumt.campus.search.domain.model.StaleState;
 import cn.edu.cumt.campus.search.domain.model.TravelLeg;
 import cn.edu.cumt.campus.search.domain.model.TravelMode;
 import cn.edu.cumt.campus.search.domain.model.TravelTimeMatrix;
@@ -39,6 +38,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,6 +49,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -56,6 +59,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -63,15 +68,20 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /**
- * FR-C-011 / C-08 IF-C-04：两级就近检索（先定楼、再楼内排序）。
+ * FR-C-011 / C-08 IF-C-04：两级就近检索（先定楼、再楼内排序）；C-09 FR-C-014 分层结果缓存、
+ * 单飞并发合并、版本失效、匿名会话幂等与过载回退。
  *
  * <p>楼级只比较一次可达代价：优先读本地离线耗时矩阵（24h 内），矩阵缺失/超龄时按直线距离×1.25 估算并标 FALLBACK；
  * 在线查询绝不调用高德。默认只尝试最近 1 栋教学楼，无可用候选时按距离顺延，最多 2 栋；A 来源失败范围不做顺延。
  * 楼内候选只包含 A IF-A-01 与到达时刻 IF-A-02 双重复核均为 AVAILABLE 的教室，按楼层代价→空座→概率→房间号排序，
  * 绝不跨楼混排；返回最多 5 间候选。</p>
  *
- * <p>到达时空座预测（C-10 历史样本）与推荐消耗台账/配额（C-12）尚未接入：本轮如实标注 NO_SAMPLE /
- * INSUFFICIENT / 区间 null / selectedCount=0，不以默认值补空。</p>
+ * <p>C-09 实现边界：基础结果缓存键包含起点楼、到达时间窗（显式 UTC 瞬时或缺省 60 s 桶）、出行方式、同楼限制、
+ * 潮汐规则版本、楼层代价版本、矩阵版本以及本次可能触达各目标楼到达时段（date/slot）的 A 资格快照/范围/教室版本摘要；
+ * 任一版本变化必然换键并使旧条目不可见。近实时结果缓存 60 s、同日远期 15 min；另保留同键最近结果用于全局令牌桶
+ * 耗尽的过载回退（固定文案且 recommendId/generatedAt/expiresAt 原样保留）。同匿名会话按首次生成起 30 min 滑动窗口
+ * 及结果有效期/监测有效时限重放原 recommendId；单飞 follower 不返回 leader 自己的会话结果。缓存仅保存检索结果元数据，
+ * 不保存学号、原始匿名会话标识与个人轨迹。推荐消耗台账/配额（C-12）尚未接入：selectedCount 保持 0，不以默认值补空。</p>
  */
 @Service
 public class NearbySearchService {
@@ -80,6 +90,9 @@ public class NearbySearchService {
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int REALTIME_WINDOW_SECONDS = 30 * 60;
     private static final int FOUR_HOURS = 4 * 60 * 60;
+    private static final long SESSION_WINDOW_SECONDS = 30 * 60L;
+    /** 计算完成后快照在会话签发前过期时的最大尝试次数（首次计算 + 1 次重算），耗尽后显式降级。 */
+    private static final int MAX_POST_COMPUTE_ATTEMPTS = 2;
 
     private final ResourceQueryPort resourceQueryPort;
     private final MonitorQueryPort monitorQueryPort;
@@ -93,6 +106,30 @@ public class NearbySearchService {
     private final ProjectionCache<String, EligibilitySnapshot> eligibilityCache;
     private final ProjectionCache<String, Optional<MonitorFrame>> monitorCache;
     private final ProjectionCache<String, RestrictionSnapshot> restrictionCache;
+    /** C-09 L1/L2 结果缓存：近实时 60 s、同日远期 15 min，以及过载回退用最近同键结果。 */
+    private final ProjectionCache<String, CachedNearbySnapshot> nearbyNearCache;
+    private final ProjectionCache<String, CachedNearbySnapshot> nearbyFarCache;
+    private final ProjectionCache<String, CachedNearbySnapshot> nearbyStaleCache;
+    /** 同匿名会话 + 同请求摘要 + 当前版本向量的响应快照（30 min 滑动窗口），用于幂等重放与过载回退。 */
+    private final ProjectionCache<String, CachedSessionResult> nearbySessionCache;
+    /** 只读上游投影 single-flight，避免 50 并发同键在键构造阶段重复访问 A/B/E。 */
+    private final ConcurrentHashMap<ProjectionCache<?, ?>, ConcurrentHashMap<Object, CompletableFuture<Object>>> inFlightProjection =
+            new ConcurrentHashMap<>();
+    /** 基础结果 single-flight：同一结果键并发未命中只重算一次。 */
+    private final ConcurrentHashMap<String, CompletableFuture<NearbyOutcome>> inFlightNearby =
+            new ConcurrentHashMap<>();
+    private static final int SESSION_LOCK_STRIPES = 256;
+    /** 按 sessionKey 分片串行化“复查会话结果→生成 recommendId→写回会话缓存”，消除同会话并发签号竞态。 */
+    private final Object[] sessionLocks = createSessionLocks();
+    private final GlobalTokenBucket tokenBucket;
+
+    private static Object[] createSessionLocks() {
+        Object[] locks = new Object[SESSION_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
 
     @Autowired
     public NearbySearchService(ResourceQueryPort resourceQueryPort,
@@ -101,8 +138,8 @@ public class NearbySearchService {
                                TravelTimeMatrixStore matrixStore,
                                SearchProperties properties,
                                ProjectionCacheFactory cacheFactory) {
-        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, matrixStore, properties, cacheFactory,
-                Clock.systemUTC());
+        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, matrixStore, properties,
+                cacheFactory, Clock.systemUTC());
     }
 
     NearbySearchService(ResourceQueryPort resourceQueryPort,
@@ -120,12 +157,19 @@ public class NearbySearchService {
         this.clock = clock;
         this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
         SearchProperties.Cache cache = properties.getCache();
+        SearchProperties.Nearby nearby = properties.getNearby();
         int maxEntries = Math.max(16, cache.getMaxEntries());
         this.buildingCache = cacheFactory.create(toMillis(cache.getMetadataTtlSeconds()), maxEntries);
         this.openingMappingCache = cacheFactory.create(toMillis(cache.getMetadataTtlSeconds()), maxEntries);
         this.eligibilityCache = cacheFactory.create(toMillis(cache.getEligibilityTtlSeconds()), maxEntries);
         this.monitorCache = cacheFactory.create(toMillis(cache.getMonitorTtlSeconds()), maxEntries);
         this.restrictionCache = cacheFactory.create(toMillis(cache.getRestrictionTtlSeconds()), maxEntries);
+        this.nearbyNearCache = cacheFactory.create(toMillis(cache.getHotNearTtlSeconds()), maxEntries);
+        this.nearbyFarCache = cacheFactory.create(toMillis(cache.getHotFarTtlSeconds()), maxEntries);
+        long staleMillis = toMillis(Math.max(1, nearby.getStaleTtlSeconds()));
+        this.nearbyStaleCache = cacheFactory.create(staleMillis, maxEntries);
+        this.nearbySessionCache = cacheFactory.create(staleMillis, maxEntries);
+        this.tokenBucket = new GlobalTokenBucket(nearby);
     }
 
     @PreDestroy
@@ -144,7 +188,6 @@ public class NearbySearchService {
         }
 
         List<BuildingBrief> buildings = loadBuildings(traceId);
-        BuildingBrief start = null;
         Map<String, BuildingBrief> byId = new LinkedHashMap<>();
         if (buildings != null) {
             for (BuildingBrief brief : buildings) {
@@ -154,7 +197,7 @@ public class NearbySearchService {
                 byId.putIfAbsent(brief.buildingId().trim(), brief);
             }
         }
-        start = byId.get(startId);
+        BuildingBrief start = byId.get(startId);
         if (start == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "起点楼不存在或已停用");
         }
@@ -162,22 +205,375 @@ public class NearbySearchService {
         Optional<TravelTimeMatrix> matrixOpt = matrixStore.current();
         TravelTimeMatrix matrix = matrixOpt.orElse(null);
         boolean matrixFresh = matrix != null && isMatrixFresh(matrix, now);
-
         Reach startReach = computeReach(start, start, matrix, matrixFresh, query.travelMode());
+        Instant referenceArrivalInstant = query.arriveAt() != null
+                ? query.arriveAt().toInstant()
+                : now.plusSeconds(Math.max(0, startReach.costSeconds()));
+        Arrival referenceArrival = resolveArrival(referenceArrivalInstant, traceId);
+        if (referenceArrival == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "到达时刻无法匹配教学时段");
+        }
+
+        List<Reach> ordered = orderedReaches(query, start, startReach, byId, matrix, matrixFresh);
+        SearchProperties.Nearby nearbyCfg = properties.getNearby();
+        int maxAttempts = query.sameBuildingOnly() ? 1 : Math.max(1, nearbyCfg.getMaxTargetBuildings());
+
+        // 版本依赖：除起点参考到达时刻外，还收集本次可能触达的前 maxAttempts 栋目标楼各自到达时刻对应的
+        // (date, slot) A 资格快照；每个快照的 snapshotVersion、教室版本与 unavailableScopes 全部纳入版本向量，
+        // 避免目标楼跨入不同时段后其资格投影变化仍命中旧缓存。
+        String referenceSlotKey = referenceArrival.date() + "|" + referenceArrival.slot();
+        Map<String, Arrival> arrivalDeps = new LinkedHashMap<>();
+        arrivalDeps.put(referenceSlotKey, referenceArrival);
+        for (int i = 0; i < ordered.size() && i < maxAttempts; i++) {
+            Reach reach = ordered.get(i);
+            Instant arrivalInstant = query.arriveAt() != null
+                    ? query.arriveAt().toInstant()
+                    : now.plusSeconds(Math.max(0, reach.costSeconds()));
+            Arrival arrival = resolveArrival(arrivalInstant, traceId);
+            if (arrival != null) {
+                arrivalDeps.putIfAbsent(arrival.date() + "|" + arrival.slot(), arrival);
+            }
+        }
+        List<String> eligibilityDeps = new ArrayList<>();
+        for (Map.Entry<String, Arrival> entry : arrivalDeps.entrySet()) {
+            boolean required = entry.getKey().equals(referenceSlotKey);
+            eligibilityDeps.add(eligibilityDependencyDigest(entry.getValue(), traceId, required));
+        }
+
+        String versionVector = versionVector(eligibilityDeps, buildings, matrix, matrixFresh);
+        String arrivalKey = query.arriveAt() != null
+                ? "AT:" + query.arriveAt().toInstant().toEpochMilli()
+                : "REL:" + (now.getEpochSecond() / 60L);
+        String baseKey = "v2|nearby|from=" + startId + "|arr=" + arrivalKey
+                + "|mode=" + modeCode(query.travelMode()) + "|same=" + (query.sameBuildingOnly() ? 1 : 0)
+                + "|" + versionVector;
+
+        String requestHash = requestHash(query, startId);
+        String anonymousHash = sha256(query.anonymousSessionId() == null ? "" : query.anonymousSessionId());
+        // 会话幂等键不再包含固定 30 min 分桶：由会话快照 createdAt 起 30 min 滑动窗口 + 结果有效期/有效时限判定，
+        // 避免同一结果未过期时跨分桶边界被重算并签发新 recommendId（IF-C-04 同参数重复 GET 返回原推荐结果）。
+        String sessionKey = "sess|v2|" + anonymousHash + "|" + requestHash + "|" + versionVector;
+
+        Instant cacheCheckNow = clock.instant();
+        Optional<CachedSessionResult> sessionHit = nearbySessionCache.get(sessionKey);
+        if (sessionHit.isPresent() && isSessionReplayValid(sessionHit.get(), cacheCheckNow)) {
+            return sessionHit.get().result();
+        }
+
+        boolean realtime = "REALTIME".equals(horizon(referenceArrivalInstant, cacheCheckNow));
+        ProjectionCache<String, CachedNearbySnapshot> freshCache = realtime ? nearbyNearCache : nearbyFarCache;
+        Optional<CachedNearbySnapshot> baseHit = freshCache.get(baseKey);
+        if (baseHit.isPresent()) {
+            if (isSnapshotFresh(baseHit.get(), cacheCheckNow)) {
+                NearbyResult result = replayOrMaterializeSession(sessionKey, baseHit.get(), false);
+                if (result != null) {
+                    return result;
+                }
+            }
+            freshCache.remove(baseKey);
+        }
+
+        CompletableFuture<NearbyOutcome> created = new CompletableFuture<>();
+        CompletableFuture<NearbyOutcome> existing = inFlightNearby.putIfAbsent(baseKey, created);
+        if (existing != null) {
+            NearbyOutcome outcome = awaitNearby(existing);
+            // 单飞 follower 只复用共享的基础计算结果/过载信号，绝不返回 leader 自己的会话结果（防跨匿名会话泄漏）。
+            if (outcome.overloaded()) {
+                return resolveOverloadFallback(sessionKey, baseKey);
+            }
+            CachedNearbySnapshot snapshot = outcome.snapshot();
+            NearbyResult result = snapshot == null
+                    ? null : replayOrMaterializeSession(sessionKey, snapshot, false);
+            if (result != null) {
+                return result;
+            }
+            // 等待共享结果期间快照已过期：不得继续作为实测返回，按当前时间重算（令牌桶耗尽时走过载降级）；
+            // 过期后的重算同样按 baseKey 单飞合并，避免多个等待者各自重算并覆盖会话结果。
+            return computeFreshAfterExpiredShared(query, start, byId, matrix, matrixFresh,
+                    traceId, versionVector, sessionKey, baseKey, freshCache);
+        }
+
+        try {
+            // 抢占计算权后复查缓存：覆盖“读取两层缓存均未命中后暂停、其他请求完成计算并移除 future”的窗口；
+            // 复查与后续计算都必须以当前时钟为准，避免暂停期间过期的实时观测被旧 now 放行。
+            Instant claimNow = clock.instant();
+            Optional<CachedNearbySnapshot> baseAfterClaim = freshCache.get(baseKey);
+            if (baseAfterClaim.isPresent()) {
+                CachedNearbySnapshot snapshot = baseAfterClaim.get();
+                if (isSnapshotFresh(snapshot, claimNow)) {
+                    NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
+                    if (result != null) {
+                        created.complete(NearbyOutcome.normal(snapshot));
+                        return result;
+                    }
+                }
+                freshCache.remove(baseKey);
+            }
+            Optional<CachedSessionResult> replayAfterClaim = validSession(sessionKey);
+            if (replayAfterClaim.isPresent()) {
+                CachedNearbySnapshot snapshot = snapshotFromSessionResult(replayAfterClaim.get(), versionVector);
+                created.complete(NearbyOutcome.normal(snapshot));
+                return replayAfterClaim.get().result();
+            }
+            int attempts = 0;
+            Instant attemptNow = claimNow;
+            while (true) {
+                NearbyOutcome outcome = computeWithGuard(
+                        query, start, byId, matrix, matrixFresh, attemptNow, traceId, versionVector);
+                if (outcome.overloaded()) {
+                    // 先完成共享 future：follower 依据各自会话快照/同键基础缓存独立回退；leader 自身也走同一回退规则。
+                    created.complete(outcome);
+                    return resolveOverloadFallback(sessionKey, baseKey);
+                }
+                CachedNearbySnapshot snapshot = outcome.snapshot();
+                // 仅先写新鲜缓存供并发请求复查；回退缓存必须等快照通过锁内时效校验后才更新，
+                // 否则被拒签的过期快照会覆盖同键上一份有效结果，并在过载回退时被当作“最近一次结果”返回。
+                freshCache.put(baseKey, snapshot);
+                NearbyResult leaderResult = replayOrMaterializeSession(sessionKey, snapshot, true);
+                if (leaderResult != null) {
+                    nearbyStaleCache.put(baseKey, snapshot);
+                    created.complete(NearbyOutcome.normal(snapshot));
+                    return leaderResult;
+                }
+                // 锁内复查发现快照在计算/写缓存后已过期：移除过期基础缓存，不得把过期实测作为成功响应返回。
+                freshCache.remove(baseKey);
+                Optional<CachedSessionResult> replay = validSession(sessionKey);
+                if (replay.isPresent()) {
+                    CachedNearbySnapshot sessionSnapshot =
+                            snapshotFromSessionResult(replay.get(), versionVector);
+                    created.complete(NearbyOutcome.normal(sessionSnapshot));
+                    return replay.get().result();
+                }
+                if (++attempts >= MAX_POST_COMPUTE_ATTEMPTS) {
+                    CachedNearbySnapshot degraded = degradeExpiredSnapshot(snapshot, clock.instant());
+                    freshCache.put(baseKey, degraded);
+                    NearbyResult degradedResult = replayOrMaterializeSession(sessionKey, degraded, true);
+                    if (degradedResult != null) {
+                        // 显式降级结果不覆盖回退缓存中上一份有效结果（保留其原始编号与时间）；无历史时才写入。
+                        keepEarlierValidStaleResult(baseKey, degraded);
+                        created.complete(NearbyOutcome.normal(degraded));
+                        return degradedResult;
+                    }
+                    BizException ex = new BizException(
+                            ErrorCode.SERVICE_UNAVAILABLE, "检索结果时效校验未通过，请稍后重试");
+                    created.completeExceptionally(ex);
+                    throw ex;
+                }
+                attemptNow = clock.instant();
+            }
+        } catch (RuntimeException | Error ex) {
+            created.completeExceptionally(ex);
+            throw ex;
+        } finally {
+            inFlightNearby.remove(baseKey, created);
+        }
+    }
+
+    private NearbyResult computeFreshAfterExpiredShared(NearbyQuery query,
+                                                        BuildingBrief start,
+                                                        Map<String, BuildingBrief> byId,
+                                                        TravelTimeMatrix matrix,
+                                                        boolean matrixFresh,
+                                                        String traceId,
+                                                        String versionVector,
+                                                        String sessionKey,
+                                                        String baseKey,
+                                                        ProjectionCache<String, CachedNearbySnapshot> freshCache) {
+        while (true) {
+            Instant now = clock.instant();
+            // 每个等待者恢复后先复查自己的会话结果：同一会话只应返回同一个 recommendId。
+            Optional<CachedSessionResult> replay = validSession(sessionKey);
+            if (replay.isPresent()) {
+                return replay.get().result();
+            }
+            Optional<CachedNearbySnapshot> freshBase = freshCache.get(baseKey);
+            if (freshBase.isPresent()) {
+                if (isSnapshotFresh(freshBase.get(), now)) {
+                    NearbyResult result = replayOrMaterializeSession(sessionKey, freshBase.get(), false);
+                    if (result != null) {
+                        return result;
+                    }
+                }
+                freshCache.remove(baseKey);
+            }
+
+            CompletableFuture<NearbyOutcome> created = new CompletableFuture<>();
+            CompletableFuture<NearbyOutcome> existing = inFlightNearby.putIfAbsent(baseKey, created);
+            if (existing != null) {
+                NearbyOutcome outcome = awaitNearby(existing);
+                if (outcome.overloaded()) {
+                    return resolveOverloadFallback(sessionKey, baseKey);
+                }
+                CachedNearbySnapshot snapshot = outcome.snapshot();
+                if (snapshot != null) {
+                    NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
+                    if (result != null) {
+                        return result;
+                    }
+                }
+                // 可能仍是上一轮已完成的过期 future 尚未从 map 移除，让出后重试并使用当前时钟重新合并。
+                Thread.yield();
+                continue;
+            }
+
+            try {
+                // 获得过期后重算权后，按当前时钟再次复查会话结果与基础缓存。
+                Instant claimNow = clock.instant();
+                Optional<CachedNearbySnapshot> baseAfterClaim = freshCache.get(baseKey);
+                if (baseAfterClaim.isPresent()) {
+                    CachedNearbySnapshot snapshot = baseAfterClaim.get();
+                    if (isSnapshotFresh(snapshot, claimNow)) {
+                        NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
+                        if (result != null) {
+                            created.complete(NearbyOutcome.normal(snapshot));
+                            return result;
+                        }
+                    }
+                    freshCache.remove(baseKey);
+                }
+                Optional<CachedSessionResult> replayAfterClaim = validSession(sessionKey);
+                if (replayAfterClaim.isPresent()) {
+                    CachedNearbySnapshot snapshot =
+                            snapshotFromSessionResult(replayAfterClaim.get(), versionVector);
+                    created.complete(NearbyOutcome.normal(snapshot));
+                    return replayAfterClaim.get().result();
+                }
+                int attempts = 0;
+                Instant attemptNow = claimNow;
+                while (true) {
+                    NearbyOutcome outcome = computeWithGuard(
+                            query, start, byId, matrix, matrixFresh, attemptNow, traceId, versionVector);
+                    if (outcome.overloaded()) {
+                        created.complete(outcome);
+                        return resolveOverloadFallback(sessionKey, baseKey);
+                    }
+                    CachedNearbySnapshot snapshot = outcome.snapshot();
+                    // 同上：回退缓存只接收通过锁内时效校验的快照。
+                    freshCache.put(baseKey, snapshot);
+                    NearbyResult result = replayOrMaterializeSession(sessionKey, snapshot, false);
+                    if (result != null) {
+                        nearbyStaleCache.put(baseKey, snapshot);
+                        created.complete(NearbyOutcome.normal(snapshot));
+                        return result;
+                    }
+                    // 锁内复查发现快照在计算/写缓存后已过期：不得返回过期实测，按当前时刻有界重算或明确降级。
+                    freshCache.remove(baseKey);
+                    Optional<CachedSessionResult> replayAfterExpire = validSession(sessionKey);
+                    if (replayAfterExpire.isPresent()) {
+                        CachedNearbySnapshot sessionSnapshot =
+                                snapshotFromSessionResult(replayAfterExpire.get(), versionVector);
+                        created.complete(NearbyOutcome.normal(sessionSnapshot));
+                        return replayAfterExpire.get().result();
+                    }
+                    if (++attempts >= MAX_POST_COMPUTE_ATTEMPTS) {
+                        CachedNearbySnapshot degraded = degradeExpiredSnapshot(snapshot, clock.instant());
+                        freshCache.put(baseKey, degraded);
+                        NearbyResult degradedResult = replayOrMaterializeSession(sessionKey, degraded, false);
+                        if (degradedResult != null) {
+                            keepEarlierValidStaleResult(baseKey, degraded);
+                            created.complete(NearbyOutcome.normal(degraded));
+                            return degradedResult;
+                        }
+                        BizException ex = new BizException(
+                                ErrorCode.SERVICE_UNAVAILABLE, "检索结果时效校验未通过，请稍后重试");
+                        created.completeExceptionally(ex);
+                        throw ex;
+                    }
+                    attemptNow = clock.instant();
+                }
+            } catch (RuntimeException | Error ex) {
+                created.completeExceptionally(ex);
+                throw ex;
+            } finally {
+                inFlightNearby.remove(baseKey, created);
+            }
+        }
+    }
+
+    private List<Reach> orderedReaches(NearbyQuery query,
+                                       BuildingBrief start,
+                                       Reach startReach,
+                                       Map<String, BuildingBrief> byId,
+                                       TravelTimeMatrix matrix,
+                                       boolean matrixFresh) {
         List<Reach> ordered = new ArrayList<>();
         if (query.sameBuildingOnly()) {
             ordered.add(startReach);
-        } else {
-            for (BuildingBrief brief : byId.values()) {
-                if (!"TEACHING".equalsIgnoreCase(brief.buildingType())) {
-                    continue;
-                }
-                ordered.add(brief.buildingId().trim().equals(start.buildingId().trim())
-                        ? startReach
-                        : computeReach(start, brief, matrix, matrixFresh, query.travelMode()));
-            }
-            ordered.sort(REACH_ORDER);
+            return ordered;
         }
+        for (BuildingBrief brief : byId.values()) {
+            if (!"TEACHING".equalsIgnoreCase(brief.buildingType())) {
+                continue;
+            }
+            ordered.add(brief.buildingId().trim().equals(start.buildingId().trim())
+                    ? startReach
+                    : computeReach(start, brief, matrix, matrixFresh, query.travelMode()));
+        }
+        ordered.sort(REACH_ORDER);
+        return ordered;
+    }
+
+    private String eligibilityDependencyDigest(Arrival arrival, String traceId, boolean required) {
+        String slotKey = arrival.date() + "|" + arrival.slot();
+        EligibilitySnapshot snapshot;
+        try {
+            snapshot = loadEligibility(arrival.date(), arrival.slot(), traceId);
+        } catch (UpstreamUnavailableException ex) {
+            if (required) {
+                throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游资格投影不可用，无法就近检索");
+            }
+            // 非参考时段不可读时以显式标记参与版本向量：恢复可读或内容变化都会换键，不会用旧键命中旧结果。
+            return slotKey + "|snap=UNAVAILABLE|rooms=|scopes=";
+        }
+        String snapVersion = snapshot == null || snapshot.snapshotVersion() == null
+                ? "" : snapshot.snapshotVersion();
+        String roomDigest = sha256(canonicalRoomVersions(snapshot == null ? null : snapshot.items()));
+        String scopeDigest = sha256(canonicalScopes(snapshot == null ? null : snapshot.unavailableScopes()));
+        return slotKey + "|snap=" + snapVersion + "|rooms=" + roomDigest + "|scopes=" + scopeDigest;
+    }
+
+    private NearbyOutcome computeWithGuard(NearbyQuery query,
+                                           BuildingBrief start,
+                                           Map<String, BuildingBrief> byId,
+                                           TravelTimeMatrix matrix,
+                                           boolean matrixFresh,
+                                           Instant now,
+                                           String traceId,
+                                           String versionVector) {
+        if (!tokenBucket.tryAcquire()) {
+            return NearbyOutcome.overload();
+        }
+        CachedNearbySnapshot snapshot = computeBase(
+                query, start, byId, matrix, matrixFresh, now, traceId, versionVector);
+        return NearbyOutcome.normal(snapshot);
+    }
+
+    /**
+     * 过载回退：只使用当前调用方自己的同会话最近结果，或同一结果键最近一次基础结果；
+     * 两者均原样保留 recommendId/generatedAt/expiresAt，仅将顶层 message 替换为固定高峰文案。
+     */
+    private NearbyResult resolveOverloadFallback(String sessionKey, String baseKey) {
+        Optional<CachedSessionResult> staleSession = nearbySessionCache.get(sessionKey);
+        if (staleSession.isPresent() && staleSession.get().result() != null) {
+            return copyWithMessage(staleSession.get().result(), NearbyResult.OVERLOAD_MESSAGE);
+        }
+        Optional<CachedNearbySnapshot> staleBase = nearbyStaleCache.get(baseKey);
+        if (staleBase.isPresent()) {
+            return materializeOriginal(staleBase.get(), NearbyResult.OVERLOAD_MESSAGE);
+        }
+        throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "当前高峰，请稍后重试");
+    }
+
+    private CachedNearbySnapshot computeBase(NearbyQuery query,
+                                             BuildingBrief start,
+                                             Map<String, BuildingBrief> byId,
+                                             TravelTimeMatrix matrix,
+                                             boolean matrixFresh,
+                                             Instant now,
+                                             String traceId,
+                                             String versionVector) {
+        Reach startReach = computeReach(start, start, matrix, matrixFresh, query.travelMode());
+        List<Reach> ordered = orderedReaches(query, start, startReach, byId, matrix, matrixFresh);
 
         SearchProperties.Nearby nearby = properties.getNearby();
         int maxAttempts = query.sameBuildingOnly() ? 1 : Math.max(1, nearby.getMaxTargetBuildings());
@@ -190,6 +586,7 @@ public class NearbySearchService {
         Set<String> degrade = new LinkedHashSet<>();
         Set<UnavailableScope> unavailableScopes = new LinkedHashSet<>();
         String horizonForExpiry = "SAME_DAY";
+        Instant earliestCapture = null;
 
         int attempted = 0;
         for (Reach reach : ordered) {
@@ -269,6 +666,14 @@ public class NearbySearchService {
                 RoomEligibility room = arrivalEligible.get(i);
                 SeatEvaluation evaluation = evaluations.get(i);
                 Integer freeSeatNow = evaluation.recommendableFree();
+                if (freeSeatNow != null && evaluation.latestCaptureTime() != null) {
+                    // 仅实测结果受 B 采集时刻 + freshThreshold 的有效时限约束；已降级为未知的过期帧
+                    // 本身不作为实测返回，不应把降级结果的有效期缩短到当前时刻之前导致同参数重复重算。
+                    Instant captured = evaluation.latestCaptureTime().toInstant();
+                    if (earliestCapture == null || captured.isBefore(earliestCapture)) {
+                        earliestCapture = captured;
+                    }
+                }
                 String basis = "REALTIME".equals(horizon) && freeSeatNow != null ? "MEASURED" : "HISTORICAL";
                 buildingItems.add(new NearbyRoomItem(
                         room.roomId(),
@@ -308,10 +713,15 @@ public class NearbySearchService {
                 ? Math.max(1, nearby.getRealtimeExpiresSeconds())
                 : Math.max(1, nearby.getFreshDayExpiresSeconds());
         OffsetDateTime expiresAt = generated.plusSeconds(expiresSeconds).atZone(CAMPUS_ZONE).toOffsetDateTime();
-        String recommendId = "r-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-
-        return new NearbyResult(
-                recommendId,
+        Instant validUntil = generated.plusSeconds(expiresSeconds);
+        if ("REALTIME".equals(horizonForExpiry) && earliestCapture != null) {
+            Instant freshUntil = earliestCapture.plus(freshThreshold);
+            if (freshUntil.isBefore(validUntil)) {
+                validUntil = freshUntil;
+            }
+        }
+        return new CachedNearbySnapshot(
+                newRecommendId(),
                 targets,
                 items,
                 orderedDegrade,
@@ -319,8 +729,307 @@ public class NearbySearchService {
                 nearby.getFloorCostVersion(),
                 generatedAt,
                 expiresAt,
-                new ArrayList<>(unavailableScopes)
+                new ArrayList<>(unavailableScopes),
+                validUntil,
+                versionVector
         );
+    }
+
+    private String versionVector(List<String> eligibilityDependencies,
+                                 List<BuildingBrief> buildings,
+                                 TravelTimeMatrix matrix,
+                                 boolean matrixFresh) {
+        SearchProperties.Nearby nearby = properties.getNearby();
+        String matrixVersion = matrix == null
+                ? "NONE"
+                : matrix.version() + ":" + matrix.generatedAt().toEpochMilli() + ":" + (matrixFresh ? "FRESH" : "STALE");
+        String buildingsDigest = sha256(canonicalBuildings(buildings));
+        List<String> sortedDeps = new ArrayList<>(eligibilityDependencies);
+        sortedDeps.sort(Comparator.naturalOrder());
+        return "tide=" + nearby.getTideRuleVersion()
+                + "|floor=" + nearby.getFloorCostVersion()
+                + "|matrix=" + matrixVersion
+                + "|bld=" + buildingsDigest
+                + "|elig=" + sha256(String.join("\n", sortedDeps));
+    }
+
+    private static String canonicalBuildings(List<BuildingBrief> buildings) {
+        if (buildings == null) {
+            return "";
+        }
+        List<String> rows = new ArrayList<>();
+        for (BuildingBrief b : buildings) {
+            if (b == null || b.buildingId() == null) {
+                continue;
+            }
+            rows.add(b.buildingId() + "|" + nullSafe(b.buildingName()) + "|" + nullSafe(b.buildingType()));
+        }
+        rows.sort(Comparator.naturalOrder());
+        return String.join("\n", rows);
+    }
+
+    private static String canonicalRoomVersions(List<RoomEligibility> rooms) {
+        if (rooms == null) {
+            return "";
+        }
+        List<String> rows = new ArrayList<>();
+        for (RoomEligibility r : rooms) {
+            if (r == null || r.roomId() == null) {
+                continue;
+            }
+            rows.add(r.roomId() + "|" + nullSafe(r.noticeVersion()) + "|" + nullSafe(r.ruleVersion())
+                    + "|" + r.floor() + "|" + nullSafe(r.roomNo()) + "|" + nullSafe(r.buildingId()));
+        }
+        rows.sort(Comparator.naturalOrder());
+        return String.join("\n", rows);
+    }
+
+    private static String canonicalScopes(List<UnavailableScope> scopes) {
+        if (scopes == null) {
+            return "";
+        }
+        List<String> rows = new ArrayList<>();
+        for (UnavailableScope s : scopes) {
+            if (s == null) {
+                continue;
+            }
+            rows.add(nullSafe(s.campus()) + "|" + nullSafe(s.buildingId()) + "|" + nullSafe(s.venueCategory())
+                    + "|" + (s.date() == null ? "" : s.date().toString()) + "|" + nullSafe(s.periodPair())
+                    + "|" + nullSafe(s.reason()));
+        }
+        rows.sort(Comparator.naturalOrder());
+        return String.join("\n", rows);
+    }
+
+    private static String requestHash(NearbyQuery query, String startId) {
+        String arrive = query.arriveAt() == null ? "NULL" : query.arriveAt().toInstant().toString();
+        String raw = startId + "|" + arrive + "|" + modeCode(query.travelMode())
+                + "|" + (query.sameBuildingOnly() ? "1" : "0");
+        return sha256(raw);
+    }
+
+    private static String modeCode(TravelMode mode) {
+        return mode == null ? "ANY" : mode.name();
+    }
+
+    private static String nullSafe(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static String sha256(String input) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 不可用", ex);
+        }
+    }
+
+    private static boolean isSnapshotFresh(CachedNearbySnapshot snapshot, Instant now) {
+        return snapshot.validUntil() != null && snapshot.validUntil().isAfter(now);
+    }
+
+    private static boolean isSessionReplayValid(CachedSessionResult entry, Instant now) {
+        if (entry == null || entry.result() == null) {
+            return false;
+        }
+        if (entry.createdAt() == null
+                || !now.isBefore(entry.createdAt().plusSeconds(SESSION_WINDOW_SECONDS))) {
+            return false;
+        }
+        if (entry.result().expiresAt() == null
+                || !entry.result().expiresAt().toInstant().isAfter(now)) {
+            return false;
+        }
+        // 实时态结果还受监测采集时刻 + freshThreshold 的有效时限约束，过期边界不得重放旧实测。
+        return entry.validUntil() == null || entry.validUntil().isAfter(now);
+    }
+
+    private static String newRecommendId() {
+        return "r-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    private Object sessionLock(String sessionKey) {
+        return sessionLocks[(sessionKey.hashCode() & 0x7fffffff) % sessionLocks.length];
+    }
+
+    private Optional<CachedSessionResult> validSession(String sessionKey) {
+        synchronized (sessionLock(sessionKey)) {
+            Instant now = clock.instant();
+            Optional<CachedSessionResult> entry = nearbySessionCache.get(sessionKey);
+            if (entry.isPresent() && isSessionReplayValid(entry.get(), now)) {
+                return entry;
+            }
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * 同一 sessionKey 的“复查、生成 recommendId、写回”原子操作：
+     * 基础缓存命中、等待恢复与计算完成都复用本入口，保证同会话并发只签发并返回同一个 recommendId。
+     *
+     * @param preserveSnapshotRecommendId 计算完成的首个会话保留基础快照原始 recommendId（过载回退同键结果口径）；
+     *                                    共享基础缓存命中/等待恢复的新会话各自签发独立编号
+     * @return 有效期内的同会话结果或新签发结果；基础快照已不新鲜且无有效会话结果时返回 null 交由调用方重算
+     */
+    private NearbyResult replayOrMaterializeSession(String sessionKey,
+                                                    CachedNearbySnapshot snapshot,
+                                                    boolean preserveSnapshotRecommendId) {
+        if (snapshot == null) {
+            return null;
+        }
+        synchronized (sessionLock(sessionKey)) {
+            Instant now = clock.instant();
+            Optional<CachedSessionResult> existing = nearbySessionCache.get(sessionKey);
+            if (existing.isPresent() && isSessionReplayValid(existing.get(), now)) {
+                return existing.get().result();
+            }
+            if (!isSnapshotFresh(snapshot, now)) {
+                return null;
+            }
+            NearbyResult result = preserveSnapshotRecommendId
+                    ? materializeOriginal(snapshot, NearbyResult.DEFAULT_MESSAGE)
+                    : materializeFresh(snapshot, NearbyResult.DEFAULT_MESSAGE);
+            nearbySessionCache.put(sessionKey,
+                    new CachedSessionResult(result, now, snapshot.validUntil()));
+            return result;
+        }
+    }
+
+    /**
+     * 回退缓存只在同键尚无历史结果时写入显式降级快照：已有上一份有效结果时保留其原始 recommendId 与时间，
+     * 避免降级结果覆盖更完整的历史结果。
+     */
+    private void keepEarlierValidStaleResult(String baseKey, CachedNearbySnapshot degraded) {
+        if (nearbyStaleCache.get(baseKey).isEmpty()) {
+            nearbyStaleCache.put(baseKey, degraded);
+        }
+    }
+
+    /**
+     * 有界重算仍无法在有效期内完成会话签发时的显式降级：清除已过期的实测空座并标注 NO_LIVE_STATE，
+     * 避免把过期 MEASURED 数据当作成功结果返回（module-c.yaml 时效要求）。
+     */
+    private CachedNearbySnapshot degradeExpiredSnapshot(CachedNearbySnapshot snapshot, Instant now) {
+        SearchProperties.Nearby nearby = properties.getNearby();
+        int expiresSeconds = Math.max(1, nearby.getRealtimeExpiresSeconds());
+        List<NearbyRoomItem> degradedItems = new ArrayList<>();
+        boolean anyDegraded = false;
+        for (NearbyRoomItem item : snapshot.items()) {
+            boolean hadMeasured = item.freeSeatNow() != null || "MEASURED".equals(item.basis());
+            if (hadMeasured) {
+                anyDegraded = true;
+            }
+            degradedItems.add(new NearbyRoomItem(
+                    item.roomId(),
+                    item.building(),
+                    item.floor(),
+                    item.roomNo(),
+                    item.eligibility(),
+                    null,
+                    item.freeSeatLow(),
+                    item.freeSeatHigh(),
+                    hadMeasured ? "INSUFFICIENT" : item.seatProbability(),
+                    item.horizon(),
+                    hadMeasured ? "HISTORICAL" : item.basis(),
+                    item.selectedCount(),
+                    item.sortRule()
+            ));
+        }
+        Set<String> degrade = new LinkedHashSet<>(snapshot.degradeReason());
+        if (anyDegraded) {
+            degrade.add("NO_LIVE_STATE");
+        }
+        OffsetDateTime degradedGeneratedAt = now.atZone(CAMPUS_ZONE).toOffsetDateTime();
+        OffsetDateTime degradedExpiresAt = degradedGeneratedAt.plusSeconds(expiresSeconds);
+        return new CachedNearbySnapshot(
+                snapshot.recommendId(),
+                snapshot.targetBuildings(),
+                degradedItems,
+                orderDegrade(degrade),
+                snapshot.tideRuleVersion(),
+                snapshot.floorCostVersion(),
+                degradedGeneratedAt,
+                degradedExpiresAt,
+                snapshot.unavailableScopes(),
+                now.plusSeconds(expiresSeconds),
+                snapshot.versionVector()
+        );
+    }
+
+    /** 原样返回基础快照首次生成时的 recommendId（同键最近一次结果 / 过载回退口径，不重新签发）。 */
+    private static NearbyResult materializeOriginal(CachedNearbySnapshot snapshot, String message) {
+        return materialize(snapshot, snapshot.recommendId(), message);
+    }
+
+    /** 为新匿名会话签发独立的 recommendId，共享同一基础计算结果。 */
+    private static NearbyResult materializeFresh(CachedNearbySnapshot snapshot, String message) {
+        return materialize(snapshot, newRecommendId(), message);
+    }
+
+    private static CachedNearbySnapshot snapshotFromSessionResult(CachedSessionResult entry, String versionVector) {
+        NearbyResult result = entry.result();
+        return new CachedNearbySnapshot(
+                result.recommendId(),
+                result.targetBuildings(),
+                result.items(),
+                result.degradeReason(),
+                result.tideRuleVersion(),
+                result.floorCostVersion(),
+                result.generatedAt(),
+                result.expiresAt(),
+                result.unavailableScopes(),
+                entry.validUntil(),
+                versionVector
+        );
+    }
+
+    private static NearbyResult materialize(CachedNearbySnapshot snapshot, String recommendId, String message) {
+        return new NearbyResult(
+                recommendId,
+                snapshot.targetBuildings(),
+                snapshot.items(),
+                snapshot.degradeReason(),
+                snapshot.tideRuleVersion(),
+                snapshot.floorCostVersion(),
+                snapshot.generatedAt(),
+                snapshot.expiresAt(),
+                snapshot.unavailableScopes(),
+                message
+        );
+    }
+
+    private static NearbyResult copyWithMessage(NearbyResult original, String message) {
+        return new NearbyResult(
+                original.recommendId(),
+                original.targetBuildings(),
+                original.items(),
+                original.degradeReason(),
+                original.tideRuleVersion(),
+                original.floorCostVersion(),
+                original.generatedAt(),
+                original.expiresAt(),
+                original.unavailableScopes(),
+                message
+        );
+    }
+
+    private static NearbyOutcome awaitNearby(CompletableFuture<NearbyOutcome> shared) {
+        try {
+            return shared.get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "等待同键检索结果时被中断");
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "同键检索失败");
+        }
     }
 
     private static final Comparator<Reach> REACH_ORDER =
@@ -543,7 +1252,7 @@ public class NearbySearchService {
             }
         }
         if (result.isEmpty() && !rooms.isEmpty() && unconfirmed == rooms.size()) {
-            // 全部候选均未取得到达时刻资格结论且无可用结果：按契约 50301，不得伪装成“无候选”的 200 items=[]。
+            // IF-A-02 对全部候选均不可读：无法确认到达时刻资格，按契约 50301，不得伪装成“无候选”的 200 items=[]。
             throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "到达时刻资格复核上游不可用");
         }
         return result;
@@ -627,7 +1336,7 @@ public class NearbySearchService {
         } catch (UpstreamUnavailableException ex) {
             restrictionsUnavailable = true;
         }
-        // 在 B（监测帧）与 E（限制快照）读取完成后再取判定时间：
+        // 在 B（监测帧）与 E（限制快照）读取完成后再取判定时间（同步 #277 05bbea02）：
         // 避免读取期间新采集的帧因 captureTime > 请求起始时间被误判为负年龄过期，
         // 也避免读取期间刚超期的旧帧被继续标为 MEASURED。
         Instant evaluatedAt = clock.instant();
@@ -661,6 +1370,10 @@ public class NearbySearchService {
         return ordered;
     }
 
+    /**
+     * 同一缓存键的并发未命中只读取一次上游（single-flight），异常不写缓存。
+     */
+    @SuppressWarnings("unchecked")
     private <K, V> V cached(ProjectionCache<K, V> cache, K key, Supplier<V> loader) {
         if (key == null) {
             return loader.get();
@@ -669,11 +1382,49 @@ public class NearbySearchService {
         if (hit.isPresent()) {
             return hit.get();
         }
-        V value = loader.get();
-        if (value != null) {
-            cache.put(key, value);
+        ConcurrentHashMap<Object, CompletableFuture<Object>> perCache =
+                inFlightProjection.computeIfAbsent(cache, c -> new ConcurrentHashMap<>());
+        CompletableFuture<Object> created = new CompletableFuture<>();
+        CompletableFuture<Object> existing = perCache.putIfAbsent(key, created);
+        if (existing != null) {
+            return (V) awaitShared(existing);
         }
-        return value;
+        try {
+            Optional<V> recheck = cache.get(key);
+            if (recheck.isPresent()) {
+                created.complete(recheck.get());
+                return recheck.get();
+            }
+            V value = loader.get();
+            if (value != null) {
+                cache.put(key, value);
+            }
+            created.complete(value);
+            return value;
+        } catch (RuntimeException | Error ex) {
+            created.completeExceptionally(ex);
+            throw ex;
+        } finally {
+            perCache.remove(key, created);
+        }
+    }
+
+    private static Object awaitShared(CompletableFuture<Object> shared) {
+        try {
+            return shared.get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "读取上游只读投影时被中断");
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "上游只读投影不可用");
+        }
     }
 
     private static long toMillis(int seconds) {
@@ -695,5 +1446,84 @@ public class NearbySearchService {
             boolean missingCoordinate,
             boolean origin
     ) {
+    }
+
+    private record CachedNearbySnapshot(
+            String recommendId,
+            List<NearbyBuilding> targetBuildings,
+            List<NearbyRoomItem> items,
+            List<String> degradeReason,
+            String tideRuleVersion,
+            String floorCostVersion,
+            OffsetDateTime generatedAt,
+            OffsetDateTime expiresAt,
+            List<UnavailableScope> unavailableScopes,
+            Instant validUntil,
+            String versionVector
+    ) {
+        private CachedNearbySnapshot {
+            targetBuildings = targetBuildings == null ? List.of() : List.copyOf(targetBuildings);
+            items = items == null ? List.of() : List.copyOf(items);
+            degradeReason = degradeReason == null ? List.of() : List.copyOf(degradeReason);
+            unavailableScopes = unavailableScopes == null ? List.of() : List.copyOf(unavailableScopes);
+        }
+    }
+
+    private record CachedSessionResult(NearbyResult result, Instant createdAt, Instant validUntil) {
+    }
+
+    private record NearbyOutcome(CachedNearbySnapshot snapshot, boolean overloaded) {
+        private static NearbyOutcome normal(CachedNearbySnapshot snapshot) {
+            return new NearbyOutcome(snapshot, false);
+        }
+
+        private static NearbyOutcome overload() {
+            return new NearbyOutcome(null, true);
+        }
+    }
+
+    /**
+     * 全局令牌桶（进程内，多实例共享令牌桶需公共 Redis 组件在后续部署阶段接入）。
+     * globalQps &lt;= 0 或 burst &lt;= 0 表示禁用限流。
+     */
+    private static final class GlobalTokenBucket {
+        private final SearchProperties.Nearby nearby;
+        private double permitsPerSecond;
+        private double capacity;
+        private double tokens;
+        private long lastRefillNanos;
+
+        private GlobalTokenBucket(SearchProperties.Nearby nearby) {
+            this.nearby = nearby;
+            this.permitsPerSecond = Math.max(0, nearby.getGlobalQps());
+            this.capacity = Math.max(0, nearby.getGlobalBurstCapacity());
+            this.tokens = this.capacity;
+            this.lastRefillNanos = System.nanoTime();
+        }
+
+        private synchronized boolean tryAcquire() {
+            double configuredQps = Math.max(0, nearby.getGlobalQps());
+            double configuredCapacity = Math.max(0, nearby.getGlobalBurstCapacity());
+            long now = System.nanoTime();
+            if (configuredQps != permitsPerSecond || configuredCapacity != capacity) {
+                permitsPerSecond = configuredQps;
+                capacity = configuredCapacity;
+                tokens = capacity;
+                lastRefillNanos = now;
+            }
+            if (permitsPerSecond <= 0 || capacity <= 0) {
+                return true;
+            }
+            double elapsedSeconds = Math.max(0L, now - lastRefillNanos) / 1_000_000_000.0;
+            if (elapsedSeconds > 0) {
+                tokens = Math.min(capacity, tokens + elapsedSeconds * permitsPerSecond);
+                lastRefillNanos = now;
+            }
+            if (tokens >= 1.0) {
+                tokens -= 1.0;
+                return true;
+            }
+            return false;
+        }
     }
 }
