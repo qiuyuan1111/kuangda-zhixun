@@ -75,7 +75,7 @@ class UpstreamAdaptersTest {
                 + "\"snapshotVersion\":\"SNAP-1\",\"page\":1,\"pageSize\":1,\"total\":2}";
         String page2 = "{\"items\":[{\"roomId\":\"J1-306\",\"buildingId\":\"J1\",\"floor\":3,"
                 + "\"roomNo\":\"306\",\"eligibility\":\"UNAVAILABLE\"}],"
-                + "\"unavailableScopes\":[],\"page\":2,\"pageSize\":1,\"total\":2}";
+                + "\"unavailableScopes\":[],\"snapshotVersion\":\"SNAP-1\",\"page\":2,\"pageSize\":1,\"total\":2}";
         StubHttpSequence seq = new StubHttpSequence(page1, page2);
         adapter = new ResourceHttpAdapter(seq, new SearchProperties());
 
@@ -92,13 +92,80 @@ class UpstreamAdaptersTest {
     }
 
     @Test
+    void resourceAdapterRejectsSnapshotVersionDriftAcrossPages() {
+        String page1 = "{\"items\":[{\"roomId\":\"J1-305\",\"buildingId\":\"J1\",\"floor\":3,"
+                + "\"roomNo\":\"305\",\"venueCategory\":\"公用多媒体\",\"eligibility\":\"AVAILABLE\"}],"
+                + "\"unavailableScopes\":[{\"campus\":\"C1\",\"buildingId\":\"J2\",\"date\":\"2026-12-17\","
+                + "\"periodPair\":\"3-4\",\"reason\":\"SOURCE_UNAVAILABLE\"}],"
+                + "\"snapshotVersion\":\"SNAP-1\",\"page\":1,\"pageSize\":1,\"total\":2}";
+        String page2 = "{\"items\":[{\"roomId\":\"J1-306\",\"buildingId\":\"J1\",\"floor\":3,"
+                + "\"roomNo\":\"306\",\"eligibility\":\"UNAVAILABLE\"}],"
+                + "\"unavailableScopes\":[],\"snapshotVersion\":\"SNAP-2\",\"page\":2,\"pageSize\":1,\"total\":2}";
+        StubHttpSequence seq = new StubHttpSequence(page1, page2);
+        ResourceHttpAdapter adapter = new ResourceHttpAdapter(seq, new SearchProperties());
+
+        UpstreamUnavailableException ex = assertThrows(UpstreamUnavailableException.class,
+                () -> adapter.listRoomEligibility(DATE, "S3", "J1", "trace-1"));
+        assertTrue(ex.getMessage().contains("snapshotVersion 不一致"));
+        assertEquals(2, seq.calls.size());
+    }
+
+    @Test
+    void resourceAdapterRejectsMissingSnapshotVersionOnAnyPage() {
+        StubHttp firstMissing = new StubHttp();
+        firstMissing.next = json("{\"items\":[],\"unavailableScopes\":[],"
+                + "\"page\":1,\"pageSize\":20,\"total\":0}");
+        ResourceHttpAdapter adapter = new ResourceHttpAdapter(firstMissing, new SearchProperties());
+        UpstreamUnavailableException first = assertThrows(UpstreamUnavailableException.class,
+                () -> adapter.listRoomEligibility(DATE, "S3", "J1", "trace-1"));
+        assertTrue(first.getMessage().contains("缺少 snapshotVersion"));
+
+        String page1 = "{\"items\":[],\"unavailableScopes\":[],"
+                + "\"snapshotVersion\":\"SNAP-1\",\"page\":1,\"pageSize\":1,\"total\":2}";
+        String page2 = "{\"items\":[],\"unavailableScopes\":[],"
+                + "\"snapshotVersion\":\" \",\"page\":2,\"pageSize\":1,\"total\":2}";
+        StubHttpSequence seq = new StubHttpSequence(page1, page2);
+        ResourceHttpAdapter second = new ResourceHttpAdapter(seq, new SearchProperties());
+        UpstreamUnavailableException missingOnSecond = assertThrows(UpstreamUnavailableException.class,
+                () -> second.listRoomEligibility(DATE, "S3", "J1", "trace-1"));
+        assertTrue(missingOnSecond.getMessage().contains("第 2 页缺少 snapshotVersion"));
+        assertEquals(2, seq.calls.size());
+    }
+
+    @Test
+    void resourceAdapterMergesAndDeduplicatesScopesAcrossPagesWithSameSnapshot() {
+        String page1 = "{\"items\":[{\"roomId\":\"J1-305\",\"buildingId\":\"J1\",\"floor\":3,"
+                + "\"roomNo\":\"305\",\"venueCategory\":\"公用多媒体\",\"eligibility\":\"AVAILABLE\"}],"
+                + "\"unavailableScopes\":[{\"campus\":\"C1\",\"buildingId\":\"J2\",\"date\":\"2026-12-17\","
+                + "\"periodPair\":\"3-4\",\"reason\":\"SOURCE_UNAVAILABLE\"}],"
+                + "\"snapshotVersion\":\"SNAP-1\",\"page\":1,\"pageSize\":1,\"total\":2}";
+        String page2 = "{\"items\":[{\"roomId\":\"J1-306\",\"buildingId\":\"J1\",\"floor\":3,"
+                + "\"roomNo\":\"306\",\"eligibility\":\"AVAILABLE\"}],"
+                + "\"unavailableScopes\":[{\"campus\":\"C1\",\"buildingId\":\"J2\",\"date\":\"2026-12-17\","
+                + "\"periodPair\":\"3-4\",\"reason\":\"SOURCE_UNAVAILABLE\"},"
+                + "{\"campus\":\"C1\",\"buildingId\":\"J3\",\"date\":\"2026-12-17\","
+                + "\"periodPair\":\"3-4\",\"reason\":\"NOTICE_CLOSED\"}],"
+                + "\"snapshotVersion\":\"SNAP-1\",\"page\":2,\"pageSize\":1,\"total\":2}";
+        StubHttpSequence seq = new StubHttpSequence(page1, page2);
+        ResourceHttpAdapter adapter = new ResourceHttpAdapter(seq, new SearchProperties());
+
+        EligibilitySnapshot snapshot = adapter.listRoomEligibility(DATE, "S3", "J1", "trace-1");
+        assertEquals(2, snapshot.items().size());
+        assertEquals(2, snapshot.unavailableScopes().size());
+        assertEquals("J2", snapshot.unavailableScopes().get(0).buildingId());
+        assertEquals("J3", snapshot.unavailableScopes().get(1).buildingId());
+        assertEquals("SNAP-1", snapshot.snapshotVersion());
+    }
+
+    @Test
     void resourceAdapterRejectsTruncatedEligibilityListInsteadOfSilentlyDropping() {
         // 始终返回 total 很大且无终止页 → 超过 MAX_PAGES=50 后必须报错
         StubHttp http = new StubHttp() {
             @Override
             public JsonNode get(String baseUrl, String path, String query, String traceId) {
                 calls.add(new String[]{path, query});
-                return json("{\"items\":[],\"unavailableScopes\":[],\"page\":1,\"pageSize\":1,\"total\":1000}");
+                return json("{\"items\":[],\"unavailableScopes\":[],\"snapshotVersion\":\"SNAP-T\","
+                        + "\"page\":1,\"pageSize\":1,\"total\":1000}");
             }
         };
         ResourceHttpAdapter adapter = new ResourceHttpAdapter(http, new SearchProperties());
@@ -112,7 +179,7 @@ class UpstreamAdaptersTest {
     void resourceAdapterWrapsIllegalScopeDateAsUpstreamFailureNotClientBadRequest() {
         StubHttp http = new StubHttp();
         http.next = json("{\"items\":[],\"unavailableScopes\":[{\"buildingId\":\"J2\",\"date\":\"2026/12/17\"}],"
-                + "\"page\":1,\"pageSize\":20,\"total\":0}");
+                + "\"snapshotVersion\":\"SNAP-1\",\"page\":1,\"pageSize\":20,\"total\":0}");
         ResourceHttpAdapter adapter = new ResourceHttpAdapter(http, new SearchProperties());
         assertThrows(UpstreamUnavailableException.class,
                 () -> adapter.listRoomEligibility(DATE, "S3", null, "trace-1"));

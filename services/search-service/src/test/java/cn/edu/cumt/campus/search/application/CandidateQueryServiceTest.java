@@ -13,7 +13,10 @@ import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.SeatState;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.model.SortOption;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
+import cn.edu.cumt.campus.search.domain.policy.CandidateSortPolicy;
+import cn.edu.cumt.campus.search.domain.port.CandidateSortPort;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
@@ -21,8 +24,13 @@ import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -128,6 +136,66 @@ class CandidateQueryServiceTest {
     }
 
     @Test
+    void monitorUpdatedDuringReadUsesPostReadEvaluationTime() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-17T10:00:00Z"));
+        service.useClock(clock);
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.parse("2026-12-17T10:00:02Z");
+        monitor.frames.put("J1-306", frameAt("J1-306", capture, 12));
+        // B 读取期间发布新帧（采集时刻晚于查询开始），读取完成后时钟已到 10:00:03。
+        monitor.onGet = () -> clock.advanceSeconds(3);
+
+        RoomCandidate candidate = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.FRESH, candidate.stale());
+        assertEquals(12, candidate.recommendableFree());
+        assertEquals(capture, candidate.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void monitorFrameExpiringDuringReadUsesPostReadEvaluationTime() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-17T10:00:00Z"));
+        service.useClock(clock);
+        properties.getMonitor().setFreshThresholdSeconds(90);
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.parse("2026-12-17T09:58:31Z"); // 开始读取时 89s，读取完成后 94s
+        monitor.frames.put("J1-306", frameAt("J1-306", capture, 12));
+        monitor.onGet = () -> clock.advanceSeconds(5);
+
+        RoomCandidate candidate = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.EXPIRED, candidate.stale());
+        assertNull(candidate.recommendableFree());
+        assertEquals(capture, candidate.latestCaptureTime().toInstant());
+    }
+
+    @Test
+    void hotCacheAndFirstEvaluationUseSameTimeRuleAfterClockAdvance() {
+        properties.getCache().setEligibilityTtlSeconds(300);
+        properties.getCache().setMonitorTtlSeconds(300);
+        properties.getCache().setRestrictionTtlSeconds(300);
+        properties.getMonitor().setFreshThresholdSeconds(90);
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-17T10:00:00Z"));
+        service = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
+        service.useClock(clock);
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.parse("2026-12-17T09:59:55Z");
+        monitor.frames.put("J1-306", frameAt("J1-306", capture, 12));
+
+        RoomCandidate first = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.FRESH, first.stale());
+        assertEquals(12, first.recommendableFree());
+        int monitorCalls = monitor.calls.get();
+
+        // 投影 TTL 仍有效但监测采集时刻已超过 90s：热点命中与重新评估都必须按同一当前时刻判定为过期。
+        clock.advanceSeconds(100);
+        RoomCandidate second = service.query(query(null, 0, null, 1, 20), TRACE).items().get(0);
+        assertEquals(StaleState.EXPIRED, second.stale());
+        assertNull(second.recommendableFree());
+        assertEquals(capture, second.latestCaptureTime().toInstant());
+        assertEquals(monitorCalls, monitor.calls.get(), "应复用未过期的 B 投影并在当前时刻重新判定时效");
+    }
+
+    @Test
     void sortsAndPaginates() {
         resource.items = List.of(
                 room("J2-201", "J2", RoomEligibility.AVAILABLE, false, "公用多媒体"),
@@ -157,109 +225,72 @@ class CandidateQueryServiceTest {
     }
 
     @Test
-    void governanceOutageMakesSeatsUnknownNotEmptyFault() {
-        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
-        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
-        governance.fail = true;
+    void replacedSortPortReturningNewListDrivesContractTieOrderAndPagination() {
+        resource.items = List.of(
+                room("J2-201", "J2", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-305", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"),
+                room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体")
+        );
+        monitor.frames.put("J2-201", freshFrame("J2-201", 9));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 9));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 2));
 
-        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
-        assertEquals(1, result.total());
-        assertNull(result.items().get(0).recommendableFree());
-        assertEquals(StaleState.UNKNOWN, result.items().get(0).stale());
-    }
+        AtomicInteger sortCalls = new AtomicInteger();
+        AtomicInteger annotateCalls = new AtomicInteger();
+        // 契约 FREE_DESC：空座数降序（未知置末），并列按教学楼编码、房间号升序；
+        // 替代实现返回新列表且不修改入参，用于验证服务确实使用返回值排序与分页。
+        CandidateSortPort replacedSort = new CandidateSortPort() {
+            @Override
+            public Comparator<RoomCandidate> comparator(SortOption option) {
+                return CandidateSortPolicy.comparator(option);
+            }
 
-    @Test
-    void monitorOutageMakesSeatsUnknown() {
-        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
-        monitor.fail = true;
+            @Override
+            public List<RoomCandidate> sort(List<RoomCandidate> candidates, SortOption option) {
+                sortCalls.incrementAndGet();
+                List<RoomCandidate> copy = new ArrayList<>(candidates);
+                copy.sort(comparator(option));
+                return copy;
+            }
 
-        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
-        assertEquals(1, result.total());
-        assertNull(result.items().get(0).recommendableFree());
-        assertEquals(StaleState.UNKNOWN, result.items().get(0).stale());
-    }
+            @Override
+            public List<RoomCandidate> annotate(List<RoomCandidate> sorted, SortOption option) {
+                annotateCalls.incrementAndGet();
+                return CandidateSortPolicy.annotate(sorted, option);
+            }
 
-    @Test
-    void mixedSeatStatesCountOnlyValidAvailableAndUnrestrictedSeats() {
-        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
-        Instant capture = Instant.now().minusSeconds(5);
-        monitor.frames.put("J1-306", new MonitorFrame("J1-306", 1, capture, List.of(
-                new SeatState("P1", SeatState.AVAILABLE, true),
-                new SeatState("P2", SeatState.AVAILABLE, true),
-                new SeatState("P3", SeatState.AVAILABLE, false),
-                new SeatState("P4", SeatState.OCCUPIED, true),
-                new SeatState("P5", SeatState.RESERVED_BY_ITEM, true),
-                new SeatState("P6", SeatState.UNKNOWN, true)
-        )));
-        governance.restricted.add("P1");
+            @Override
+            public String ruleText(SortOption option) {
+                return option.ruleText();
+            }
+        };
+        CandidateQueryService replacedService = new CandidateQueryService(resource, monitor, governance,
+                properties, new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory(),
+                replacedSort);
 
-        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
-        RoomCandidate c = result.items().get(0);
-        assertEquals(1, c.recommendableFree(), "仅 P2 计入：P1 被 E 暂停，P3 无效，其余非可用");
-        assertEquals(StaleState.FRESH, c.stale());
-        assertEquals(capture, c.latestCaptureTime().toInstant());
-        assertTrue(c.sortRule() != null && c.sortRule().contains("空座数降序"), "列表项需注明排序依据");
-    }
+        RoomListResult firstPage = replacedService.query(query(null, 0, "FREE_DESC", 1, 2), TRACE);
+        assertEquals(1, sortCalls.get(), "服务必须调用替换排序端口");
+        assertEquals(1, annotateCalls.get());
+        assertEquals(3, firstPage.total());
+        assertEquals(List.of("J1-305", "J2-201"),
+                firstPage.items().stream().map(RoomCandidate::roomId).toList(),
+                "替代实现返回新列表时，分页必须基于返回值且遵循 FREE_DESC 并列升序口径");
+        assertEquals(SortOption.FREE_DESC.ruleText(), firstPage.sortRule());
+        assertTrue(firstPage.items().stream()
+                .allMatch(c -> SortOption.FREE_DESC.ruleText().equals(c.sortRule())));
 
-    @Test
-    void eligibilityOutageReturns50301StyleBizException() {
-        resource.fail = true;
-        BizException ex = assertThrows(BizException.class,
-                () -> service.query(query(null, 0, null, 1, 20), TRACE));
-        assertEquals(50301, ex.getErrorCode().getCode());
-    }
+        RoomListResult secondPage = replacedService.query(query(null, 0, "FREE_DESC", 2, 2), TRACE);
+        assertEquals(3, secondPage.total());
+        assertEquals(List.of("J1-306"),
+                secondPage.items().stream().map(RoomCandidate::roomId).toList());
+        assertEquals(SortOption.FREE_DESC.ruleText(), secondPage.sortRule());
+        assertEquals(2, sortCalls.get());
+        assertEquals(2, annotateCalls.get());
 
-    @Test
-    void dateOutsideOpenWeekIsBadRequest() {
-        resource.calendar = Optional.empty();
-        BizException ex = assertThrows(BizException.class,
-                () -> service.query(query(null, 0, null, 1, 20), TRACE));
-        assertEquals(40001, ex.getErrorCode().getCode());
-    }
-
-    @Test
-    void unknownBuildingIs40401() {
-        resource.buildings = List.of(new BuildingBrief("J1", "J1楼", "TEACHING"));
-        BizException ex = assertThrows(BizException.class,
-                () -> service.query(query("XX", 0, null, 1, 20), TRACE));
-        assertEquals(40401, ex.getErrorCode().getCode());
-    }
-
-    @Test
-    void invalidSlotIsBadRequest() {
-        BizException ex = assertThrows(BizException.class,
-                () -> service.query(new CandidateQuery(DATE, "S99", null, 0, null, 1, 20), TRACE));
-        assertEquals(40001, ex.getErrorCode().getCode());
-    }
-
-    @Test
-    void noticeSlotComesFromMatchedPeriodPair() {
-        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
-        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
-        RoomListResult result = service.query(new CandidateQuery(DATE, "S4", null, 0, null, 1, 20), TRACE);
-        assertEquals("S3-S4", result.items().get(0).noticeSlot());
-    }
-
-    @Test
-    void slotOutsideOpeningRuleMappingIsBadRequestNotGuessed() {
-        resource.mapping = new OpeningSlotMapping(Map.of("S3", "3-4"));
-        BizException ex = assertThrows(BizException.class,
-                () -> service.query(new CandidateQuery(DATE, "S11", null, 0, null, 1, 20), TRACE));
-        assertEquals(40001, ex.getErrorCode().getCode());
-
-        // A 返回非空映射但缺 S1：不得回落硬编码默认口径，仍按 40001 处理。
-        BizException missing = assertThrows(BizException.class,
-                () -> service.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE));
-        assertEquals(40001, missing.getErrorCode().getCode());
-
-        // 仅当 A 规则未返回 doubleSlots（空映射）时使用冻结默认口径（新建服务避开已缓存的非空映射）。
-        resource.mapping = new OpeningSlotMapping(Map.of());
-        CandidateQueryService freshService = new CandidateQueryService(resource, monitor, governance, properties,
-                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
-        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
-        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
-        RoomListResult s1 = freshService.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE);
-        assertEquals("S1-S2", s1.items().get(0).noticeSlot());
+        // 默认实现仍按原并列规则 building/roomNo/roomId 升序，不受替换影响。
+        RoomListResult defaultResult = service.query(query(null, 0, "FREE_DESC", 1, 20), TRACE);
+        assertEquals(List.of("J1-305", "J2-201", "J1-306"),
+                defaultResult.items().stream().map(RoomCandidate::roomId).toList());
     }
 
     @Test
@@ -325,6 +356,127 @@ class CandidateQueryServiceTest {
         return new RoomEligibility(roomId, building, building + "楼", floor, roomNo, "公用多媒体",
                 RoomEligibility.AVAILABLE, null, false, "NTC-1", "RULE-1",
                 "2026-12-17T08:00:00+08:00", "2026-12-17T22:00:00+08:00");
+    }
+
+    @Test
+    void governanceOutageMakesSeatsUnknownNotEmptyFault() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        governance.fail = true;
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        assertNull(result.items().get(0).recommendableFree());
+        assertEquals(StaleState.UNKNOWN, result.items().get(0).stale());
+    }
+
+    @Test
+    void monitorOutageMakesSeatsUnknown() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.fail = true;
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        assertNull(result.items().get(0).recommendableFree());
+        assertEquals(StaleState.UNKNOWN, result.items().get(0).stale());
+    }
+
+    @Test
+    void mixedSeatStatesCountOnlyValidAvailableAndUnrestrictedSeats() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        Instant capture = Instant.now().minusSeconds(5);
+        monitor.frames.put("J1-306", new MonitorFrame("J1-306", 1, capture, List.of(
+                new SeatState("P1", SeatState.AVAILABLE, true),
+                new SeatState("P2", SeatState.AVAILABLE, true),
+                new SeatState("P3", SeatState.AVAILABLE, false),
+                new SeatState("P4", SeatState.OCCUPIED, true),
+                new SeatState("P5", SeatState.RESERVED_BY_ITEM, true),
+                new SeatState("P6", SeatState.UNKNOWN, true)
+        )));
+        governance.restricted.add("P1");
+
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        RoomCandidate c = result.items().get(0);
+        assertEquals(1, c.recommendableFree(), "仅 P2 计入：P1 被 E 暂停，P3 无效，其余非可用");
+        assertEquals(StaleState.FRESH, c.stale());
+        assertEquals(capture, c.latestCaptureTime().toInstant());
+        assertTrue(c.sortRule() != null && c.sortRule().contains("空座数降序"), "列表项需注明排序依据");
+    }
+
+    @Test
+    void eligibilityOutageReturns50301StyleBizException() {
+        resource.fail = true;
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(query(null, 0, null, 1, 20), TRACE));
+        assertEquals(50301, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void failedEligibilitySnapshotIsNotCachedAsMixedOrStaleList() {
+        resource.fail = true;
+        assertThrows(BizException.class, () -> service.query(query(null, 0, null, 1, 20), TRACE));
+        assertEquals(1, resource.eligibilityCalls.get());
+
+        resource.fail = false;
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        RoomListResult result = service.query(query(null, 0, null, 1, 20), TRACE);
+        assertEquals(1, result.total());
+        assertEquals("J1-306", result.items().get(0).roomId());
+        assertEquals(2, resource.eligibilityCalls.get());
+    }
+
+    @Test
+    void dateOutsideOpenWeekIsBadRequest() {
+        resource.calendar = Optional.empty();
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(query(null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void unknownBuildingIs40401() {
+        resource.buildings = List.of(new BuildingBrief("J1", "J1楼", "TEACHING"));
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(query("XX", 0, null, 1, 20), TRACE));
+        assertEquals(40401, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void invalidSlotIsBadRequest() {
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(new CandidateQuery(DATE, "S99", null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, ex.getErrorCode().getCode());
+    }
+
+    @Test
+    void noticeSlotComesFromMatchedPeriodPair() {
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        RoomListResult result = service.query(new CandidateQuery(DATE, "S4", null, 0, null, 1, 20), TRACE);
+        assertEquals("S3-S4", result.items().get(0).noticeSlot());
+    }
+
+    @Test
+    void slotOutsideOpeningRuleMappingIsBadRequestNotGuessed() {
+        resource.mapping = new OpeningSlotMapping(Map.of("S3", "3-4"));
+        BizException ex = assertThrows(BizException.class,
+                () -> service.query(new CandidateQuery(DATE, "S11", null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, ex.getErrorCode().getCode());
+
+        // A 返回非空映射但缺 S1：不得回落硬编码默认口径，仍按 40001 处理。
+        BizException missing = assertThrows(BizException.class,
+                () -> service.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE));
+        assertEquals(40001, missing.getErrorCode().getCode());
+
+        // 仅当 A 规则未返回 doubleSlots（空映射）时使用冻结默认口径（新建服务避开已缓存的非空映射）。
+        resource.mapping = new OpeningSlotMapping(Map.of());
+        CandidateQueryService freshService = new CandidateQueryService(resource, monitor, governance, properties,
+                new cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory());
+        resource.items = List.of(room("J1-306", "J1", RoomEligibility.AVAILABLE, false, "公用多媒体"));
+        monitor.frames.put("J1-306", freshFrame("J1-306", 12));
+        RoomListResult s1 = freshService.query(new CandidateQuery(DATE, "S1", null, 0, null, 1, 20), TRACE);
+        assertEquals("S1-S2", s1.items().get(0).noticeSlot());
     }
 
     @Test
@@ -682,12 +834,44 @@ class CandidateQueryServiceTest {
     }
 
     private static MonitorFrame freshFrame(String roomId, int available) {
+        return frameAt(roomId, Instant.now().minusSeconds(5), available);
+    }
+
+    private static MonitorFrame frameAt(String roomId, Instant captureTime, int available) {
         List<SeatState> seats = new java.util.ArrayList<>();
         for (int i = 0; i < available; i++) {
             seats.add(new SeatState("POS-" + i, SeatState.AVAILABLE, true));
         }
         seats.add(new SeatState("POS-OCC", SeatState.OCCUPIED, true));
-        return new MonitorFrame(roomId, 1, Instant.now().minusSeconds(5), seats);
+        return new MonitorFrame(roomId, 1, captureTime, seats);
+    }
+
+    private static class MutableClock extends Clock {
+        private Instant instant;
+        private final ZoneId zone = ZoneId.of("Asia/Shanghai");
+
+        MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        void advanceSeconds(long seconds) {
+            instant = instant.plus(Duration.ofSeconds(seconds));
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 
     private static class FakeResource implements ResourceQueryPort {
@@ -733,6 +917,7 @@ class CandidateQueryServiceTest {
         final AtomicInteger calls = new AtomicInteger();
         long delayMs;
         boolean fail;
+        Runnable onGet;
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
@@ -746,6 +931,9 @@ class CandidateQueryServiceTest {
             }
             if (fail) {
                 throw new cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException("B down");
+            }
+            if (onGet != null) {
+                onGet.run();
             }
             return Optional.ofNullable(frames.get(roomId));
         }

@@ -5,6 +5,7 @@ import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
 import cn.edu.cumt.campus.search.domain.port.IntentParserPort;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.DateTimeException;
@@ -25,6 +26,7 @@ import java.util.regex.Pattern;
  * 不生成、不修改任何数值；无法唯一确定的槽位记为歧义，由服务端按序澄清，不自行假定。
  */
 @Component
+@ConditionalOnProperty(prefix = "campus.search.agent", name = "provider", havingValue = "deterministic", matchIfMissing = true)
 public class DeterministicIntentParser implements IntentParserPort {
 
     private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");

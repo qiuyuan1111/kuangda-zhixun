@@ -36,6 +36,9 @@ public class HttpAsrAdapter implements AsrPort {
 
     private final SearchProperties properties;
     private final ObjectMapper objectMapper;
+    private volatile RestClient cachedClient;
+    private volatile int clientConnectTimeoutMs = -1;
+    private volatile int clientReadTimeoutMs = -1;
 
     public HttpAsrAdapter(SearchProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
@@ -63,10 +66,7 @@ public class HttpAsrAdapter implements AsrPort {
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
         body.add("audio", new HttpEntity<>(resource, partHeaders));
 
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(Math.max(1, config.getConnectTimeoutMs())));
-        factory.setReadTimeout(Duration.ofMillis(Math.max(1, config.getRequestTimeoutMs())));
-        RestClient client = RestClient.builder().requestFactory(factory).build();
+        RestClient client = client(config);
         RestClient.RequestBodySpec spec = client.post()
                 .uri(url)
                 .contentType(MediaType.MULTIPART_FORM_DATA);
@@ -89,6 +89,26 @@ public class HttpAsrAdapter implements AsrPort {
             throw new AsrUnavailableException("ASR 调用超时或连接失败", ex);
         }
         return parseResponse(response.getBody(), audio.durationMs());
+    }
+
+    private RestClient client(SearchProperties.Asr config) {
+        int connect = Math.max(1, config.getConnectTimeoutMs());
+        int read = Math.max(1, config.getRequestTimeoutMs());
+        RestClient current = cachedClient;
+        if (current != null && clientConnectTimeoutMs == connect && clientReadTimeoutMs == read) {
+            return current;
+        }
+        synchronized (this) {
+            if (cachedClient == null || clientConnectTimeoutMs != connect || clientReadTimeoutMs != read) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(Duration.ofMillis(connect));
+                factory.setReadTimeout(Duration.ofMillis(read));
+                cachedClient = RestClient.builder().requestFactory(factory).build();
+                clientConnectTimeoutMs = connect;
+                clientReadTimeoutMs = read;
+            }
+            return cachedClient;
+        }
     }
 
     private AsrTranscript parseResponse(byte[] responseBody, int durationMs) {

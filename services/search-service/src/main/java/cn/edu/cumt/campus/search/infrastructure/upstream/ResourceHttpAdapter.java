@@ -59,8 +59,16 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
             if (data == null || !data.isObject()) {
                 throw new UpstreamUnavailableException("IF-A-01 响应缺少 data");
             }
-            if (snapshotVersion == null && data.hasNonNull("snapshotVersion")) {
-                snapshotVersion = data.get("snapshotVersion").asText();
+            String pageVersion = text(data, "snapshotVersion");
+            if (pageVersion == null || pageVersion.isBlank()) {
+                throw new UpstreamUnavailableException("IF-A-01 第 " + page + " 页缺少 snapshotVersion");
+            }
+            if (snapshotVersion == null) {
+                snapshotVersion = pageVersion;
+            } else if (!snapshotVersion.equals(pageVersion)) {
+                throw new UpstreamUnavailableException(
+                        "IF-A-01 分页期间 snapshotVersion 不一致，丢弃本批资格清单: "
+                                + snapshotVersion + " != " + pageVersion);
             }
             JsonNode itemNodes = data.get("items");
             if (itemNodes != null && itemNodes.isArray()) {
@@ -68,11 +76,12 @@ public class ResourceHttpAdapter implements ResourceQueryPort {
                     items.add(toRoom(node));
                 }
             }
-            if (page == 1) {
-                JsonNode scopeNodes = data.get("unavailableScopes");
-                if (scopeNodes != null && scopeNodes.isArray()) {
-                    for (JsonNode node : scopeNodes) {
-                        scopes.add(toScope(node));
+            JsonNode scopeNodes = data.get("unavailableScopes");
+            if (scopeNodes != null && scopeNodes.isArray()) {
+                for (JsonNode node : scopeNodes) {
+                    UnavailableScope scope = toScope(node);
+                    if (!scopes.contains(scope)) {
+                        scopes.add(scope);
                     }
                 }
             }

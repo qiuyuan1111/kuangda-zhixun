@@ -17,6 +17,7 @@ import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionItem;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
 import cn.edu.cumt.campus.search.domain.model.RoomEligibility;
+import cn.edu.cumt.campus.search.domain.model.RoomTideSample;
 import cn.edu.cumt.campus.search.domain.model.SeatState;
 import cn.edu.cumt.campus.search.domain.model.SlotWindow;
 import cn.edu.cumt.campus.search.domain.model.TravelLeg;
@@ -146,6 +147,44 @@ class NearbySearchServiceTest {
         assertTrue(checkedRooms.containsAll(List.of("J1-101", "J1-201", "J1-305")));
         assertFalse(checkedRooms.contains("J1-102"), "A IF-A-01 已判定不可用的教室不再调用 IF-A-02");
         assertFalse(checkedRooms.contains("J2-101"), "未选中的楼栋不做房间级资格复核");
+    }
+
+    @Test
+    void nearbyItemUsesPredictorIntervalProbabilityAndClearsNoSampleWhenHistorySufficient() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        List<RoomTideSample> samples = new ArrayList<>();
+        for (int day = 1; day <= 10; day++) {
+            samples.add(new RoomTideSample(LocalDate.of(2026, 11, day), true, 60, 0, day + 3));
+        }
+        service.close();
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(),
+                (roomId, date, slot, trace) -> samples, Clock.systemUTC());
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-tide"), TRACE);
+
+        assertEquals(1, result.items().size());
+        NearbyRoomItem item = result.items().get(0);
+        assertEquals(5, item.freeSeatNow());
+        assertEquals(6, item.freeSeatLow());
+        assertEquals(11, item.freeSeatHigh());
+        assertEquals("HIGH", item.seatProbability());
+        assertEquals("REALTIME", item.horizon());
+        assertEquals("MEASURED", item.basis());
+        assertFalse(result.degradeReason().contains("NO_SAMPLE"));
     }
 
     @Test
@@ -507,15 +546,104 @@ class NearbySearchServiceTest {
         assertEquals(expectedWalk, staleResult.targetBuildings().get(0).walkMinutes());
         assertFalse(staleResult.degradeReason().contains("NO_COORD"));
 
+        resource.buildings = List.of(new BuildingBrief("J1", "教一", "TEACHING"));
         store.replace(matrix(Instant.now(),
-                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
-                        new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING)),
+                List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING)),
                 Map.of()));
         NearbyResult missingResult = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
         assertEquals("FALLBACK", missingResult.targetBuildings().get(0).pathSource());
+        assertEquals(List.of("J1"), missingResult.targetBuildings().stream().map(b -> b.buildingId()).toList());
         assertTrue(missingResult.degradeReason().contains("NO_COORD"));
         assertEquals(List.of("J1-101"), missingResult.items().stream().map(NearbyRoomItem::roomId).toList());
+    }
+
+    @Test
+    void missingCoordinateStartKeepsSameBuildingCandidatesAndMarksNoCoordForBothModes() {
+        resource.buildings = List.of(
+                new BuildingBrief("J1", "教一", "TEACHING"),
+                new BuildingBrief("J2", "教二", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING),
+                        geo("J2", "教二", "TEACHING", 117.02, 34.00)),
+                Map.of()));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                        room("J2-201", "J2", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J2-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.freeSeats.put("J2-201", 8);
+        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+
+        for (boolean sameBuildingOnly : new boolean[]{true, false}) {
+            NearbyResult result = service.query(
+                    new NearbyQuery("J1", arriveAt, null, sameBuildingOnly, "anon-coord-" + sameBuildingOnly), TRACE);
+
+            assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
+                    "起点缺坐标且 sameBuildingOnly=" + sameBuildingOnly + " 时保留本楼候选");
+            assertEquals(List.of("J1-101"), result.items().stream().map(NearbyRoomItem::roomId).toList());
+            assertEquals("FALLBACK", result.targetBuildings().get(0).pathSource());
+            assertTrue(result.degradeReason().contains("NO_COORD"),
+                    "起点缺坐标且 sameBuildingOnly=" + sameBuildingOnly + " 时必须标注 NO_COORD 降级");
+        }
+    }
+
+    @Test
+    void missingCoordinateRestrictsToSameBuildingEvenWhenOtherBuildingHasCoordinates() {
+        resource.buildings = List.of(
+                new BuildingBrief("J1", "教一", "TEACHING"),
+                new BuildingBrief("J2", "教二", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING),
+                        geo("J2", "教二", "TEACHING", 117.02, 34.00)),
+                Map.of()));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                        room("J2-201", "J2", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J2-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.freeSeats.put("J2-201", 8);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-coord"), TRACE);
+
+        assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
+                "起点缺坐标时只给本楼候选，不使用其他楼坐标伪造跨楼耗时");
+        assertEquals(List.of("J1-101"), result.items().stream().map(NearbyRoomItem::roomId).toList());
+        assertEquals("FALLBACK", result.targetBuildings().get(0).pathSource());
+        assertTrue(result.degradeReason().contains("NO_COORD"));
+        assertEquals(5, result.items().get(0).freeSeatNow());
+    }
+
+    @Test
+    void missingCoordinateOnUnselectedBuildingDoesNotTriggerGlobalDegrade() {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"),
+                new BuildingBrief("J2", "教二", "TEACHING"));
+        store.replace(matrix(Instant.now(),
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00),
+                        new BuildingGeo("J2", "教二", "TEACHING", null, GeoSource.MISSING)),
+                Map.of()));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE"),
+                        room("J2-201", "J2", 2, "201", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+        resource.arrivalEligibility.put("J2-201", RoomEligibility.AVAILABLE);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.freeSeats.put("J2-201", 8);
+
+        NearbyResult result = service.query(
+                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-unselected"), TRACE);
+
+        assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
+                "起点与候选楼坐标齐全时正常检索最近候选楼，不因其他楼缺坐标全局降级为仅本楼");
+        assertEquals(List.of("J1-101"), result.items().stream().map(NearbyRoomItem::roomId).toList());
+        assertFalse(result.degradeReason().contains("NO_COORD"),
+                "未被选中的其他教学楼缺坐标不应触发 NO_COORD");
     }
 
     @Test

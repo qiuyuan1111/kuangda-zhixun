@@ -98,6 +98,16 @@ class AsrTranscriptionServiceTest {
     }
 
     @Test
+    void incompleteOrTruncatedPcmFramesAre40001AndVendorNotCalled() {
+        for (byte[] badAudio : new byte[][]{wav(1), wav(3)}) {
+            BizException ex = assertThrows(BizException.class,
+                    () -> service.transcribe(badAudio, "audio/wav", "bad.wav", "stu-1", "k-bad-frame", "trace-1"));
+            assertEquals(ErrorCode.BAD_REQUEST, ex.getErrorCode());
+        }
+        verify(asrPort, never()).transcribe(any(), anyString());
+    }
+
+    @Test
     void emptyOrInvalidTranscriptFailsOrFallsBack() {
         when(asrPort.transcribe(any(AsrAudio.class), anyString()))
                 .thenReturn(new AsrTranscript("   ", 0.9, 3200));

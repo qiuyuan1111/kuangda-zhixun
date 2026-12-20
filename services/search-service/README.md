@@ -43,6 +43,7 @@
 - 音频边界：16 kHz、单声道、PCM WAV（8/16/24/32 bit），解码后时长 1~10000 ms；空文件、不可解码、非 WAV/PCM、采样率/声道不符、超过 10 s 统一返回 40001。上传硬上限 `campus.search.asr.max-audio-bytes`（默认 1 MiB，仅防护）。
 - 适配器解耦（NFR-C-012）：业务层依赖 `domain.port.AsrPort`，默认 `HttpAsrAdapter`（`campus.search.asr.provider=http`）以 multipart `audio` 调用配置的 ASR 统一响应服务；替换引擎只需提供新的 `AsrPort` Bean 并切换配置，不改 Controller/Service/IF-C-02。地址为空、超时、非 2xx、响应非法均映射为 50301，前端回退文字输入/普通筛选；`api-key` 仅由环境变量注入，不写入主配置或日志。
 - 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存复用有界 TTL 缓存 `ProjectionCacheFactory/TtlCache`（`campus.search.asr.idempotency-ttl-seconds` 默认 600 s，`campus.search.asr.idempotency-max-entries` 默认 1024，超限时清理过期条目/整体淘汰保证内存有界；当前为进程内单实例缓存，持久化与多实例一致性方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。
+- 语义解析熔断（IF-C-02 / C-13 / TASK-71319794）：连续 LLM 超时/不可用达到 `campus.search.agent.parse-circuit-failure-threshold`（默认 3）后打开熔断，在 `parse-circuit-open-ms`（默认 30000 ms）冷却窗口内直接快速回退原失败原因；冷却结束后仅放行一个半开探测，成功关闭熔断，失败（超时/不可用/普通解析异常/解析线程池拒绝提交）重新打开冷却窗口并保证归还探测槽位。普通解析异常不触发熔断；每次打开/关闭推进代次并随放行凭证校验，熔断前已在途的旧请求成功/失败回调不会提前关闭熔断或延长冷却窗口。
 
 ## 楼栋地理配置与离线耗时矩阵（C-08 / FR-C-011）
 
@@ -60,3 +61,11 @@
 - 到达时刻与楼内排序（S2）：`arriveAt` 缺省为当前时刻 + 该目标楼路径耗时；按 A IF-A-11a `doubleSlots` 起止时刻匹配到达时刻所属双节段（取该双节段首个小节作为 IF-A-02 `slot`），逐间调用 IF-A-02 复核到达时刻资格，仅 `AVAILABLE` 且未临时关闭的教室进入候选；单间 IF-A-02 读取失败时保守剔除该教室，若全部候选均因 IF-A-02 上游不可读而无法复核则返回 50301（不伪装成 200 空候选）。楼内按楼层代价升序 → 可推荐空座数降序（未知置末）→ 到座概率档降序（`HIGH > MEDIUM > LOW > INSUFFICIENT > 未知/null`）→ `roomNo`/`roomId` 升序排序，最多返回 5 间（`max-candidates`），绝不跨楼混排。
 - 预测期与降级：`horizon` 按到达时刻与当前时刻差标注 `REALTIME`（≤30 min）/`SAME_DAY`（同日 30 min~4 h）/`OUT_OF_RANGE`（>4 h 或跨日）；`basis` 在近实时且 B 有效实测时标 `MEASURED`，否则因历史样本/预测（C-10）未接入如实标 `HISTORICAL`。当前未接入历史样本与推荐消耗台账（C-10/C-12），因此 `seatProbability=INSUFFICIENT`、`freeSeatLow/High=null`、`degradeReason` 含 `NO_SAMPLE`、`selectedCount=0`，不以默认值补空；无有效实时监测时 `freeSeatNow=null` 并标注 `NO_LIVE_STATE`。`recommendId` 为本次推荐临时标识，`expiresAt` 近实时 60 s、其他 900 s。
 - 配置：`campus.search.nearby.*`（`max-candidates`、`max-target-buildings`、`matrix-max-age-hours`、`tide-rule-version` 默认 `tide-1.0`、`floor-cost-version` 默认 `floor-1.0`、`detour-factor`、`realtime-expires-seconds`、`fresh-day-expires-seconds`）。
+
+## 结果复用、并发一致性与限流降级（C-09 / FR-C-014）
+
+- 结果缓存键：`v2|nearby|from=...|arr=...|mode=...|same=...|tide=...|floor=...|matrix=...|bld=...|elig=...`，显式 `arriveAt` 按 UTC 瞬时值、缺省按 60 s 桶；潮汐规则版本、楼层代价版本、矩阵版本、楼栋快照摘要任一变化都会换键。`elig` 汇总本次前 `max-target-buildings` 栋目标楼各自到达时刻（可能跨入不同 `date/slot`）的 A 资格快照摘要（`snapshotVersion`、教室版本、`unavailableScopes` 全部纳入，按 `date|slot` 排序后整体取 SHA-256），任一目标楼所用资格投影变化都会换键，旧条目不再命中。
+- 分层 TTL：近实时结果缓存 60 s（`hot-near-ttl-seconds`）、同日远期 15 min（`hot-far-ttl-seconds`）；另保留同键最近结果与同会话响应快照用于过载回退（`stale-ttl-seconds` 默认 1800 s）。缓存只保存检索结果元数据，Redis key/日志不保存原始匿名会话标识或个人轨迹。
+- 并发合并与幂等：同一结果键使用进程内 single-flight，50 并发只重算一次；同匿名会话 + 同请求摘要 + 当前版本向量命中会话快照时，自首次生成起 30 min 滑动窗口内且 `expiresAt`、实时态监测有效时限（采集时刻 + `fresh-threshold-seconds`）均未过期则直接重放原 `recommendId`/`generatedAt`/`expiresAt`，不重复计算（不再按固定 30 min 分桶，避免跨分桶边界重算换发新 `recommendId`）；不同匿名会话共享基础计算结果但各自签发 `recommendId`。单飞 follower 只复用共享的基础结果/过载信号，绝不返回 leader 自己的会话结果，过载时按各自会话快照或同键基础结果独立回退，防止跨匿名会话泄漏。
+- 过载回退：全局令牌桶默认 1000 QPS、突发容量 5000（`global-qps`、`global-burst-capacity`）；任一配置 ≤ 0 表示禁用全局限流。令牌耗尽时优先返回当前调用方同会话最近一次同键结果，否则返回同键最近基础结果（基础快照保存首次生成时的 `recommendId` 并在回退时原样保留，不重新签发），外层 `code=0`、`message=当前高峰，已为你展示最近一次结果`，`recommendId/generatedAt/expiresAt` 原样保留且不重新计算；无任何同键缓存时返回 50301 友好提示。单用户 20 次/秒 42901 限流保持不变。
+- 当前运行时缓存、single-flight、令牌桶为进程内实现（尚未接入 Redis/MySQL 持久化，多实例共享与配额台账见 C-09 设计 Issue #71 与后续 C-12 任务）；测试已覆盖缓存命中、同会话跨分桶边界幂等、实时态有效时限、目标楼跨时段资格版本失效、同/跨会话 50 并发单飞、过载回退（含不同会话并发不泄漏）与令牌桶 `burst<=0` 禁用。

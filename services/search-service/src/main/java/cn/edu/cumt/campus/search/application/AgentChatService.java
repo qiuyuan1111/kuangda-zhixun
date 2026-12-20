@@ -85,9 +85,34 @@ public class AgentChatService {
     private final ProjectionCache<String, SessionState> sessionCache;
     private final ProjectionCache<String, IdempotentResult> idempotencyCache;
     private final ExecutorService parserExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ParseCircuitBreaker parseCircuitBreaker;
     private final ConcurrentHashMap<String, Object> idempotencyLocks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Object> sessionLocks = new ConcurrentHashMap<>();
+    /** 会话级引用计数锁：同一会话的所有读改写始终使用同一锁对象串行执行，最后一个持有/等待者退出后才移除。 */
+    private final ConcurrentHashMap<String, SessionLock> sessionLocks = new ConcurrentHashMap<>();
     private final Deque<Long> globalQpsWindow = new ArrayDeque<>();
+
+    private static final class SessionLock {
+        private final Object mutex = new Object();
+        private int references;
+    }
+
+    private SessionLock acquireSessionLock(String sessionKey) {
+        return sessionLocks.compute(sessionKey, (key, existing) -> {
+            SessionLock lock = existing == null ? new SessionLock() : existing;
+            lock.references++;
+            return lock;
+        });
+    }
+
+    private void releaseSessionLock(String sessionKey, SessionLock lock) {
+        sessionLocks.computeIfPresent(sessionKey, (key, existing) -> {
+            if (existing != lock) {
+                return existing;
+            }
+            existing.references--;
+            return existing.references <= 0 ? null : existing;
+        });
+    }
 
     public AgentChatService(IntentParserPort intentParser,
                             ResourceQueryPort resourceQueryPort,
@@ -105,6 +130,8 @@ public class AgentChatService {
         this.parseCache = cacheFactory.create(secondsToMillis(agent.getParseCacheTtlSeconds()), maxEntries);
         this.sessionCache = cacheFactory.create(secondsToMillis(agent.getSessionTtlSeconds()), maxEntries);
         this.idempotencyCache = cacheFactory.create(secondsToMillis(agent.getIdempotencyTtlSeconds()), maxEntries);
+        this.parseCircuitBreaker = new ParseCircuitBreaker(
+                agent.getParseCircuitFailureThreshold(), agent.getParseCircuitOpenMs());
     }
 
     @PreDestroy
@@ -166,9 +193,9 @@ public class AgentChatService {
         }
 
         String sessionKey = operatorId + "|" + sessionId;
-        Object sessionLock = sessionLocks.computeIfAbsent(sessionKey, k -> new Object());
+        SessionLock sessionLock = acquireSessionLock(sessionKey);
         try {
-            synchronized (sessionLock) {
+            synchronized (sessionLock.mutex) {
                 SessionState state = sessionCache.get(sessionKey).orElse(SessionState.empty());
                 AgentSlots slots = state.slots().copy();
                 int round = state.clarifyRound();
@@ -325,7 +352,7 @@ public class AgentChatService {
                 return events;
             }
         } finally {
-            sessionLocks.remove(sessionKey, sessionLock);
+            releaseSessionLock(sessionKey, sessionLock);
         }
     }
 
@@ -468,29 +495,68 @@ public class AgentChatService {
     }
 
     private ParsedIntent parseWithTimeout(String message, AgentParseContext context) {
+        ParseCircuitBreaker.Admission admission = parseCircuitBreaker.acquire();
+        if (admission.decision() == ParseCircuitBreaker.Decision.REJECT_TIMEOUT) {
+            throw new ParseTimeoutException();
+        }
+        if (admission.decision() == ParseCircuitBreaker.Decision.REJECT_UNAVAILABLE) {
+            throw new IntentParserUnavailableException("语义解析熔断中，已降级回退普通筛选");
+        }
+        ParseCircuitBreaker.Permit permit = admission.permit();
         long timeoutMs = Math.max(1, properties.getAgent().getParseTimeoutMs());
-        Future<ParsedIntent> future = parserExecutor.submit(() -> intentParser.parse(message, context));
+        Future<ParsedIntent> future;
         try {
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            future = parserExecutor.submit(() -> intentParser.parse(message, context));
+        } catch (RuntimeException ex) {
+            // 线程池拒绝提交等未进入执行路径：归还许可/半开探测槽位，避免熔断器永久拒绝。
+            parseCircuitBreaker.onUnavailable(permit);
+            throw new IntentParserUnavailableException("槽位解析器不可用", ex);
+        } catch (Error error) {
+            parseCircuitBreaker.onOtherFailure(permit);
+            throw error;
+        }
+        boolean settled = false;
+        try {
+            ParsedIntent parsed = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            parseCircuitBreaker.onSuccess(permit);
+            settled = true;
+            return parsed;
         } catch (TimeoutException ex) {
             future.cancel(true);
+            parseCircuitBreaker.onTimeout(permit);
+            settled = true;
             throw new ParseTimeoutException();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             future.cancel(true);
+            parseCircuitBreaker.onUnavailable(permit);
+            settled = true;
             throw new IntentParserUnavailableException("槽位解析被中断", ex);
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause();
             if (cause instanceof IntentParserUnavailableException unavailable) {
+                parseCircuitBreaker.onUnavailable(permit);
+                settled = true;
                 throw unavailable;
             }
             if (cause instanceof RuntimeException runtime) {
+                parseCircuitBreaker.onOtherFailure(permit);
+                settled = true;
                 throw runtime;
             }
             if (cause instanceof Error error) {
+                parseCircuitBreaker.onOtherFailure(permit);
+                settled = true;
                 throw error;
             }
+            parseCircuitBreaker.onUnavailable(permit);
+            settled = true;
             throw new IntentParserUnavailableException("槽位解析失败", cause);
+        } finally {
+            if (!settled) {
+                // 兜底：任何未预期异常（如取消）都必须归还许可，绝不让半开探测槽位泄漏。
+                parseCircuitBreaker.onOtherFailure(permit);
+            }
         }
     }
 

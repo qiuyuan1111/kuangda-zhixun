@@ -18,19 +18,22 @@ import cn.edu.cumt.campus.search.domain.model.SeatEvaluation;
 import cn.edu.cumt.campus.search.domain.model.SortOption;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
 import cn.edu.cumt.campus.search.domain.model.UnavailableScope;
-import cn.edu.cumt.campus.search.domain.policy.CandidateSortPolicy;
-import cn.edu.cumt.campus.search.domain.policy.EligibilityPolicy;
-import cn.edu.cumt.campus.search.domain.policy.SeatAvailabilityPolicy;
-import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
+import cn.edu.cumt.campus.search.domain.port.CandidateSortPort;
 import cn.edu.cumt.campus.search.domain.port.GovernanceQueryPort;
 import cn.edu.cumt.campus.search.domain.port.MonitorQueryPort;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCache;
 import cn.edu.cumt.campus.search.domain.port.ProjectionCacheFactory;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
+import cn.edu.cumt.campus.search.domain.policy.EligibilityPolicy;
+import cn.edu.cumt.campus.search.domain.policy.SeatAvailabilityPolicy;
+import cn.edu.cumt.campus.search.domain.policy.SlotPolicy;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import cn.edu.cumt.campus.search.infrastructure.sort.DefaultCandidateSortPort;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -76,6 +79,7 @@ public class CandidateQueryService {
     private final MonitorQueryPort monitorQueryPort;
     private final GovernanceQueryPort governanceQueryPort;
     private final SearchProperties properties;
+    private final CandidateSortPort candidateSortPort;
     private final BoundedCallRunner callRunner;
     private final ProjectionCache<String, Timed<EligibilitySnapshot>> eligibilityCache;
     private final ProjectionCache<String, Timed<List<BuildingBrief>>> buildingCache;
@@ -90,16 +94,35 @@ public class CandidateQueryService {
     /** single-flight：同一缓存键的并发未命中只向上游发起一次读取。 */
     private final ConcurrentHashMap<ProjectionCache<?, ?>, ConcurrentHashMap<Object, CompletableFuture<Object>>> inFlight =
             new ConcurrentHashMap<>();
+    /** 业务时钟：所有投影获取时间、座位时效与热点缓存校验共用同一时间源，便于测试注入可控时钟。 */
+    private Clock clock = Clock.systemUTC();
+
+    /** 测试用可控时钟入口（仅同包测试可调用，不改变生产装配）。 */
+    void useClock(Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+    }
 
     public CandidateQueryService(ResourceQueryPort resourceQueryPort,
                                  MonitorQueryPort monitorQueryPort,
                                  GovernanceQueryPort governanceQueryPort,
                                  SearchProperties properties,
                                  ProjectionCacheFactory cacheFactory) {
+        this(resourceQueryPort, monitorQueryPort, governanceQueryPort, properties, cacheFactory,
+                new DefaultCandidateSortPort());
+    }
+
+    @Autowired
+    public CandidateQueryService(ResourceQueryPort resourceQueryPort,
+                                 MonitorQueryPort monitorQueryPort,
+                                 GovernanceQueryPort governanceQueryPort,
+                                 SearchProperties properties,
+                                 ProjectionCacheFactory cacheFactory,
+                                 CandidateSortPort candidateSortPort) {
         this.resourceQueryPort = resourceQueryPort;
         this.monitorQueryPort = monitorQueryPort;
         this.governanceQueryPort = governanceQueryPort;
         this.properties = properties;
+        this.candidateSortPort = candidateSortPort;
         this.callRunner = new BoundedCallRunner(Math.max(1, properties.getQuery().getUpstreamParallelism()));
         SearchProperties.Cache cache = properties.getCache();
         int maxEntries = Math.max(16, cache.getMaxEntries());
@@ -133,7 +156,7 @@ public class CandidateQueryService {
         String periodPair = resolvePeriodPair(query.slot(), traceId);
         String noticeSlot = SlotPolicy.toNoticeSlot(periodPair);
 
-        Instant now = Instant.now();
+        Instant now = Instant.now(clock);
         Duration freshThreshold = Duration.ofSeconds(
                 Math.max(1, properties.getMonitor().getFreshThresholdSeconds()));
 
@@ -174,7 +197,7 @@ public class CandidateQueryService {
             }
         }
 
-        List<EvaluatedSeat> evaluated = evaluateSeatsConcurrently(eligibleRooms, now, freshThreshold, traceId);
+        List<EvaluatedSeat> evaluated = evaluateSeatsConcurrently(eligibleRooms, freshThreshold, traceId);
 
         List<SeatEvaluation> evaluations = new ArrayList<>(eligibleRooms.size());
         List<RoomCandidate> candidates = new ArrayList<>();
@@ -224,15 +247,15 @@ public class CandidateQueryService {
         }
 
         SortOption sortOption = SortOption.parse(query.sort());
-        CandidateSortPolicy.sort(candidates, sortOption);
-        String sortRule = sortOption.ruleText();
+        List<RoomCandidate> sorted = candidateSortPort.sort(candidates, sortOption);
+        String sortRule = candidateSortPort.ruleText(sortOption);
 
-        int total = candidates.size();
+        int total = sorted.size();
         long fromLong = ((long) query.page() - 1L) * (long) query.pageSize();
         int fromIndex = (int) Math.min(fromLong, total);
         int toIndex = (int) Math.min((long) fromIndex + query.pageSize(), total);
-        List<RoomCandidate> pageItems = CandidateSortPolicy.annotate(
-                candidates.subList(fromIndex, toIndex), sortOption);
+        List<RoomCandidate> pageItems = candidateSortPort.annotate(
+                sorted.subList(fromIndex, toIndex), sortOption);
 
         return new RoomListResult(pageItems, query.page(), query.pageSize(), total, sortRule, scopes);
     }
@@ -244,7 +267,7 @@ public class CandidateQueryService {
 
     private ProjectionCache<String, CachedCandidateProjection> hotCacheFor(LocalDate date) {
         // 校园业务口径统一使用 Asia/Shanghai，避免服务器默认时区在零点附近误选 near/far TTL。
-        return date.equals(LocalDate.now(CAMPUS_ZONE)) ? hotNearCache : hotFarCache;
+        return date.equals(LocalDate.now(clock.withZone(CAMPUS_ZONE))) ? hotNearCache : hotFarCache;
     }
 
     private boolean projectionCachesEnabled() {
@@ -318,7 +341,6 @@ public class CandidateQueryService {
     }
 
     private List<EvaluatedSeat> evaluateSeatsConcurrently(List<RoomEligibility> rooms,
-                                                           Instant now,
                                                            Duration freshThreshold,
                                                            String traceId) {
         if (rooms.isEmpty()) {
@@ -328,7 +350,7 @@ public class CandidateQueryService {
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
         List<Future<EvaluatedSeat>> futures = new ArrayList<>(rooms.size());
         for (RoomEligibility room : rooms) {
-            futures.add(callRunner.submit(() -> evaluateSeats(room.roomId(), now, freshThreshold, traceId)));
+            futures.add(callRunner.submit(() -> evaluateSeats(room.roomId(), freshThreshold, traceId)));
         }
         List<EvaluatedSeat> evaluations = new ArrayList<>(rooms.size());
         for (Future<EvaluatedSeat> future : futures) {
@@ -360,7 +382,7 @@ public class CandidateQueryService {
         return new EvaluatedSeat(SeatEvaluation.unknown(null, reason), null, null);
     }
 
-    private EvaluatedSeat evaluateSeats(String roomId, Instant now, Duration freshThreshold, String traceId) {
+    private EvaluatedSeat evaluateSeats(String roomId, Duration freshThreshold, String traceId) {
         Timed<Optional<MonitorFrame>> monitorTimed;
         try {
             monitorTimed = loadMonitor(roomId, traceId);
@@ -384,7 +406,7 @@ public class CandidateQueryService {
         }
         SeatEvaluation evaluation = SeatAvailabilityPolicy.evaluate(frame,
                 restrictionsTimed == null ? null : restrictionsTimed.value(),
-                restrictionsUnavailable, now, freshThreshold);
+                restrictionsUnavailable, Instant.now(clock), freshThreshold);
         return new EvaluatedSeat(evaluation,
                 monitorTimed.fetchedAt(),
                 restrictionsTimed == null ? null : restrictionsTimed.fetchedAt());
@@ -392,7 +414,7 @@ public class CandidateQueryService {
 
     private String resolvePeriodPair(String slot, String traceId) {
         OpeningSlotMapping mapping = cached(openingMappingCache, "current",
-                () -> new Timed<>(loadOpeningMapping(traceId), Instant.now())).value();
+                () -> new Timed<>(loadOpeningMapping(traceId), Instant.now(clock))).value();
         String periodPair = mapping.periodPairFor(slot);
         if (periodPair == null) {
             // 映射只来自 A 规则（为空时 loadOpeningMapping 已回退冻结默认口径）；非空但缺项按 40001，不猜测。
@@ -418,28 +440,28 @@ public class CandidateQueryService {
     private Timed<EligibilitySnapshot> loadEligibility(LocalDate date, String slot, String building, String traceId) {
         String key = date + "|" + (slot == null ? "" : slot.trim()) + "|" + (building == null ? "" : building.trim());
         return cached(eligibilityCache, key,
-                () -> new Timed<>(resourceQueryPort.listRoomEligibility(date, slot, building, traceId), Instant.now()));
+                () -> new Timed<>(resourceQueryPort.listRoomEligibility(date, slot, building, traceId), Instant.now(clock)));
     }
 
     private Timed<Optional<CalendarDay>> loadCalendarDay(LocalDate date, String traceId) {
         return cached(calendarCache, date,
-                () -> new Timed<>(resourceQueryPort.findCalendarDay(date, traceId), Instant.now()));
+                () -> new Timed<>(resourceQueryPort.findCalendarDay(date, traceId), Instant.now(clock)));
     }
 
     private Timed<List<BuildingBrief>> loadBuildings(String traceId) {
         return cached(buildingCache, "all",
-                () -> new Timed<>(resourceQueryPort.listBuildings(traceId), Instant.now()));
+                () -> new Timed<>(resourceQueryPort.listBuildings(traceId), Instant.now(clock)));
     }
 
     private Timed<Optional<MonitorFrame>> loadMonitor(String roomId, String traceId) {
         return cached(monitorCache, roomId,
-                () -> new Timed<>(monitorQueryPort.getLatestState(roomId, traceId), Instant.now()));
+                () -> new Timed<>(monitorQueryPort.getLatestState(roomId, traceId), Instant.now(clock)));
     }
 
     private Timed<RestrictionSnapshot> loadRestriction(String roomId, Integer layoutVersion, String traceId) {
         String key = roomId + "|" + layoutVersion;
         return cached(restrictionCache, key,
-                () -> new Timed<>(governanceQueryPort.getRestrictionSnapshot(roomId, layoutVersion, traceId), Instant.now()));
+                () -> new Timed<>(governanceQueryPort.getRestrictionSnapshot(roomId, layoutVersion, traceId), Instant.now(clock)));
     }
 
     /**
