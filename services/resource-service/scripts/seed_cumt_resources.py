@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""
+矿大南湖校区楼栋、教室台账与三区两过道无编号座位布局参考初始化脚本。
+
+用途：
+1. --dry-run（默认安全检查）：读取 cumt_nanhu_rooms.json，为全部有效教室生成三区两过道无编号布局并做严格契约自检；
+2. --export-samples <dir>：导出典型规格样例布局 JSON（60 / 110 / 170 / 300 座等），供 B/D 模块对账；
+3. --apply：通过环境变量 RESOURCE_ADMIN_TOKEN 调用本服务 A-API-13 / A-API-14 / A-API-16 幂等写入库（严禁硬编码凭据）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+# 各真实教务座位数规格对应的三区两过道排布：(row_count_repeat, left_cols, center_cols, right_cols)
+TIER_SPECS: dict[int, list[tuple[int, int, int, int]]] = {
+    60: [(6, 3, 4, 3)],
+    70: [(7, 3, 4, 3)],
+    72: [(6, 3, 6, 3)],
+    110: [(10, 3, 5, 3)],
+    140: [(10, 3, 8, 3)],
+    141: [(9, 3, 8, 3), (1, 4, 8, 3)],
+    144: [(12, 3, 6, 3)],
+    170: [(10, 4, 9, 4)],
+    209: [(11, 4, 11, 4)],
+    211: [(10, 4, 11, 4), (1, 5, 11, 5)],
+    230: [(1, 4, 12, 4), (10, 5, 11, 5)],
+    233: [(10, 5, 11, 5), (1, 5, 13, 5)],
+    300: [(15, 5, 10, 5)],
+    333: [(12, 5, 12, 5), (3, 5, 13, 5)],
+}
+
+
+def expand_row_zones(capacity: int) -> list[tuple[int, int, int]]:
+    if capacity in TIER_SPECS:
+        rows: list[tuple[int, int, int]] = []
+        for repeat, l_cnt, c_cnt, r_cnt in TIER_SPECS[capacity]:
+            rows.extend([(l_cnt, c_cnt, r_cnt)] * repeat)
+        return rows
+
+    # 通用三区两过道回退算法（适用于自定义扩展教室）
+    row_count = max(4, min(20, round((capacity / 1.4) ** 0.5)))
+    base_per_row, extra = divmod(capacity, row_count)
+    rows = []
+    for idx in range(row_count):
+        per_row = base_per_row + (1 if idx >= row_count - extra else 0)
+        left = max(1, per_row // 4)
+        right = max(1, per_row // 4)
+        center = max(1, per_row - left - right)
+        rows.append((left, center, right))
+    return rows
+
+
+def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
+    if capacity <= 0:
+        raise ValueError(f"{room_id} 座位数必须 > 0")
+
+    row_zones = expand_row_zones(capacity)
+    assert sum(l + c + r for l, c, r in row_zones) == capacity, (
+        f"排布总座位数与 {capacity} 不一致"
+    )
+
+    max_left = max(l for l, _, _ in row_zones)
+    max_center = max(c for _, c, _ in row_zones)
+    max_right = max(r for _, _, r in row_zones)
+
+    grid_rows = len(row_zones)
+    # 两列纵向过道分别位于第 max_left+1 列与第 max_left+max_center+2 列
+    grid_cols = max_left + 1 + max_center + 1 + max_right
+
+    room_token = room_id.replace("-", "")
+    seats: list[dict[str, Any]] = []
+
+    x_min, x_max = 0.06, 0.94
+    y_min, y_max = 0.10, 0.92
+
+    for r_idx, (l_cnt, c_cnt, r_cnt) in enumerate(row_zones, start=1):
+        y_ratio = (r_idx - 1) / (grid_rows - 1) if grid_rows > 1 else 0.5
+        y_val = round(y_min + y_ratio * (y_max - y_min), 4)
+
+        row_cols: list[int] = []
+        # 左区：靠过道对齐，若本排较短则在最左侧留空
+        left_start = (max_left - l_cnt) + 1
+        row_cols.extend(range(left_start, max_left + 1))
+        # 中区：居中对齐（第 max_left + 2 .. max_left + max_center + 1 列）
+        center_offset = (max_center - c_cnt) // 2
+        center_start = max_left + 2 + center_offset
+        row_cols.extend(range(center_start, center_start + c_cnt))
+        # 右区：靠过道对齐
+        right_start = max_left + max_center + 3
+        row_cols.extend(range(right_start, right_start + r_cnt))
+
+        for col_no in row_cols:
+            x_ratio = (col_no - 1) / (grid_cols - 1) if grid_cols > 1 else 0.5
+            x_val = round(x_min + x_ratio * (x_max - x_min), 4)
+            pos_id = f"P-{room_token}-V1-{r_idx:02d}{col_no:02d}"
+            seats.append({
+                "posId": pos_id,
+                "row": r_idx,
+                "col": col_no,
+                "x": x_val,
+                "y": y_val,
+                "prevPosId": None,
+            })
+
+    layout = {
+        "baseLayoutVersion": None,
+        "gridRows": grid_rows,
+        "gridCols": grid_cols,
+        "changeSummary": f"初始化三区两过道基准布局（教务核定 {capacity} 座，{grid_rows} 排）",
+        "seats": seats,
+    }
+    validate_layout(room_id, capacity, layout)
+    return layout
+
+
+def validate_layout(room_id: str, expected_capacity: int, layout: dict[str, Any]) -> None:
+    grid_rows = layout["gridRows"]
+    grid_cols = layout["gridCols"]
+    seats = layout["seats"]
+    if not (1 <= grid_rows <= 65535 and 1 <= grid_cols <= 65535):
+        raise ValueError(f"{room_id} grid 尺寸越界: {grid_rows}x{grid_cols}")
+    if len(seats) != expected_capacity:
+        raise ValueError(f"{room_id} 座位数不一致: len={len(seats)} != {expected_capacity}")
+
+    seen_pos_ids: set[str] = set()
+    seen_coords: set[tuple[int, int]] = set()
+    for s in seats:
+        pid = s["posId"]
+        r, c = s["row"], s["col"]
+        if len(pid) > 64 or pid in seen_pos_ids:
+            raise ValueError(f"{room_id} posId 非法或重复: {pid}")
+        seen_pos_ids.add(pid)
+        if not (1 <= r <= grid_rows and 1 <= c <= grid_cols):
+            raise ValueError(f"{room_id} 座位坐标越界: ({r}, {c})")
+        if (r, c) in seen_coords:
+            raise ValueError(f"{room_id} 座位行列重复: ({r}, {c})")
+        seen_coords.add((r, c))
+        for axis in ("x", "y"):
+            dec = Decimal(str(s[axis])).normalize()
+            if dec.as_tuple().exponent < -4 or dec < Decimal("0") or dec > Decimal("1"):
+                raise ValueError(f"{room_id} {axis} 超出归一化/4位小数契约: {s[axis]}")
+
+
+def post_json(base_url: str, path: str, token: str, idem_key: str, payload: dict[str, Any]) -> tuple[int, str]:
+    url = base_url.rstrip("/") + path
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url=url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {token}",
+            "Idempotency-Key": idem_key,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8", errors="replace")
+
+
+VERIFY_QUERY_DATE = "2026-12-16"
+VERIFY_QUERY_SLOTS = ("S1", "1-2", "S3", "3-4")
+BUILDING_VERIFIABLE_FIELDS = frozenset({"buildingId", "buildingName", "buildingType"})
+ROOM_VERIFIABLE_FIELDS = frozenset({"roomId", "buildingId", "floor", "roomNo", "venueCategory"})
+
+
+def get_json(base_url: str, path: str, token: str) -> tuple[int, str]:
+    url = base_url.rstrip("/") + path
+    req = urllib.request.Request(
+        url=url,
+        method="GET",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8", errors="replace")
+
+
+def _response_data(body: str) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        return None
+    data = payload.get("data")
+    return data if isinstance(data, dict) else None
+
+
+def verify_building_matches(base_url: str, token: str, expected: dict[str, Any]) -> tuple[bool, str]:
+    """409 后回读楼栋清单，核对 buildingId 与 IF-A-12 可见的 buildingName/buildingType。"""
+    status, body = get_json(base_url, "/api/v1/resource/buildings?includeDisabled=true", token)
+    if status != 200:
+        return False, f"回读楼栋清单失败: HTTP {status} {body}"
+    data = _response_data(body)
+    if data is None:
+        return False, f"回读楼栋清单响应非法: {body}"
+    items = data.get("items")
+    if not isinstance(items, list):
+        return False, f"回读楼栋清单缺少 items: {body}"
+    matched = [it for it in items if isinstance(it, dict) and it.get("buildingId") == expected["buildingId"]]
+    if not matched:
+        return False, f"409 冲突但楼栋清单中不存在 buildingId={expected['buildingId']}"
+    existing = matched[0]
+    mismatches: list[str] = []
+    for field in ("buildingName", "buildingType"):
+        if existing.get(field) != expected.get(field):
+            mismatches.append(f"{field}: 现有={existing.get(field)!r} 期望={expected.get(field)!r}")
+    if mismatches:
+        return False, "已存在楼栋与期望不一致（" + "；".join(mismatches) + "）"
+    return True, "已存在楼栋的 buildingId/buildingName/buildingType 与期望一致"
+
+
+def verify_room_matches(base_url: str, token: str, expected: dict[str, Any]) -> tuple[bool, str]:
+    """409 后通过 IF-A-01 按期望楼栋回读教室台账，核对 roomId/buildingId/floor/roomNo/venueCategory。"""
+    building_id = expected["buildingId"]
+    room_id = expected["roomId"]
+    slot_errors: list[str] = []
+    for slot in VERIFY_QUERY_SLOTS:
+        page = 1
+        found: dict[str, Any] | None = None
+        slot_rejected = False
+        while page <= 20:
+            path = (
+                f"/api/v1/resource/rooms?date={VERIFY_QUERY_DATE}&slot={quote(slot)}"
+                f"&building={quote(building_id)}&page={page}&pageSize=100"
+            )
+            status, body = get_json(base_url, path, token)
+            if status != 200:
+                slot_errors.append(f"slot={slot} HTTP {status} {body}")
+                slot_rejected = True
+                break
+            data = _response_data(body)
+            if data is None:
+                slot_errors.append(f"slot={slot} 响应非法 {body}")
+                slot_rejected = True
+                break
+            items = data.get("items")
+            if not isinstance(items, list):
+                slot_errors.append(f"slot={slot} 缺少 items")
+                slot_rejected = True
+                break
+            for it in items:
+                if isinstance(it, dict) and it.get("roomId") == room_id:
+                    found = it
+                    break
+            if found is not None:
+                break
+            total = data.get("total")
+            if not isinstance(total, int) or not items or page * 100 >= total:
+                break
+            page += 1
+        if slot_rejected:
+            continue
+        if found is None:
+            return False, f"409 冲突但教室清单(building={building_id})中未找到 roomId={room_id}"
+        mismatches: list[str] = []
+        for field in ("buildingId", "floor", "roomNo", "venueCategory"):
+            if found.get(field) != expected.get(field):
+                mismatches.append(f"{field}: 现有={found.get(field)!r} 期望={expected.get(field)!r}")
+        if mismatches:
+            return False, "已存在教室与期望不一致（" + "；".join(mismatches) + "）"
+        return True, "已存在教室的 buildingId/floor/roomNo/venueCategory 与期望一致"
+    return False, "无法通过 IF-A-01 回读教室台账: " + " | ".join(slot_errors)
+
+
+def verify_layout_matches(base_url: str, token: str, room_id: str,
+                          expected_layout: dict[str, Any]) -> tuple[bool, str]:
+    """409 后回读当前已发布布局，逐项核对网格、容量、posId 集合与坐标是否与期望一致。"""
+    status, body = get_json(base_url, f"/api/v1/resource/rooms/{quote(room_id)}/layout", token)
+    if status != 200:
+        return False, f"回读当前已发布布局失败: HTTP {status} {body}"
+    data = _response_data(body)
+    if data is None:
+        return False, f"回读布局响应非法: {body}"
+    if data.get("roomId") != room_id:
+        return False, f"回读布局 roomId 不一致: {data.get('roomId')!r} != {room_id!r}"
+
+    mismatches: list[str] = []
+
+    # A-API-15 版本历史可回读 changeSummary 与状态，补齐 IF-A-03 未返回的提交字段
+    history_status, history_body = get_json(base_url, f"/api/v1/resource/rooms/{quote(room_id)}/layouts", token)
+    if history_status != 200:
+        return False, f"回读布局版本历史失败: HTTP {history_status} {history_body}"
+    history_data = _response_data(history_body)
+    if history_data is None:
+        return False, f"回读布局版本历史响应非法: {history_body}"
+    history_items = history_data.get("items")
+    if not isinstance(history_items, list):
+        return False, f"回读布局版本历史缺少 items: {history_body}"
+    layout_version = data.get("layoutVersion")
+    history_item: dict[str, Any] | None = None
+    for item in history_items:
+        if isinstance(item, dict) and item.get("layoutVersion") == layout_version:
+            history_item = item
+            break
+    if history_item is None:
+        mismatches.append(f"A-API-15 未找到当前已发布布局版本 layoutVersion={layout_version!r}")
+    else:
+        if history_item.get("status") != "PUBLISHED":
+            mismatches.append(f"status: 现有={history_item.get('status')!r} 期望='PUBLISHED'")
+        if history_item.get("changeSummary") != expected_layout.get("changeSummary"):
+            mismatches.append(
+                f"changeSummary: 现有={history_item.get('changeSummary')!r} "
+                f"期望={expected_layout.get('changeSummary')!r}"
+            )
+
+    for field in ("gridRows", "gridCols"):
+        if data.get(field) != expected_layout.get(field):
+            mismatches.append(f"{field}: 现有={data.get(field)!r} 期望={expected_layout.get(field)!r}")
+    existing_seats_raw = data.get("seats")
+    if not isinstance(existing_seats_raw, list):
+        return False, "回读布局缺少 seats"
+    expected_seats = expected_layout["seats"]
+    if len(existing_seats_raw) != len(expected_seats):
+        mismatches.append(f"capacity: 现有={len(existing_seats_raw)} 期望={len(expected_seats)}")
+
+    expected_by_pos = {s["posId"]: s for s in expected_seats}
+    existing_by_pos: dict[str, dict[str, Any]] = {}
+    for seat in existing_seats_raw:
+        if not isinstance(seat, dict) or "posId" not in seat:
+            return False, f"回读布局座位项非法: {seat!r}"
+        pid = seat["posId"]
+        if pid in existing_by_pos:
+            mismatches.append(f"现有布局 posId 重复: {pid}")
+        existing_by_pos[pid] = seat
+    if set(existing_by_pos) != set(expected_by_pos):
+        only_existing = sorted(set(existing_by_pos) - set(expected_by_pos))[:5]
+        only_expected = sorted(set(expected_by_pos) - set(existing_by_pos))[:5]
+        mismatches.append(f"posId 集合不一致: 多出={only_existing} 缺少={only_expected}")
+    for pid in sorted(set(existing_by_pos) & set(expected_by_pos)):
+        actual = existing_by_pos[pid]
+        wanted = expected_by_pos[pid]
+        for field in ("row", "col"):
+            if actual.get(field) != wanted[field]:
+                mismatches.append(f"{pid}.{field}: 现有={actual.get(field)!r} 期望={wanted[field]!r}")
+        for axis in ("x", "y"):
+            try:
+                same_coordinate = Decimal(str(actual.get(axis))) == Decimal(str(wanted[axis]))
+            except (InvalidOperation, ValueError):
+                same_coordinate = False
+            if not same_coordinate:
+                mismatches.append(f"{pid}.{axis}: 现有={actual.get(axis)!r} 期望={wanted[axis]!r}")
+        if actual.get("prevPosId") != wanted.get("prevPosId"):
+            mismatches.append(f"{pid}.prevPosId: 现有={actual.get('prevPosId')!r} 期望={wanted.get('prevPosId')!r}")
+    if mismatches:
+        shown = "；".join(mismatches[:8])
+        more = f"（另有 {len(mismatches) - 8} 项）" if len(mismatches) > 8 else ""
+        return False, "已存在布局与期望不一致: " + shown + more
+    return True, "已存在布局的容量/网格/posId/坐标/changeSummary 与期望一致"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="矿大南湖校区教室台账与三区两过道布局初始化工具")
+    parser.add_argument(
+        "--data",
+        default=str(Path(__file__).resolve().parent / "cumt_nanhu_rooms.json"),
+        help="台账数据 JSON 路径",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="仅本地生成并校验布局，不调用接口")
+    parser.add_argument("--export-samples", default="", help="导出典型规格样例 JSON 到指定目录")
+    parser.add_argument("--apply", action="store_true", help="调用模块 A 接口写入服务数据库（需设 RESOURCE_ADMIN_TOKEN）")
+    parser.add_argument("--base-url", default=os.environ.get("BASE_URL", "http://127.0.0.1:8081"), help="resource-service 地址")
+    parser.add_argument(
+        "--rooms",
+        default="",
+        help="仅初始化指定 roomId 列表（逗号分隔），默认全部；同时仅写入这些教室所属楼栋",
+    )
+    args = parser.parse_args()
+
+    with open(args.data, "r", encoding="utf-8") as f:
+        dataset = json.load(f)
+
+    buildings = dataset["buildings"]
+    classrooms = dataset["classrooms"]
+    target_rooms = {r.strip() for r in args.rooms.split(",") if r.strip()} if args.rooms else None
+    if target_rooms is not None:
+        known_room_ids = {room["roomId"] for room in classrooms}
+        unknown_rooms = sorted(target_rooms - known_room_ids)
+        if unknown_rooms:
+            print("错误: --rooms 包含台账中不存在的 roomId: " + ", ".join(unknown_rooms), file=sys.stderr)
+            return 2
+    if target_rooms is None:
+        target_buildings = buildings
+    else:
+        needed_building_ids = {
+            room["buildingId"] for room in classrooms if room["roomId"] in target_rooms
+        }
+        target_buildings = [b for b in buildings if b["buildingId"] in needed_building_ids]
+
+    generated: dict[str, dict[str, Any]] = {}
+    tier_counter: Counter[int] = Counter()
+    for room in classrooms:
+        rid = room["roomId"]
+        if target_rooms is not None and rid not in target_rooms:
+            continue
+        if room.get("hasLayout", False) and room["academicSeatCount"] > 0:
+            layout = generate_three_zone_layout(rid, room["academicSeatCount"])
+            generated[rid] = layout
+            tier_counter[room["academicSeatCount"]] += 1
+
+    print(f"楼栋总数: {len(buildings)} | 实体教室总数: {len(classrooms)} | 已生成并通过自检的布局数: {len(generated)}")
+    print("座位数规格分布:", dict(sorted(tier_counter.items())))
+
+    if args.export_samples:
+        sample_dir = Path(args.export_samples)
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        samples = [
+            ("B5-B101", "B5-B101_60.json"),
+            ("B2-A302", "B2-A302_110.json"),
+            ("B1-A203", "B1-A203_170.json"),
+            ("B2-C302", "B2-C302_300.json"),
+        ]
+        for rid, filename in samples:
+            if rid in generated:
+                out_path = sample_dir / filename
+                payload = {"roomId": rid, **generated[rid]}
+                out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                print(f"导出样例: {out_path}")
+
+    if args.apply and not args.dry_run:
+        token = os.environ.get("RESOURCE_ADMIN_TOKEN", "").strip()
+        if not token:
+            print("错误: 使用 --apply 时必须通过环境变量 RESOURCE_ADMIN_TOKEN 提供管理员令牌。", file=sys.stderr)
+            return 2
+
+        for b in target_buildings:
+            status, body = post_json(args.base_url, "/api/v1/resource/buildings", token, f"seed-bldg-{b['buildingId']}", b)
+            if status == 200:
+                continue
+            if status == 409:
+                ok, reason = verify_building_matches(args.base_url, token, b)
+                if not ok:
+                    print(f"创建楼栋冲突且未能确认与期望一致 {b['buildingId']}: {reason}", file=sys.stderr)
+                    return 1
+                unverified_building_fields = sorted(set(b) - BUILDING_VERIFIABLE_FIELDS)
+                if unverified_building_fields:
+                    print(
+                        f"创建楼栋冲突：回读 IF-A-12 已核对 buildingId/buildingName/buildingType 一致，"
+                        f"但现有接口无法核实字段 {unverified_building_fields}（campus/academicBuildingCode 等）；"
+                        f"无法确认改动是否已生效，停止后续写入，请人工核对 {b['buildingId']}。",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"楼栋 {b['buildingId']} 已存在，409 已核验全部提交字段一致，跳过: {reason}")
+                continue
+            print(f"创建楼栋失败 {b['buildingId']}: HTTP {status} {body}", file=sys.stderr)
+            return 1
+
+        for room in classrooms:
+            rid = room["roomId"]
+            if target_rooms is not None and rid not in target_rooms:
+                continue
+            room_req = {
+                "roomId": rid,
+                "buildingId": room["buildingId"],
+                "floor": room["floor"],
+                "roomNo": room["roomNo"],
+                "academicVenueName": room["academicVenueName"],
+                "venueCategory": room["venueCategory"],
+            }
+            status, body = post_json(args.base_url, "/api/v1/resource/rooms", token, f"seed-room-{rid}", room_req)
+            if status not in (200, 409):
+                print(f"创建教室失败 {rid}: HTTP {status} {body}", file=sys.stderr)
+                return 1
+            if status == 409:
+                ok, reason = verify_room_matches(args.base_url, token, room_req)
+                if not ok:
+                    print(f"创建教室冲突且未能确认与期望一致 {rid}: {reason}", file=sys.stderr)
+                    return 1
+                unverified_room_fields = sorted(set(room_req) - ROOM_VERIFIABLE_FIELDS)
+                if unverified_room_fields:
+                    print(
+                        f"创建教室冲突：回读 IF-A-01 已核对 roomId/buildingId/floor/roomNo/venueCategory 一致，"
+                        f"但现有接口无法核实字段 {unverified_room_fields}（academicVenueName）；"
+                        f"无法确认改动是否已生效，停止教室 {rid} 的后续布局发布，请人工核对。",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"教室 {rid} 已存在，409 已核验全部提交字段一致，继续核验/发布布局: {reason}")
+            if rid in generated:
+                l_status, l_body = post_json(
+                    args.base_url,
+                    f"/api/v1/resource/rooms/{rid}/layouts",
+                    token,
+                    f"seed-layout-{rid}-v1",
+                    generated[rid],
+                )
+                if l_status == 409:
+                    ok, reason = verify_layout_matches(args.base_url, token, rid, generated[rid])
+                    if not ok:
+                        print(f"发布布局冲突且未能确认与期望一致 {rid}: {reason}", file=sys.stderr)
+                        return 1
+                    print(f"教室 {rid} 布局已存在，409 已核验一致，跳过: {reason}")
+                elif l_status != 200:
+                    print(f"发布布局失败 {rid}: HTTP {l_status} {l_body}", file=sys.stderr)
+                    return 1
+        print("初始化写入完成（200 新建或幂等重放 / 409 全部提交字段已回读核验一致后跳过）。")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
