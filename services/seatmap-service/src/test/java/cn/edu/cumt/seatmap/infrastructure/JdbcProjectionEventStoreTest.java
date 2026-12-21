@@ -14,6 +14,7 @@ import cn.edu.cumt.seatmap.domain.ProjectionEvent.Source;
 import cn.edu.cumt.seatmap.domain.PublishedLayout;
 import cn.edu.cumt.seatmap.domain.PublishedLayout.Position;
 import cn.edu.cumt.seatmap.domain.RestrictionSnapshot;
+import cn.edu.cumt.seatmap.domain.RoomEligibility;
 import cn.edu.cumt.seatmap.domain.SeatSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -289,6 +291,88 @@ class JdbcProjectionEventStoreTest {
                 new SeatUpdate("P2", SeatState.AVAILABLE, true))))).isEqualTo(Outcome.APPLIED);
         assertThat(text("P1", "display_state")).isEqualTo("OCCUPIED");
         assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(30)));
+    }
+
+    @Test
+    void recoveryArrivingBeforeInvalidKeepsOldSeatUnconfirmedAndAcceptsNewFrame() {
+        install(v1());
+        assertThat(store.applyFrame(frame(UUID.randomUUID(), 2, T0, Source.LIVE, List.of(
+                new SeatUpdate("P1", SeatState.AVAILABLE, true),
+                new SeatUpdate("P2", SeatState.OCCUPIED, true))))).isEqualTo(Outcome.APPLIED);
+        var slot = new RoomEligibility(ROOM, LocalDate.parse("2026-12-16"), "S1", "1-2", "AVAILABLE",
+                null, "N", "RULE", T0.minusSeconds(60).atOffset(ZoneOffset.UTC),
+                T0.plusSeconds(3600).atOffset(ZoneOffset.UTC));
+        var recovery = invalid(UUID.randomUUID(), 3, T0.plusSeconds(10), InvalidType.STREAM_LOST,
+                T0.plusSeconds(20));
+        assertThat(store.applyInvalid(recovery)).isEqualTo(Outcome.APPLIED);
+        assertThat(text("P1", "invalid_type")).isNull();
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(20)));
+        assertThat(projection.read(v1()).get("P1").visibleState(slot, T0.plusSeconds(21)).name())
+                .isEqualTo("UNCONFIRMED");
+
+        var oldInvalid = invalid(UUID.randomUUID(), 4, T0.plusSeconds(10), InvalidType.STREAM_LOST, null);
+        assertThat(store.applyInvalid(oldInvalid)).isEqualTo(Outcome.LATE);
+        assertThat(text("P1", "invalid_type")).isNull();
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(20)));
+        assertThat(store.applyInvalid(recovery)).isEqualTo(Outcome.DUPLICATE);
+
+        var next = frame(UUID.randomUUID(), 5, T0.plusSeconds(30), Source.LIVE, List.of(
+                new SeatUpdate("P1", SeatState.OCCUPIED, true),
+                new SeatUpdate("P2", SeatState.AVAILABLE, true)));
+        assertThat(store.applyFrame(next)).isEqualTo(Outcome.APPLIED);
+        assertThat(text("P1", "invalid_type")).isNull();
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(20)));
+        assertThat(time("P1", "last_valid_capture_time")).isEqualTo(utc(T0.plusSeconds(30)));
+        assertThat(projection.read(v1()).get("P1").visibleState(slot, T0.plusSeconds(31)).name())
+                .isEqualTo("OCCUPIED");
+    }
+
+    @Test
+    void sameMillisecondInvalidAndRecoveryClearActiveFailure() {
+        install(v1());
+        assertThat(store.applyFrame(frame(UUID.randomUUID(), 2, T0, Source.LIVE, List.of(
+                new SeatUpdate("P1", SeatState.AVAILABLE, true),
+                new SeatUpdate("P2", SeatState.AVAILABLE, true))))).isEqualTo(Outcome.APPLIED);
+        var invalid = invalid(UUID.randomUUID(), 3, T0.plusSeconds(10), InvalidType.STREAM_LOST, null);
+        assertThat(store.applyInvalid(invalid)).isEqualTo(Outcome.APPLIED);
+        assertThat(text("P1", "invalid_type")).isEqualTo("STREAM_LOST");
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(10)));
+
+        var recovery = invalid(UUID.randomUUID(), 4, T0.plusSeconds(10), InvalidType.STREAM_LOST,
+                T0.plusSeconds(10));
+        assertThat(store.applyInvalid(recovery)).isEqualTo(Outcome.APPLIED);
+        assertThat(text("P1", "invalid_type")).isNull();
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(10)));
+    }
+
+    @Test
+    void recoveryDoesNotClearDifferentActiveFailure() {
+        install(v1());
+        assertThat(store.applyFrame(frame(UUID.randomUUID(), 2, T0, Source.LIVE, List.of(
+                new SeatUpdate("P1", SeatState.AVAILABLE, true),
+                new SeatUpdate("P2", SeatState.AVAILABLE, true))))).isEqualTo(Outcome.APPLIED);
+        var paused = invalid(UUID.randomUUID(), 3, T0.plusSeconds(15), InvalidType.PAUSED, null);
+        assertThat(store.applyInvalid(paused)).isEqualTo(Outcome.APPLIED);
+        var wrongRecovery = invalid(UUID.randomUUID(), 4, T0.plusSeconds(20), InvalidType.STREAM_LOST,
+                T0.plusSeconds(20));
+        assertThat(store.applyInvalid(wrongRecovery)).isEqualTo(Outcome.LATE);
+        assertThat(text("P1", "invalid_type")).isEqualTo("PAUSED");
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(15)));
+    }
+
+    @Test
+    void staleRecoveryDoesNotClearNewerSameTypeFailure() {
+        install(v1());
+        assertThat(store.applyFrame(frame(UUID.randomUUID(), 2, T0, Source.LIVE, List.of(
+                new SeatUpdate("P1", SeatState.AVAILABLE, true),
+                new SeatUpdate("P2", SeatState.AVAILABLE, true))))).isEqualTo(Outcome.APPLIED);
+        var invalid = invalid(UUID.randomUUID(), 3, T0.plusSeconds(20), InvalidType.STREAM_LOST, null);
+        assertThat(store.applyInvalid(invalid)).isEqualTo(Outcome.APPLIED);
+        var staleRecovery = invalid(UUID.randomUUID(), 4, T0.plusSeconds(10), InvalidType.STREAM_LOST,
+                T0.plusSeconds(15));
+        assertThat(store.applyInvalid(staleRecovery)).isEqualTo(Outcome.LATE);
+        assertThat(text("P1", "invalid_type")).isEqualTo("STREAM_LOST");
+        assertThat(time("P1", "signal_at")).isEqualTo(utc(T0.plusSeconds(20)));
     }
 
     @Test

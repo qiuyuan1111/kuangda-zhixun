@@ -195,16 +195,33 @@ public final class JdbcProjectionEventStore implements Store {
             args.add(invalid.type().name());
             args.add(recovered);
             args.add(recovered);
-            int updated = jdbc.update("""
+            int cleared = jdbc.update("""
                     UPDATE seat_display_state
                        SET invalid_type = NULL, signal_at = ?
                      WHERE room_id = ? AND layout_version = ?
                     """ + cameraClause + """
                        AND invalid_type = ?
-                       AND (signal_at IS NULL OR signal_at < ?)
+                       AND (signal_at IS NULL OR signal_at <= ?)
                        AND (capture_time IS NULL OR capture_time <= ?)
                     """, args.toArray());
-            return updated > 0 ? Outcome.APPLIED : Outcome.LATE;
+            // 恢复先到时 invalid_type 仍为空：记录恢复水位，阻止同次旧失效随后覆盖并让旧状态经 signal_at 判定失效。
+            var watermarkArgs = new ArrayList<Object>();
+            watermarkArgs.add(recovered);
+            watermarkArgs.add(invalid.roomId());
+            watermarkArgs.add(head);
+            if (!fallback) {
+                watermarkArgs.add(invalid.cameraId());
+            }
+            watermarkArgs.add(recovered);
+            int marked = jdbc.update("""
+                    UPDATE seat_display_state
+                       SET signal_at = ?
+                     WHERE room_id = ? AND layout_version = ?
+                    """ + cameraClause + """
+                       AND invalid_type IS NULL
+                       AND (signal_at IS NULL OR signal_at < ?)
+                    """, watermarkArgs.toArray());
+            return cleared + marked > 0 ? Outcome.APPLIED : Outcome.LATE;
         }
         LocalDateTime occurred = utc(invalid.signalOccurredAt());
         var args = new ArrayList<Object>();
