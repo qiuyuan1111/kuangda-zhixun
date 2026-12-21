@@ -1,8 +1,9 @@
 """内部观测溯源。置信度只来自检测器，缺失时保持 NULL。"""
 
 from dataclasses import dataclass
-from datetime import UTC
 from decimal import Decimal, InvalidOperation
+
+from .timestamps import db_time
 
 
 @dataclass(frozen=True)
@@ -38,8 +39,8 @@ def save_observations(cur, session, sample, seats, published_at):
         or published_at < sample.capture_time
     ):
         raise ValueError("采集或发布时间无效")
-    captured = sample.capture_time.astimezone(UTC).replace(tzinfo=None)
-    published = published_at.astimezone(UTC).replace(tzinfo=None)
+    captured = db_time(sample.capture_time)
+    published = db_time(published_at)
     rows = []
     for pos, seat in seats.items():
         obs = sample.observations.get(pos)
