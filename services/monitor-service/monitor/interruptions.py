@@ -18,11 +18,11 @@ def expired(last, now):
 
 def _event(db, session, reason, occurred, recovered):
     """在当前机位锁内登记。恢复通知本身不清除当前态的失效标志。"""
-    from .publishing import enqueue, stamp
+    from .publishing import enqueue, require_realtime_source, stamp
 
     with db.transaction() as cur:
         cur.execute(
-            """SELECT t.room_id,s.camera_id FROM monitoring_session s
+            """SELECT t.room_id,t.source,s.camera_id FROM monitoring_session s
             JOIN monitoring_task t USING(task_id)
             JOIN camera c ON c.camera_id=s.camera_id AND c.room_id=t.room_id
             WHERE s.session_id=%s AND s.ended_at IS NULL AND t.status='RUNNING' FOR UPDATE""",
@@ -31,6 +31,7 @@ def _event(db, session, reason, occurred, recovered):
         row = cur.fetchone()
         if not row:
             raise ValueError("非运行会话")
+        require_realtime_source(row["source"])
         cur.execute(
             """SELECT MAX(capture_time) AS last_time FROM seat_observation
                        WHERE session_id=%s AND valid=1""",

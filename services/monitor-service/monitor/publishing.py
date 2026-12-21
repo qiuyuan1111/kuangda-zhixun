@@ -7,6 +7,11 @@ from uuid import uuid4
 STATE_TOPIC = "campus.seat.state.published.v1"
 
 
+def require_realtime_source(source):
+    if source not in ("SIMULATED", "LIVE"):
+        raise ValueError("实时监测仅接受 SIMULATED 或 LIVE，REPLAY 请走历史观测")
+
+
 def stamp(t):
     if t.utcoffset() is None:
         raise ValueError("时间缺少时区")
@@ -20,12 +25,29 @@ def enqueue(cur, session, event_type, when, body, *, number=None, seq=None, last
     def utc(value):
         return value.astimezone(UTC).replace(tzinfo=None) if value is not None else None
 
+    # 中断和恢复信封没有 source，入队时始终按会话关联的任务核验来源。
     cur.execute(
         """INSERT INTO monitoring_event
         (session_id,event_type,sample_no,frame_seq,occurred_at,trace_id,event_uuid,last_valid_capture_time,recovered_at)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (session, event_type, number, seq, utc(when), trace_id, event_id, utc(last), utc(recovered)),
+        SELECT s.session_id,%s,%s,%s,%s,%s,%s,%s,%s
+        FROM monitoring_session s JOIN monitoring_task t USING(task_id)
+        WHERE s.session_id=%s AND t.source IN ('SIMULATED','LIVE')
+          AND t.source=COALESCE(%s,t.source)""",
+        (
+            event_type,
+            number,
+            seq,
+            utc(when),
+            trace_id,
+            event_id,
+            utc(last),
+            utc(recovered),
+            session,
+            body.get("source"),
+        ),
     )
+    if cur.rowcount != 1:
+        raise ValueError("REPLAY、无效会话或来源不一致的事件禁止实时发布")
     version = cur.lastrowid
     msg = dict(
         eventId=event_id,
@@ -59,11 +81,14 @@ def record_frame(db, session, sample, seats, positions, *, clock=lambda: datetim
         info = cur.fetchone()
         if not info:
             raise ValueError("监测会话无效")
+        require_realtime_source(info["source"])
         room, layout = info["room_id"], info["layout_version"]
         cur.execute(
             """SELECT o.session_id,o.sample_no,o.frame_seq,o.capture_time
                       FROM seat_current_state c JOIN seat_observation o USING(session_id,sample_no,pos_id)
-                      WHERE c.room_id=%s AND c.layout_version=%s
+                      JOIN monitoring_session s ON s.session_id=o.session_id
+                      JOIN monitoring_task t ON t.task_id=s.task_id
+                      WHERE c.room_id=%s AND c.layout_version=%s AND t.source IN ('SIMULATED','LIVE')
                       ORDER BY o.capture_time DESC LIMIT 1 FOR UPDATE""",
             (room, layout),
         )
@@ -106,8 +131,10 @@ def deliver(db, producer, event_id):
     """仅发送已提交的快照。等待 broker 确认时不持有数据库连接或行锁。"""
     with db.transaction() as cur:
         cur.execute(
-            """SELECT payload FROM monitoring_event WHERE event_uuid=%s
-                       AND sent_at IS NULL AND payload IS NOT NULL""",
+            """SELECT e.payload,t.source FROM monitoring_event e
+               JOIN monitoring_session s USING(session_id) JOIN monitoring_task t USING(task_id)
+               WHERE e.event_uuid=%s AND e.sent_at IS NULL AND e.payload IS NOT NULL
+                 AND t.source IN ('SIMULATED','LIVE')""",
             (event_id,),
         )
         row = cur.fetchone()
@@ -116,6 +143,8 @@ def deliver(db, producer, event_id):
     msg = json.loads(row["payload"])
     if msg["eventId"] != event_id:
         raise ValueError("快照与事件不一致")
+    if msg["eventType"] == "seat.state.published" and msg["payload"].get("source") != row["source"]:
+        return False
     topic = {"seat.state.published": STATE_TOPIC, "monitor.invalid": "campus.monitor.invalid.v1"}[
         msg["eventType"]
     ]
