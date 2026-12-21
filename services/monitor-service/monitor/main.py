@@ -11,6 +11,7 @@ from jwt import PyJWKClient
 
 from .api import create_app
 from .application import Submit
+from .config import runtime_env
 from .infrastructure.access import AdminAccess
 from .infrastructure.mysql import MySQL
 from .infrastructure.query_access import CAMPUS, QueryAccess, QueryPolicy
@@ -19,7 +20,7 @@ from .readback import FrameReader, read_router
 
 
 def build():
-    env = os.environ
+    env = runtime_env(os.environ)
     keys = PyJWKClient(env["B_JWKS_URL"], timeout=2)
     access = AdminAccess(
         keys,
@@ -30,7 +31,7 @@ def build():
     db = MySQL(
         dict(
             host=env["B_DB_HOST"],
-            port=int(env.get("B_DB_PORT", "3306")),
+            port=int(env["B_DB_PORT"]),
             user=env["B_DB_USER"],
             password=env["B_DB_PASSWORD"],
             database="campus_monitor",
@@ -51,9 +52,7 @@ def build():
     logging.getLogger("monitor").setLevel(logging.INFO)
     resources = ResourceClient(client)
     policy = env.get("B_QUERY_POLICY")
-    authorize = QueryAccess(
-        keys, env["B_ISSUER"], env.get("B_SERVICE_AUDIENCE", env["B_AUDIENCE"]), policy
-    )
+    authorize = QueryAccess(keys, env["B_ISSUER"], env["B_SERVICE_AUDIENCE"], policy)
 
     def clock():
         return datetime.now(CAMPUS)
