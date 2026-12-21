@@ -4,6 +4,8 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .timestamps import db_time, utc_millis
+
 STATE_TOPIC = "campus.seat.state.published.v1"
 
 
@@ -13,17 +15,12 @@ def require_realtime_source(source):
 
 
 def stamp(t):
-    if t.utcoffset() is None:
-        raise ValueError("时间缺少时区")
-    return t.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return utc_millis(t).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def enqueue(cur, session, event_type, when, body, *, number=None, seq=None, last=None, recovered=None):
     """调用者已取得机位锁。库内递增流水作版本水位，eventId 始终用独立 UUID。"""
     event_id, trace_id = str(uuid4()), str(uuid4())
-
-    def utc(value):
-        return value.astimezone(UTC).replace(tzinfo=None) if value is not None else None
 
     # 中断和恢复信封没有 source，入队时始终按会话关联的任务核验来源。
     cur.execute(
@@ -37,11 +34,11 @@ def enqueue(cur, session, event_type, when, body, *, number=None, seq=None, last
             event_type,
             number,
             seq,
-            utc(when),
+            db_time(when),
             trace_id,
             event_id,
-            utc(last),
-            utc(recovered),
+            db_time(last) if last is not None else None,
+            db_time(recovered) if recovered is not None else None,
             session,
             body.get("source"),
         ),
@@ -94,7 +91,7 @@ def record_frame(db, session, sample, seats, positions, *, clock=lambda: datetim
         )
         last = cur.fetchone()
         if last and (
-            last["capture_time"].replace(tzinfo=UTC) >= sample.capture_time
+            last["capture_time"] >= db_time(sample.capture_time)
             or session < last["session_id"]
             or (
                 session == last["session_id"]
