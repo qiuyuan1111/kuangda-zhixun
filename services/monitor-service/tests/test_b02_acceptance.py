@@ -20,10 +20,11 @@ def examples():
     }
 
 
-def test_tc_b_008_latest_matches_history(examples):
+def test_tc_b_008_same_observation_in_latest_and_history_examples(examples):
     latest = examples["current"]
-    assert examples["point"]["items"] == [latest]
-    assert examples["window"]["items"][-1] == latest
+    historical = {**latest, "source": "REPLAY"}
+    assert examples["point"]["items"] == [historical]
+    assert examples["window"]["items"][-1] == historical
     assert examples["noMatch"]["total"] == 0
     assert Counter(s["state"] for s in latest["seats"]) == dict(
         AVAILABLE=1, OCCUPIED=1, UNKNOWN=1, RESERVED_BY_ITEM=1
@@ -33,7 +34,8 @@ def test_tc_b_008_latest_matches_history(examples):
 @pytest.mark.parametrize("ttl", [90, 120])
 def test_tc_b_007_subsecond_boundary(examples, ttl):
     read = pytest.importorskip("monitor.readback", reason="需 #141", exc_type=ModuleNotFoundError)
-    frame = examples["current"]
+    # 冻结示例的结构不变，实时联调用模拟序列，历史回放保留原来源。
+    frame = {**examples["current"], "source": "SIMULATED"}
     layout = read.Layout(frame["layoutVersion"], tuple(s["posId"] for s in frame["seats"]))
     boundary = read.instant(frame["captureTime"]) + timedelta(seconds=ttl)
     assert read.snapshot(frame, layout, False, boundary, ttl) == frame
@@ -42,7 +44,7 @@ def test_tc_b_007_subsecond_boundary(examples, ttl):
         assert expired["captureTime"] == frame["captureTime"]
         assert expired["publishTime"] == frame["publishTime"]
         assert expired["seats"] == examples["invalid"]["seats"]
-    assert frame == examples["point"]["items"][0]
+    assert frame == {**examples["point"]["items"][0], "source": "SIMULATED"}
 
 
 def test_tc_b_005_item_then_two_independent_samples(examples):
