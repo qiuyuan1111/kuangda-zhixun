@@ -273,8 +273,8 @@ paths:
                 type: string
                 enum:
                 - SIMULATED
-                - REPLAY
                 - LIVE
+                description: 实时 SSE 来源仅允许 SIMULATED/LIVE；历史回放仅通过 IF-D-03 查询且不进入实时投影。
               latestCaptureTime:
                 type: string
                 format: date-time
@@ -1018,10 +1018,9 @@ components:
           - 'null'
           enum:
           - SIMULATED
-          - REPLAY
           - LIVE
           - null
-          description: 模拟视频、授权历史回放作为监测来源、实时监测；无观测为 null。学生不可访问管理员历史回放接口。
+          description: 实时监测来源（模拟视频或正式实时接入）；无观测为 null。历史回放不进入实时详情，学生不可访问管理员历史回放接口。
         latestCaptureTime:
           type:
           - string
