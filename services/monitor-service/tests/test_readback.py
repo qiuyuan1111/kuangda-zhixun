@@ -16,6 +16,7 @@ from monitor.readback import (
     Layout,
     ReadError,
     Window,
+    _frames,
     instant,
     read_router,
     snapshot,
@@ -27,7 +28,7 @@ FRAME = dict(
     roomId="R",
     cameraId="CAM",
     layoutVersion=3,
-    source="REPLAY",
+    source="SIMULATED",
     sessionId="1",
     modelVersion="v1",
     captureTime=T0,
@@ -44,6 +45,35 @@ def test_default_expiry_and_invalidated():
         assert view["captureTime"] == T0 and len(view["seats"]) == 137
         assert all(not s["valid"] and s["state"] == "UNKNOWN" for s in view["seats"])
     assert FRAME["seats"][0]["valid"]
+
+
+def test_latest_rejects_replay_even_with_a_fresh_capture():
+    with pytest.raises(ReadError, match="40401"):
+        snapshot({**FRAME, "source": "REPLAY"}, LAYOUT, False, instant(T0))
+
+
+def test_legacy_replay_uses_last_seat_write_time_only_for_matching_capture():
+    captured = instant(T0).replace(tzinfo=None)
+    row = dict(
+        session_id=1,
+        sample_no=0,
+        room_id="R",
+        layout_version=3,
+        camera_id="CAM",
+        model_version="v1",
+        source="REPLAY",
+        pos_id="P1",
+        state="AVAILABLE",
+        valid=True,
+        capture_time=captured,
+        publish_time=captured,
+    )
+    last = row | {"pos_id": "P2", "publish_time": captured + timedelta(milliseconds=2)}
+    assert _frames([last, row])[0]["publishTime"] == "2026-01-01T00:00:00.002Z"
+    with pytest.raises(ReadError, match="50301"):
+        _frames([row, last | {"capture_time": last["publish_time"]}])
+    with pytest.raises(ReadError, match="50301"):
+        _frames([r | {"source": "SIMULATED"} for r in (row, last)])
 
 
 @pytest.mark.parametrize(
@@ -111,7 +141,7 @@ def test_mysql_complete_frames_and_history():
     with db.transaction() as cur:
         cur.execute("INSERT INTO camera(camera_id,room_id) VALUES('CAM','R')")
         cur.execute("""INSERT INTO monitoring_task(room_id,layout_version,study_date,slot,source,input_kind,media_ref)
-            VALUES('R',3,'2026-01-01','S1','REPLAY','VIDEO','test')""")
+            VALUES('R',3,'2026-01-01','S1','SIMULATED','SEQUENCE','test')""")
         cur.execute(
             "INSERT INTO monitoring_session(task_id,camera_id,model_version) VALUES(%s,'CAM','v1')",
             (cur.lastrowid,),

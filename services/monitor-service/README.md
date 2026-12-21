@@ -54,8 +54,9 @@ python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
 
 ```json
 {
-  "users": {"demo-admin": {"authVersion": 1, "mediaRefs": ["media_demo_01"]}},
+  "users": {"demo-admin": {"authVersion": 1, "mediaRefs": ["series_demo_01", "media_demo_01"]}},
   "media": {
+    "series_demo_01": {"room_id": "B3-B101", "input_kind": "SEQUENCE", "source": "SIMULATED", "camera_id": "CAM-01"},
     "media_demo_01": {"room_id": "B3-B101", "input_kind": "VIDEO", "source": "REPLAY", "camera_id": "CAM-01"}
   }
 }
@@ -67,7 +68,15 @@ python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
 
 独立 worker 取得已受理的测试任务号后，调用 `monitor.worker.run_test`，传入 B 库适配器 `TestRuns`、A 资源适配器、素材目录的 `media`、任务号、模型版本及按采集顺序生成的 `Sample`。视频和模拟序列按 30 秒间隔提供观测，漏采时保留序号空档。照片按登记时刻只处理一次。缺失、遮挡和识别失败的位置给出无效的 UNKNOWN。会话和逐座结果分别写入 `monitoring_session`、`seat_observation`，不更新日常快照。
 
-本用例接受检测器提供的观测。持续轮询调度、实际模型推理和日常状态事件发布由后续任务接入。测试中的合成观测只验证状态判定逻辑。
+### B-06 实时联调与历史回放
+
+| 场景 | 来源与入口 | 验证结果 |
+| --- | --- | --- |
+| 开发联调 | `SIMULATED` 搭配 `SEQUENCE`。为已运行的模拟会话调用 `SessionGuard.publish`，再由 `deliver` 投递 | IF-B-02 返回模拟帧，C、D 接收 `seat.state.published` |
+| 正式监测 | 已接入机位使用 `LIVE` | 同一发布流程，保留真实来源 |
+| 视频回放与验收 | `REPLAY` 搭配 `VIDEO`，通过 `run_test` 写入历史观测 | D、E 经授权用 IF-B-03 按采集时刻查帧。最新状态保持不变 |
+
+实时入口按会话所属任务校验来源。误传回放会话时拒绝发布座位状态、中断和恢复事件。历史遗留的回放事件不会重发。单张照片没有机位，仅保留内部观测。
 
 ## B-02 座位查询
 
@@ -97,7 +106,7 @@ B 通过 JWKS 验证 RS256 签名、签发者、受众、时效、主体及令�
 }
 ```
 
-最新状态通过 IF-A-02 查询当前单节，再通过 IF-A-03 查询当期布局。教室关闭返回 40302，无法核实资格或权限配置时返回 50301。历史查询按授权时段读取已发布的历史帧。未携带身份的请求返回 40101，越权访问返回 40301。
+最新状态通过 IF-A-02 查询当前单节，再通过 IF-A-03 查询当期布局。教室关闭返回 40302，无法核实资格或权限配置时返回 50301。历史查询按授权时段读取已发布的监测帧和带机位的回放观测。未携带身份的请求返回 40101，越权访问返回 40301。
 
 ## 本地验证
 

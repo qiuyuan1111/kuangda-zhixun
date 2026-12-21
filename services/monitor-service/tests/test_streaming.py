@@ -4,12 +4,16 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
+from uuid import uuid4
 
 import jsonschema
 import pytest
 
-from monitor.publishing import STATE_TOPIC, deliver, record_frame
+from monitor.domain import Observation, Sample
+from monitor.interruptions import SessionGuard
+from monitor.publishing import STATE_TOPIC, deliver, enqueue, record_frame
+from monitor.readback import FrameReader, Window
 from monitor.streaming import SourceFrame, processor, run_channels
 
 
@@ -59,7 +63,7 @@ def isolated_database():
 
 def test_outbox_retry():
     db = isolated_database()
-    from monitor.domain import Sample, SeatSequence
+    from monitor.domain import SeatSequence
     from monitor.provenance import Detection
 
     with db.transaction() as cur:
@@ -163,7 +167,7 @@ def test_offset_frames_through_processor_to_mysql():
     with db.transaction() as cur:
         cur.execute("INSERT INTO camera(camera_id,room_id) VALUES ('offset-cam','offset-room')")
         cur.execute("""INSERT INTO monitoring_task(room_id,layout_version,study_date,slot,source,input_kind,media_ref,status)
-            VALUES('offset-room',1,'2026-01-01','S1','REPLAY','VIDEO','local-test','RUNNING')""")
+            VALUES('offset-room',1,'2026-01-01','S1','SIMULATED','SEQUENCE','local-test','RUNNING')""")
         cur.execute(
             """INSERT INTO monitoring_session(task_id,camera_id,model_version,started_at)
                     VALUES(%s,'offset-cam','test',%s)""",
@@ -182,6 +186,11 @@ def test_offset_frames_through_processor_to_mysql():
     callback = processor(seq, detect, publish)
     result = run_channels({"offset-cam": offset_frames}, callback, stop=clock, clock=clock)
     assert result == {"offset-cam": 3}
+    assert all(e["payload"]["source"] == "SIMULATED" for e in events)
+    producer = Mock()
+    assert deliver(db, producer, events[-1]["eventId"])
+    producer.send.assert_called_once()
+    assert json.loads(producer.send.call_args.kwargs["value"]) == events[-1]
     assert [e["payload"]["seats"][0]["state"] for e in events] == ["UNKNOWN", "OCCUPIED", "OCCUPIED"]
     with db.transaction() as cur:
         cur.execute(
@@ -196,3 +205,96 @@ def test_offset_frames_through_processor_to_mysql():
             assert r["capture_time"] == r["publish_time"] == target.replace(tzinfo=None)
             assert datetime.fromisoformat(e["payload"]["captureTime"]) == target
             assert datetime.fromisoformat(e["payload"]["publishTime"]) == target
+
+
+def test_replay_session_rejected_before_any_realtime_write():
+    db = MagicMock()
+    cur = db.transaction.return_value.__enter__.return_value
+    cur.fetchone.return_value = dict(source="REPLAY", room_id="R", layout_version=1, camera_id="C")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    guard = SessionGuard(db, 1, ("P",), now)
+    sample = Sample(0, 0, now, 0, {"P": Observation(False, False)})
+    with pytest.raises(ValueError, match="REPLAY"):
+        guard.publish(sample, now)
+    with pytest.raises(ValueError, match="REPLAY"):
+        guard.interrupt("STREAM_LOST", now)
+    assert guard.last is None and guard.sequence.previous is None and guard.fault is None
+    assert all(call.args[0].strip().startswith("SELECT") for call in cur.execute.call_args_list)
+    cur.executemany.assert_not_called()
+
+
+def test_pending_replay_payload_not_delivered_even_if_session_is_simulated():
+    db, producer = MagicMock(), Mock()
+    event_id = str(uuid4())
+    msg = {"eventId": event_id, "eventType": "seat.state.published", "payload": {"source": "REPLAY"}}
+    db.transaction.return_value.__enter__.return_value.fetchone.return_value = {
+        "source": "SIMULATED",
+        "payload": json.dumps(msg),
+    }
+    assert deliver(db, producer, event_id) is False
+    producer.send.assert_not_called()
+
+
+def test_replay_cannot_replace_simulated_frame_or_queue_events():
+    db = isolated_database()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    with db.transaction() as cur:
+        cur.execute("INSERT INTO camera(camera_id,room_id) VALUES ('iso-cam','iso-room')")
+        sessions = []
+        for source, kind in [("SIMULATED", "SEQUENCE"), ("REPLAY", "VIDEO")]:
+            cur.execute(
+                """INSERT INTO monitoring_task
+                   (room_id,layout_version,study_date,slot,source,input_kind,media_ref,status)
+                   VALUES('iso-room',1,'2026-01-01','S1',%s,%s,'demo','RUNNING')""",
+                (source, kind),
+            )
+            cur.execute(
+                "INSERT INTO monitoring_session(task_id,camera_id,model_version) VALUES(%s,'iso-cam','m')",
+                (cur.lastrowid,),
+            )
+            sessions.append(cur.lastrowid)
+    simulated, replay = sessions
+    live = SessionGuard(db, simulated, ("P",), now)
+    event = live.publish(Sample(0, 0, now, 0, {"P": Observation(False, False)}), now)
+    reader = FrameReader(db)
+    guard = SessionGuard(db, replay, ("P",), now)
+    later = now + timedelta(seconds=30)
+    with pytest.raises(ValueError, match="REPLAY"):
+        guard.publish(Sample(1, 750, later, 30000, {"P": Observation(False, True)}), later)
+    with pytest.raises(ValueError, match="REPLAY"):
+        guard.interrupt("STREAM_LOST", later)
+    with pytest.raises(ValueError, match="REPLAY"), db.transaction() as cur:
+        enqueue(cur, replay, "PAUSED", later, {"roomId": "iso-room", "cameraId": "iso-cam"})
+    assert reader.current("iso-room", 1) == (event["payload"], False)
+    with db.transaction() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM monitoring_event WHERE session_id=%s", (replay,))
+        assert cur.fetchone()["n"] == 0
+
+    # 模拟升级前残留的回放指针和待发事件。回放不能挡住同一采集时刻的模拟监测。
+    old_id = str(uuid4())
+    stamp = later.replace(tzinfo=None)
+    with db.transaction() as cur:
+        cur.execute(
+            """INSERT INTO seat_observation
+               (session_id,sample_no,pos_id,frame_seq,capture_time,state,valid,publish_time)
+               VALUES(%s,1,'P',750,%s,'RESERVED_BY_ITEM',1,%s)""",
+            (replay, stamp, stamp),
+        )
+        cur.execute(
+            "UPDATE seat_current_state SET session_id=%s,sample_no=1 WHERE room_id='iso-room'",
+            (replay,),
+        )
+        cur.execute(
+            """INSERT INTO monitoring_event
+               (session_id,sample_no,event_type,occurred_at,trace_id,event_uuid,payload)
+               VALUES(%s,1,'STATE_PUBLISHED',%s,%s,%s,%s)""",
+            (replay, stamp, str(uuid4()), old_id, json.dumps(event | {"eventId": old_id})),
+        )
+    producer = Mock()
+    assert not deliver(db, producer, old_id)
+    producer.send.assert_not_called()
+    assert reader.current("iso-room", 1) == (None, False)
+    history = reader.history("iso-room", Window.parse({"at": later.isoformat()}))
+    assert history["total"] == 1 and history["items"][0]["source"] == "REPLAY"
+    next_event = live.publish(Sample(1, 750, later, 30000, {"P": Observation(False, False)}), later)
+    assert reader.current("iso-room", 1) == (next_event["payload"], False)

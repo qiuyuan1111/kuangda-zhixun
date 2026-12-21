@@ -12,6 +12,7 @@ from monitor.api import PATH
 from monitor.domain import Fault, Observation, Sample
 from monitor.infrastructure.mysql import MySQL
 from monitor.infrastructure.observations import TestRuns as Runs
+from monitor.readback import FrameReader, Window
 from monitor.worker import run_test
 
 pytestmark = pytest.mark.anyio
@@ -169,6 +170,19 @@ async def test_worker(client, db, examples, headers, resources, actor, kind):
             (task_id,),
         )
         assert cur.fetchone()["n"] == 0
+        cur.execute(
+            """SELECT COUNT(*) AS n FROM monitoring_event e
+               JOIN monitoring_session s USING(session_id) WHERE s.task_id=%s""",
+            (task_id,),
+        )
+        assert cur.fetchone()["n"] == 0
+
+    if kind == "video":
+        page = FrameReader(db).history("B3-B101", Window.parse({"at": start.isoformat()}))
+        assert page["total"] == 1
+        frame = page["items"][0]
+        assert frame["source"] == "REPLAY" and frame["cameraId"] == "CAM-01"
+        assert len(frame["seats"]) == 4
 
 
 async def test_expired_key_allows_new_submission(client, db, examples, headers):
