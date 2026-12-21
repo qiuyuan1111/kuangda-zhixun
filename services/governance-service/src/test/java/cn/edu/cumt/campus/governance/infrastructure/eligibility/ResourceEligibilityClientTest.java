@@ -185,10 +185,10 @@ class ResourceEligibilityClientTest {
     @Test
     void mapsClientErrors() {
         handler.set(exchange -> respond(exchange, 404, "application/json", TRACE_ID, "{}"));
-        assertEquals(EligibilityOutcome.ROOM_NOT_FOUND, client("service-secret", 500).verify(context(), TRACE_ID));
+        assertEquals(EligibilityOutcome.ROOM_NOT_FOUND, client("service-secret", 5000).verify(context(), TRACE_ID));
 
         handler.set(exchange -> respond(exchange, 400, "application/json", TRACE_ID, "{}"));
-        assertEquals(EligibilityOutcome.INVALID_REQUEST, client("service-secret", 500).verify(context(), TRACE_ID));
+        assertEquals(EligibilityOutcome.INVALID_REQUEST, client("service-secret", 5000).verify(context(), TRACE_ID));
     }
 
     @Test
