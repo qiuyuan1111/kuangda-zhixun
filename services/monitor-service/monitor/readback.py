@@ -58,7 +58,11 @@ class Layout:
 
 def snapshot(frame, layout, invalidated, now, ttl=90):
     """按整帧核对布局。年龄恰为 T 时保留原观测，读取不会延长有效期。"""
-    if not frame or frame["layoutVersion"] != layout.version:
+    if (
+        not frame
+        or frame["layoutVersion"] != layout.version
+        or frame["source"] not in ("SIMULATED", "LIVE")
+    ):
         raise ReadError(40401)
     positions = [s["posId"] for s in frame["seats"]]
     if (
@@ -98,9 +102,13 @@ def _frames(rows):
                 seats=[],
             )
         frame = frames[key]
-        if frame["captureTime"] != _stamp(r["capture_time"]) or frame["publishTime"] != _stamp(
-            r["publish_time"]
-        ):
+        if frame["captureTime"] != _stamp(r["capture_time"]):
+            raise ReadError(50301)
+        published = _stamp(r["publish_time"])
+        if frame["source"] == "REPLAY":
+            # 旧版回放逐座取写入时间，以最后一个座位写完的时刻作为整帧生成时间。
+            frame["publishTime"] = max(frame["publishTime"], published)
+        elif frame["publishTime"] != published:
             raise ReadError(50301)
         frame["seats"].append(dict(posId=r["pos_id"], state=r["state"], valid=bool(r["valid"])))
     return list(frames.values())
@@ -123,6 +131,7 @@ class FrameReader:
                 JOIN seat_observation o USING(session_id,sample_no,pos_id) {_JOIN}
                 WHERE c.room_id=%s AND c.layout_version=%s AND t.room_id=c.room_id
                 AND t.layout_version=c.layout_version AND s.camera_id IS NOT NULL
+                AND t.source IN ('SIMULATED','LIVE')
                 ORDER BY o.pos_id""",
                 (room, version),
             )
@@ -133,7 +142,7 @@ class FrameReader:
         return (frames[0] if frames else None, any(r["invalidated_at"] is not None for r in rows))
 
     def history(self, room, window):
-        # 仅查已生成日常发布事件的会话。按帧分页后再展开位置，避免截断大教室。
+        # 带机位的回放直接读观测。日常监测仍要求已发布，先按帧分页再展开座位。
         bounds = (
             "o.capture_time=%s" if window.end is None else "o.capture_time>=%s AND o.capture_time<%s"
         )
@@ -143,8 +152,9 @@ class FrameReader:
         selection = f"""SELECT DISTINCT o.capture_time,o.session_id,o.sample_no
             FROM seat_observation o {_JOIN}
             WHERE t.room_id=%s AND s.camera_id IS NOT NULL AND {bounds}
-            AND EXISTS(SELECT 1 FROM monitoring_event e WHERE e.session_id=o.session_id
-              AND e.sample_no=o.sample_no AND e.event_type='STATE_PUBLISHED')"""
+            AND (t.source='REPLAY' OR EXISTS(
+              SELECT 1 FROM monitoring_event e WHERE e.session_id=o.session_id
+              AND e.sample_no=o.sample_no AND e.event_type='STATE_PUBLISHED'))"""
         with self.db.transaction() as cur:
             cur.execute(f"SELECT COUNT(*) AS n FROM ({selection}) f", args)
             total = cur.fetchone()["n"]

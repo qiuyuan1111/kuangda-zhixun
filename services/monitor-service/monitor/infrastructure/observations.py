@@ -1,8 +1,9 @@
 """只记录测试会话和观测，测试素材不覆盖日常监测快照。"""
 
-from datetime import UTC
+from datetime import UTC, datetime
 
 from ..domain import Fault, Sample, Seat, Task
+from ..provenance import save_observations
 from .mysql import MySQL
 
 
@@ -39,36 +40,9 @@ class TestRuns:
             return cur.lastrowid
 
     def record(self, session: int, sample: Sample, seats: dict[str, Seat]):
-        if sample.capture_time.utcoffset() is None:
-            raise ValueError("采样时间需要包含时区")
-        captured = sample.capture_time.astimezone(UTC).replace(tzinfo=None)
-        rows = []
-        for pos, seat in seats.items():
-            obs = sample.observations.get(pos)
-            rows.append(
-                (
-                    session,
-                    sample.number,
-                    pos,
-                    sample.frame_seq,
-                    sample.media_ms,
-                    captured,
-                    obs.person if obs else None,
-                    obs.item if obs else None,
-                    seat.state,
-                    seat.valid,
-                    seat.reason,
-                    seat.state != "UNKNOWN",
-                )
-            )
+        # IF-B-03 按帧读取，同一帧所有座位必须共用一个生成时刻。
         with self.db.transaction() as cur:
-            cur.executemany(
-                """INSERT INTO seat_observation
-                   (session_id,sample_no,pos_id,frame_seq,media_ms,capture_time,
-                    person_seen,item_seen,state,valid,reason,confirmed_at,publish_time)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,IF(%s,UTC_TIMESTAMP(3),NULL),UTC_TIMESTAMP(3))""",
-                rows,
-            )
+            save_observations(cur, session, sample, seats, datetime.now(UTC))
 
     def finish(self, task_id: int, session: int, status: str):
         with self.db.transaction() as cur:
