@@ -1,17 +1,27 @@
 package cn.edu.cumt.seatmap.infrastructure;
 
+import cn.edu.cumt.seatmap.domain.InvalidProjectionEventException;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.listener.MessageListenerContainer;
+
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class SeatMapKafkaConfigurationTest {
     private static final String[] TOPICS = {
@@ -51,5 +61,19 @@ class SeatMapKafkaConfigurationTest {
         assertThat(handler).isNotNull();
         assertThat(SeatMapKafkaConfiguration.MAX_RETRIES).isEqualTo(2L);
         assertThat(SeatMapKafkaConfiguration.RETRY_INTERVAL_MILLIS).isEqualTo(500L);
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void rejectedReplayFrameIsNotRetriedAndRecoveredToDlt() {
+        KafkaTemplate<Object, Object> template = mock(KafkaTemplate.class);
+        when(template.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(null));
+        DefaultErrorHandler handler = new SeatMapKafkaConfiguration().seatMapKafkaErrorHandler(template, "d");
+        var record = new ConsumerRecord<>("campus.seat.state.published.v1", 2, 17L, "room-key", "{}");
+        handler.handleOne(new InvalidProjectionEventException("实时投影不接受 REPLAY 来源"), record,
+                mock(Consumer.class), mock(MessageListenerContainer.class));
+        ArgumentCaptor<ProducerRecord> sent = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(template).send(sent.capture());
+        assertThat(sent.getValue().topic()).isEqualTo("campus.seat.state.published.v1.dlt.d");
     }
 }

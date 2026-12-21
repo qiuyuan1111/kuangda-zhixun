@@ -122,7 +122,22 @@ class SeatMapEventConsumerTest {
         String replay = example("seat_state_published").replace("\"SIMULATED\"", "\"REPLAY\"");
         when(sync.handle(any())).thenReturn(Outcome.UNSUPPORTED_SOURCE);
         assertThatThrownBy(() -> consumer.onSeatState(record(SEAT_TOPIC, replay)))
-                .isInstanceOf(InvalidProjectionEventException.class);
+                .isInstanceOf(InvalidProjectionEventException.class)
+                .hasMessage("实时投影不接受 REPLAY 来源");
+    }
+
+    @Test
+    void replayFrameIsRejectedBeforeRealtimeStoreAndCaches() {
+        var store = mock(ProjectionSyncService.Store.class);
+        var layouts = mock(ProjectionSyncService.LayoutSource.class);
+        var caches = mock(ProjectionSyncService.CacheInvalidator.class);
+        var realConsumer = new SeatMapEventConsumer(new EventJsonParser(),
+                new ProjectionSyncService(layouts, store, caches));
+        String replay = example("seat_state_published").replace("\"SIMULATED\"", "\"REPLAY\"");
+        assertThatThrownBy(() -> realConsumer.onSeatState(record(SEAT_TOPIC, replay)))
+                .isInstanceOf(InvalidProjectionEventException.class)
+                .hasMessage("实时投影不接受 REPLAY 来源");
+        verifyNoInteractions(store, layouts, caches);
     }
 
     @Test

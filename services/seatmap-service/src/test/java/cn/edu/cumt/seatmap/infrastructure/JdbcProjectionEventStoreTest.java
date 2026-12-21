@@ -431,13 +431,14 @@ class JdbcProjectionEventStoreTest {
     }
 
     @Test
-    void databaseFailureAfterInboxInsertRollsBackBothWrites() {
+    void replayFrameIsRejectedByFrozenSourceConstraintAndRollsBackInbox() {
         install(v1());
         var replay = frame(UUID.randomUUID(), 2, T0, Source.REPLAY, List.of(
                 new SeatUpdate("P1", SeatState.AVAILABLE, true),
                 new SeatUpdate("P2", SeatState.AVAILABLE, true)));
         assertThatThrownBy(() -> store.applyFrame(replay)).isInstanceOf(DataAccessException.class);
         assertThat(count("inbox_event")).isZero();
+        assertThat(text("P1", "source")).isNull();
         assertThat(text("P1", "display_state")).isEqualTo("UNCONFIRMED");
     }
 
