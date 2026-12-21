@@ -64,6 +64,12 @@ python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
 
 启动命令为 `python -m uvicorn monitor.main:build --factory --port 8082`。只启动 HTTP 服务时，已受理任务保留在待处理队列。
 
+#### 本机健康检查
+
+在服务所在主机或容器中执行 `curl -i http://127.0.0.1:8082/health`。管理探针仅接受本机回环直连，网关不得转发。非本机请求或带有 `Forwarded`、`X-Forwarded-For`、`X-Real-IP` 的请求返回 HTTP 403（40301）。
+
+探针解析授权目录及已配置的查询策略，用 B 运行账号检查当前状态表和幂等表的读取权限。检查成功返回 HTTP 200（code 0），文件缺失、格式错误或数据库不可用返回 HTTP 503（50301）。响应只含统一响应字段，`data` 为空。探针不提交任务，也不调用 A、Auth 或 Kafka。联调时仍须分别验证 IF-B-05、IF-B-02、IF-B-03 及异步事件。
+
 #### 首轮 TEST 联调
 
 由启动环境注入配置。显式的 `B_*` 变量优先，空值或纯空白按未配置处理。密码和服务令牌保留原值，其他配置去除首尾空白。不要在仓库保存令牌、私钥或密码。
