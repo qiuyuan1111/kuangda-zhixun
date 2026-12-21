@@ -883,6 +883,81 @@ class NearbySearchServiceTest {
         assertFalse(first.recommendId().equals(second.recommendId()));
     }
 
+    @Test
+    void sameSessionReevaluatesHorizonAcrossFourHourBoundarySharingFarCache() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z"); // 10:00 Asia/Shanghai
+        Instant firstNow = base.minusSeconds(20); // 09:59:40，距 14:00 为 4h00m20s -> OUT_OF_RANGE
+        Instant secondNow = base.plusSeconds(20); // 10:00:20，距 14:00 为 3h59m40s -> SAME_DAY
+        MutableClock clock = new MutableClock(firstNow);
+        properties.getCache().setMonitorTtlSeconds(0);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(),
+                (roomId, date, slot, trace) -> sufficientTideSamples(), clock);
+        prepareForecastFixture(firstNow);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.captureTime = firstNow;
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(base.plusSeconds(4 * 3600), CAMPUS); // 14:00
+
+        NearbyResult first = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-four-hour-same"), TRACE);
+        assertEquals("OUT_OF_RANGE", first.items().get(0).horizon());
+        assertEquals("HISTORICAL", first.items().get(0).basis());
+        assertEquals(null, first.items().get(0).freeSeatLow());
+        assertEquals(null, first.items().get(0).freeSeatHigh());
+        assertEquals(5, first.items().get(0).freeSeatNow());
+
+        // 同一会话跨过 4 小时边界；B 帧龄仅 40s 仍有效，旧快照也仍有效，但预测期已由
+        // OUT_OF_RANGE 变为 SAME_DAY，必须重算并输出预计区间/概率档，不得复用旧远期缓存。
+        clock.set(secondNow);
+        NearbyResult second = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-four-hour-same"), TRACE);
+
+        assertEquals("SAME_DAY", second.items().get(0).horizon());
+        assertEquals("FORECAST", second.items().get(0).basis());
+        assertEquals(6, second.items().get(0).freeSeatLow());
+        assertEquals(11, second.items().get(0).freeSeatHigh());
+        assertEquals("HIGH", second.items().get(0).seatProbability());
+        assertEquals(5, second.items().get(0).freeSeatNow(), "B 帧仍在有效期内应继续作为实测返回");
+        assertFalse(second.degradeReason().contains("NO_LIVE_STATE"));
+        assertEquals(secondNow, second.generatedAt().toInstant(), "跨 4 小时边界必须按当前预测期重新计算");
+        assertFalse(first.recommendId().equals(second.recommendId()));
+    }
+
+    @Test
+    void newSessionReevaluatesHorizonAcrossFourHourBoundaryHittingSharedFarCache() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z");
+        Instant firstNow = base.minusSeconds(20);
+        Instant secondNow = base.plusSeconds(20);
+        MutableClock clock = new MutableClock(firstNow);
+        properties.getCache().setMonitorTtlSeconds(0);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(),
+                (roomId, date, slot, trace) -> sufficientTideSamples(), clock);
+        prepareForecastFixture(firstNow);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.captureTime = firstNow;
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(base.plusSeconds(4 * 3600), CAMPUS);
+
+        NearbyResult first = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-four-hour-first"), TRACE);
+        assertEquals("OUT_OF_RANGE", first.items().get(0).horizon());
+        assertEquals("HISTORICAL", first.items().get(0).basis());
+
+        clock.set(secondNow);
+        NearbyResult second = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-four-hour-second"), TRACE);
+
+        assertEquals("SAME_DAY", second.items().get(0).horizon(), "新会话命中共享远期缓存前必须校验预测期");
+        assertEquals("FORECAST", second.items().get(0).basis());
+        assertEquals(6, second.items().get(0).freeSeatLow());
+        assertEquals(11, second.items().get(0).freeSeatHigh());
+        assertEquals("HIGH", second.items().get(0).seatProbability());
+        assertEquals(5, second.items().get(0).freeSeatNow());
+        assertFalse(second.degradeReason().contains("NO_LIVE_STATE"));
+        assertEquals(secondNow, second.generatedAt().toInstant(), "共享缓存键必须区分 OUT_OF_RANGE 与 SAME_DAY");
+        assertFalse(first.recommendId().equals(second.recommendId()));
+    }
+
     private void prepareForecastFixture(Instant matrixTime) {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),

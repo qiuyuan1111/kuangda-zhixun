@@ -273,17 +273,20 @@ public class NearbySearchService {
         String arrivalKey = query.arriveAt() != null
                 ? "AT:" + query.arriveAt().toInstant().toEpochMilli()
                 : "REL:" + (now.getEpochSecond() / 60L);
+        Instant cacheCheckNow = clock.instant();
+        String referenceHorizon = horizon(referenceArrivalInstant, cacheCheckNow);
+        // 共享基础缓存与并发单飞键都必须包含预测期：SAME_DAY 与 OUT_OF_RANGE 同用远期缓存，
+        // 但预计区间/依据不同，跨 4 小时边界后新查询不得复用旧预测期结果。
         String baseKey = "v2|nearby|from=" + startId + "|arr=" + arrivalKey
                 + "|mode=" + modeCode(query.travelMode()) + "|same=" + (query.sameBuildingOnly() ? 1 : 0)
+                + "|horizon=" + referenceHorizon
                 + "|" + versionVector;
 
         String requestHash = requestHash(query, startId);
         String anonymousHash = sha256(query.anonymousSessionId() == null ? "" : query.anonymousSessionId());
         // 会话幂等键不再包含固定 30 min 分桶：由会话快照 createdAt 起 30 min 滑动窗口 + 结果有效期/有效时限判定，
         // 避免同一结果未过期时跨分桶边界被重算并签发新 recommendId（IF-C-04 同参数重复 GET 返回原推荐结果）。
-        Instant cacheCheckNow = clock.instant();
-        String referenceHorizon = horizon(referenceArrivalInstant, cacheCheckNow);
-        // 会话键纳入参考到达预测期：同一会话的查询从远期（31 min）跨入实时（29 min）时，
+        // 会话键同样纳入参考到达预测期：同一会话的查询从远期（31 min）跨入实时（29 min）时，
         // 不得直接重放旧预测期结果，必须按当前预测期重新判定与计算。
         String sessionKey = "sess|v2|" + anonymousHash + "|" + requestHash + "|" + versionVector
                 + "|horizon=" + referenceHorizon;
