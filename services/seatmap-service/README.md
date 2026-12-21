@@ -9,3 +9,624 @@
 职责边界：布局投影、四态归约与 SSE、座位图查询、反馈上下文令牌 AEAD、历史回放；SSE 使用 Fetch+Bearer、断线重取快照。详细设计文档由组长在组内另行分发，不在本仓库。
 
 编码前先读根目录 `AGENTS.md`。AI 只可修改本目录和经确认的 `database/seatmap/` 新迁移。
+
+## D-01 学生详情准入与座位快照
+
+`GET /api/v1/seatmap/rooms/{roomId}?date=2026-12-16&slot=S1` 对应 IF-D-01。引入 `SeatMapConfiguration` 可装配 Spring MVC 控制器、准入用例、布局投影和页面映射。宿主提供 D 库的 `DataSource`、`StringRedisTemplate`、`Clock`、`ResourceEligibilityClient` 和服务端的 `DetailController.IdentityResolver`。本模块没有独立登录逻辑或放行用的默认身份。
+
+1. `DetailController.IdentityResolver` 从服务端已验证的身份上下文取得有效角色、脱敏主体引用、会话引用和当前教室的对象授权结果。未认证返回空身份。禁止信任客户端身份头。
+2. `SeatMapQuery` 先检查学生权限，再通过 `ResourceEligibilityClient` 以 SERVICE_D 身份调用 IF-A-02。调用方注入 A 的基地址、超时预算、服务凭证提供器及用例时钟。推荐参数不能改变准入结果。
+3. 仅同一教室、教学日和时段的有效 `AVAILABLE` 结果可以调用 `SnapshotReader`。已公布的未来时段允许查询。当前按北京时间解释教学日，以 `validTo` 为失效边界。缺公告版本、缺有效起止时间或资格无法确认时，保守返回 HTTP 403 和业务码 40302。
+4. 拒绝响应与契约声明的 `40001/40101/40301/40302/40401/40901/42901/50001/50301` 统一由 `DetailErrorAdvice` 输出 `data=null` 信封，并回传单一规范 UUID 的 `X-Trace-Id`；拒绝时不读取布局或签发页面键。`SnapshotReader` 的布局缺失、版本冲突和依赖不可用分别映射为 `40401/40901/50301`，清除失败链路不泄露异常原文。
+5. `JdbcAccessAudit` 使用 D 库的 `display_audit_log` 追加脱敏记录。准入拒绝写 `ACCESS_DENIED` / `SECURITY_DENIED`，快照同步失败写 `SYNC_FAILED`。写入失败时保留拒绝结果并输出脱敏告警。
+
+### 从已发布布局到页面
+
+- 通过准入后，按 IF-A-01 的日期和时段分页匹配教室台账。无地点信息时对应字段为 null。IF-A-03 默认查询最新发布版，指定版本使用 `version`。首次加载并发读取台账与布局。Caffeine 合并同键加载，`seatmap.layout-recheck` 默认 `PT2S`，配置为 `PT0S` 可逐次回查。每次请求单独复核 IF-A-02。
+- 写入前验证容量、行列边界、坐标精度及位置唯一性。D 库在同一事务中写入 `layout_projection`、`layout_position`，初始化该版本的 `seat_display_state`，最后前移 `layout_head`。按教室、布局版本和位置读取同一份状态。版本回退、同版几何冲突或布局不完整返回 40901，明确无布局返回 40401，关键依赖不可用返回 50301。错误不带 `X-Page-Id`。
+- 快照只读 D 已有的 B 观测与 E 限制。采集时刻按 UTC 读取，年龄超过 90 秒后失效。缺失、非本时段、失效或恢复后未收到新帧的座位均为 `UNCONFIRMED`。限制未知时省略 `restricted`。后续任务接入事件刷新和 B、E 回查。C 的跨会话绑定待确认，当前按普通详情展示。
+- 每次成功请求生成独立的 `X-Page-Id` 和随机 `seatKey`。Redis 原子保存整页映射，`seatmap.page-ttl` 默认 `PT10M`，不超过时段剩余时间。解析前须重新确认身份、资格及当前布局版本。旧版键不能在新版解析，旧映射由 TTL 清理。两个缓存默认时长均为本模块可调参数，待联调确认。
+
+### 事件消费与投影刷新
+
+- `SeatMapEventConsumer` 订阅 `campus.seat.state.published.v1`、`campus.monitor.invalid.v1`、`campus.layout.changed.v1`、`campus.restriction.changed.v1`，使用 D 消费组。`EventJsonParser` 按 `contracts/asyncapi/` 严格校验信封与载荷，拒绝未知字段、错版、越界和非法时间（如 `publishTime < captureTime`、`recoveredAt < signal.occurredAt`、`lastValidCaptureTime > signal.occurredAt`），不记录原始载荷。所有标识字符串拒绝空白字符：schema 仅约束 `minLength=1`，这里对齐冻结迁移 `TRIM(...) > 0` 的数据库约束，避免空白标识进入事务后触发 MySQL CHECK（待组长确认收紧口径）。
+- 消费结果分三类：已应用/重复/乱序/旧版帧/旧版 `layout.changed`/旧版 `restriction.changed` 正常确认；依赖不可用、布局缺失及 `layout.changed`/`restriction.changed` 回查范围不符或水位落后等版本未就绪抛可重试异常；解析失败、`REPLAY` 实时帧（按其来源规则属预期拒收）、冲突与业务拒绝不重试。`SeatMapKafkaConfiguration` 配置 `DefaultErrorHandler`（500ms 间隔、最多 2 次重试），调用 `DeadLetterPublishingRecoverer` 把仍失败或不可重试事件投递到 `topics.csv` 约定的 `<topic>.dlt.<module>`（`seatmap.kafka.dlt-module` 默认 `d`，仅接受小写字母/数字/连字符）。消费端日志只输出事件元数据。
+- `JdbcProjectionEventStore` 先校验 `layout_head` 再写 `inbox_event`：布局缺失或版本不匹配时直接返回失败结果且不写 inbox，修复投递后可重新处理；`layout.changed` 同版本仅校验已安装布局而不重复安装，旧版本事件（`layout_head` 已高于事件版本）返回 `STALE` 且不写 inbox，由消费者正常确认。同 `eventId` 同内容按重复忽略；同 `eventId` 或同业务键异文抛冲突并回滚；未知位置、帧未覆盖当前布局全部位置或数据库失败同样整体回滚。
+- 帧只在 `layout_head` 当前版本内应用，按 `posId` 排序更新，且必须覆盖当前布局全部位置（数量与 `capacity` 一致）。采集时间早于或等于已有值的乱序帧、故旧失效信号不覆盖新值；`valid=false` 只能映射 `UNCONFIRMED`，`AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN` 分别映射四态，并保留原 `last_valid_capture_time`。
+- 实时投影只接受 `SIMULATED/LIVE`。按组长裁定，`REPLAY` 仅用于 IF-D-03 历史回放与历史观测，B 不再实时发布 `REPLAY` 帧；D 保持现有实时投影白名单与 `REPLAY` 拒收行为不变。若实时链路仍收到 `REPLAY` 帧，消费端按不可重试拒绝进入 DLT（不写实时表/inbox、不触碰布局与缓存），直接写库也会被冻结迁移 `ck_display_frame` 拒绝，属于预期行为，无需新增迁移；启动/漏收对账 `reconcileLatest` 遇到 `REPLAY` 快照同样返回 `UNSUPPORTED_SOURCE`。
+- `REPLAY` 实时帧预期拒绝的显式回归：`SeatMapEventConsumerTest.replayFrameIsRejectedBeforeRealtimeStoreAndCaches` 验证真实同步链在落库前拒绝且不触碰 store/布局/缓存；`SeatMapKafkaConfigurationTest.rejectedReplayFrameIsNotRetriedAndRecoveredToDlt` 验证该异常不重试并由 `DeadLetterPublishingRecoverer` 投递到 `<topic>.dlt.d`；`JdbcProjectionEventStoreTest.replayFrameIsRejectedByFrozenSourceConstraintAndRollsBackInbox` 验证冻结 CHECK 约束拒绝 `REPLAY` 写入并整体回滚 inbox。真实 Kafka/DLT 端到端投递仍未在本地默认测试中执行。
+- `monitor.invalid` 按机位更新 `invalid_type/signal_at`；无可映射机位时保守降级当前版本全部座位。携带 `recoveredAt` 的恢复信号仅清除匹配类型的失效标记并推进 `signal_at`（同毫秒失效/恢复按 `<=` 允许清除，但不清除更新或其他类型的故障）；恢复信号先到时也记录 `signal_at` 水位，阻止同次旧失效随后覆盖，并使旧状态经 `signal_at` 判定保持 `UNCONFIRMED`，之后仍需采集时间晚于信号的新有效帧才能恢复显示。超龄仍由读取路径按 T=90 秒判断。`lastValidCaptureTime` 已做时间线校验，但冻结迁移的 `ck_display_frame` 只允许带帧行保存 `last_valid_capture_time`，无帧行暂不落库，待组长确认存储方案。
+- `layout.changed` 先由存储层按 `layout_head` 判断是否旧版：`head > layoutVersion` 直接返回 `STALE` 并正常确认，不回查 IF-A-03、不写 `inbox_event`、不使缓存失效；否则在事务外通过 IF-A-03 回查指定版本并校验容量、行列、坐标，再在事务内写 `inbox_event`、安装新版本和前移指针、初始化座位为 `UNCONFIRMED`；回查失败不改指针并清缓存以便重试，事务回滚或提交后再使台账与布局短缓存失效，避免提交前并发读回填旧布局。
+- `MonitorStateClient` 通过 IF-B-02 读取最近状态，校验服务身份、响应信封与唯一 `X-Trace-Id`；宿主将其注册为 `ProjectionSyncService.LatestStateSource` bean 后，可经 `ProjectionSyncService.reconcileLatest` 在启动/漏收时对账。回查帧不写 `inbox_event`，无快照或依赖不可用保守返回，`REPLAY` 不进入实时投影。
+- `restriction.changed`（IF-E-04）先由 `JdbcProjectionEventStore.isLayoutStale` 判断旧版：`layout_head` 已高于事件版本直接返回 `STALE` 正常确认，不回查 IF-E-03、不写 `inbox_event`。否则在事务外通过 `RestrictionSnapshotsClient` 以 SERVICE_D 身份调用 IF-E-03 `GET /api/v1/governance/restrictions?roomId=&layoutVersion=`：仅接受 200、JSON 信封 `code=0` 与单一匹配 `X-Trace-Id`、字段白名单、`data` 范围与请求一致、`snapshotVersion >= 事件 snapshotVersion`；`items=[]` 视为 E 已确认无限制，403/404/503、字段缺失/多余、重复 `posId` 等一律失败。回查失败返回 `DEPENDENCY_UNAVAILABLE` 重试，范围、水位落后或同水位状态与事件不一致返回 `VERSION_MISMATCH` 重试。
+- `JdbcProjectionEventStore.applyRestrictionChanged` 在同一事务内写 `inbox_event` 并更新投影：先校验 `layout_head`（缺失/版本不符/旧版分别返回且不写 inbox），再按当前布局位置校验事件 `posId` 与快照全部 `posId` 属于本版本（否则抛业务拒绝并整体回滚），随后 `SELECT restriction_at ... FOR UPDATE` 锁定该教室与布局的全部座位行并读取已应用水位（`restriction_at` 按 UTC epoch 毫秒解码 `snapshotVersion`）；若已应用水位 `>=` 快照 `snapshotVersion` 则返回 `LATE`，不回写任何限制列。通过水位校验后按 `posId` 顺序用完整快照覆盖当前版本全部座位的 `restricted/restriction_at`（快照未列出的座位写 `restricted=false`），`restriction_at` 写入 UTC epoch 毫秒编码的 `snapshotVersion` 水位；仅动限制两列，不触碰 B 四态、采集/有效位、`invalid_type` 与 `signal_at`。单座 `reason/version/updatedAt` 只做严格校验，不落库；`ProjectionSyncService` 需宿主注册 `RestrictionSource` bean（未注册时保守返回 `DEPENDENCY_UNAVAILABLE`）。
+- 已知边界：D 冻结迁移无独立 `snapshotVersion` 水位列，复用既有 `restriction_at`（列注释允许“快照水位”；冻结迁移 `ck_display_restriction` 允许未限制行 `restriction_at IS NULL`，应用限制快照后该列非空并保存水位）以 UTC epoch 毫秒持久化已应用版本，并在同一事务按教室与布局锁定校验单调性；事件水位缺口检测、重启/缓存丢失后全量回查 IF-E-03 仍待组长裁定，若需独立语义列须先批准新增迁移。`restricted` 仅进入详情/SSE 座位字段，前端如何叠加受损安全提示、暂停标识与阻断预约不在本仓库范围；真实 E 联调、MySQL `ck_display_restriction` 与 Kafka/DLT 端到端未执行。
+
+## D-API-05 反馈上下文签发
+
+`POST /api/v1/seatmap/rooms/{roomId}/feedback-contexts` 对应 D-API-05（FR-D-005/FR-E-001），仅允许已认证且具备当前教室对象授权的学生；宿主继续提供服务端 `DetailController.IdentityResolver`。控制器只接受单个 `X-Page-Id`、`Idempotency-Key`（各 1..128）与严格 JSON `{seatKey,layoutVersion}`，未知字段、重复字段、错误类型、非法 JSON、尾部多余内容或非法 `X-Trace-Id` 返回 40001，且不读取页面、不调用 A、不写库。
+
+1. `RedisPageMappings.bind` 复用详情页整页映射，要求操作者、会话、教室、布局版本与 `seatKey` 全部匹配；`FeedbackContextService` 先校验学生身份与教室授权，再以页面绑定的教学日/时段经 IF-A-02 复核 A 当前资格，并核对 `noticeVersion/ruleVersion`；随后 `JdbcFeedbackContextStore.readSeat` 要求 `layout_head` 等于请求版本且位置存在。签发记录写入 `JdbcFeedbackContextStore.recordIssue` 在短事务内 `FOR UPDATE` 锁定 `layout_head` 并复核当前版本与位置仍存在，校验实际写入行数为 1；若版本切换返回 40901、布局缺失返回 40401，均不返回已签名上下文。校验失败返回 40302/40401/40901，均不签发上下文并写审计；依赖不可用返回 50301。
+2. 观测只取当前有效实时投影：`SeatObservation.visibleState` 非 `UNCONFIRMED`、来源为 `SIMULATED/LIVE` 且 `lastValid` 不晚于当前时刻时，令牌与审计记录 `observedAt/source`；无有效观测、已超龄或失效时仍允许反馈，但两者为 null，禁止捏造时间。`feedback_context_issue` 仅保存 jti、用户、教室、布局、posId、pageId、观测、签发与到期时间等最小信息，不保存 ctx 明文。
+3. 上下文格式为 `v1.<base64url无填充12字节nonce>.<base64url无填充AES-256-GCM密文+16字节tag>`，AAD 为 `campus-feedback-ctx/v1`，有效期 10 分钟。载荷含 `jti,userId,roomId,posId,layoutVersion,observedAt,source,date,slot,aud="E",iat,exp`（`iat/exp` 为 UTC 秒；无观测时仍显式写出 null）。`date/slot` 用于 E 首次创建时复核 A 资格，与 E 解码器当前实现对齐；契约描述未列出这两个字段，需与 E 联合评审并在联调前确认。密钥由 `seatmap.feedback-context-key`（环境变量 `SEATMAP_FEEDBACK_CONTEXT_KEY`）提供 32 字节 Base64，必须与 E 的上下文密钥一致；缺失、畸形或长度不符时启动失败，错误文案不输出密钥。
+4. 幂等由 `RedisFeedbackIdempotency` 实现：按用户、操作与幂等键的摘要生成 Redis 键，先以 30 秒 TTL 预留令牌，完成后原子替换为结果并设置 `seatmap.feedback-idempotency-ttl`（默认 `PT24H`，待联调确认）。同摘要重试返回原 ctx/expiresAt 并记 `IDEMPOTENT_REPLAY` 审计，不重复调用 A 或写签发记录；摘要变化返回 40901，处理失败释放预留，Redis 键不保存原始幂等键。
+5. 审计写 `display_audit_log`：成功记 `FEEDBACK_HANDOFF`/INFO/0（原因 `ISSUED` 或 `IDEMPOTENT_REPLAY`）；拒绝按 `SECURITY_DENIED`（40101/40301）、`ACCESS_DENIED`（40302/40901）与 `SYNC_FAILED`（40401/40901/50301）记录。审计写入失败时保留原结果并输出脱敏告警。
+
+## IF-D-03 管理员历史回放
+
+`GET /api/v1/seatmap/rooms/{roomId}/replay?at=...` 仅允许授权范围内的 `MONITOR_ADMIN`、`GOVERNANCE_ADMIN`。`MonitorHistoryClient` 以 `SERVICE_D` 身份按 IF-B-03 精确时刻查帧（入口将 `at` 截断到毫秒并始终输出完整秒与偏移），无帧返回 40401 且不取邻近帧。`ReplayLayouts` 优先读取 D 库历史版本坐标，缺失时只读回查 IF-A-03 对应版本，不安装版本、不移动 `layout_head`、不写 `seat_display_state` 或 Redis 页面映射。回放帧位置集合必须与历史布局完全一致（缺失、越界或重复位置均拒绝），响应固定 `source=REPLAY`、`replayBanner=历史回放（非当前状态）`，每个座位使用本次回放独立的 `r_` 随机键。未认证、越权、回放结果与依赖失败均追加脱敏审计 `display_audit_log`（`SECURITY_DENIED` / `REPLAY_ACCESS` / `SYNC_FAILED`）。
+
+## D-04-T1 座位状态 SSE 推送与失效计时（IF-D-02 后端）
+
+`GET /api/v1/seatmap/rooms/{roomId}/stream` 对应 IF-D-02，使用 Fetch+Bearer，必填单一非空 `X-Page-Id`，可选规范 UUID 的 `X-Trace-Id`。`StreamController` 在建立异步流之前完成参数、身份、页面映射、A 资格、公告/规则版本绑定及 D 当前布局版本与位置覆盖校验；任一失败均返回统一 JSON 错误信封（`data=null`，不启动异步、不返回 `text/event-stream`），业务码覆盖 `40001/40101/40301/40302/40401/40901/50001/50301`，异常原文不外泄。成功返回 `200 text/event-stream;charset=UTF-8` 与 `X-Trace-Id`，连接建立时先发送一条 SSE 注释以立即提交响应头（空闲教室无业务事件时客户端也能确认建连），之后只按冻结白名单推送 `state/invalid/restriction/closed/layout` 五类事件。
+
+- 页面映射在 IF-D-01 保存时同时写入整页匿名快照（来源、采集时间、失效信息及各 `seatKey` 的展示状态/限制）。`RedisPageMappings` 的旧格式映射（无快照）按缺失处理并返回 `40901`，需重新请求 IF-D-01；映射仍受页面 TTL 与时段剩余时间限制，解析时保持关键名不泄露内部位置编号。
+- `SeatStreamService` 以页面快照为基线做差量输出：`state` 仅含展示状态变化项，仅采集时间更新时 `seats` 为空数组；乱序旧帧不回退、重复帧不延寿；`invalid` 携带受影响 `seatKey` 与原因/起始时刻（`PAUSED/STREAM_LOST/INFERENCE_FAILED`，或超龄 `STALE` 且 `since=expiresAt`），只影响相关座位且仅恢复信号不恢复显示，需等待新有效帧；`restriction` 仅推送变化项，未知值省略 `restricted` 字段且保留 B 观测的 `displayState`；单次轮询内事件顺序为 `invalid -> state -> restriction`。
+- 失效计时沿用 B 采集时间与统一有效期 T=90 秒：`now == lastValidCaptureTime + T` 仍有效，严格大于后在下一次轮询（默认 200ms）内转为 `UNCONFIRMED` 并推送 `invalid`，满足 1 秒内失效提示。默认每 2 秒复核 Redis 页面绑定与 A 资格及公告/规则版本：映射被撤销/换绑返回 `closed` 并审计 `PAGE_REVOKED`，教室不可用返回 `closed(40302,"教室当前不可用")` 并审计 `ROOM_UNAVAILABLE`，公告/规则变更审计 `PAGE_STALE`，时段结束审计 `SLOT_ENDED`；布局换版推送 `layout` 后结束本连接，客户端应重新调用 IF-D-01 获取新映射与新 `seatKey`。依赖异常结束会话时不向客户端透传内部细节。
+- `SseStreamTransport` 为每个连接提供独立有界队列和虚拟线程写循环；调度线程只做非阻塞触发，每次轮询派发到独立虚拟线程执行器，每连接至多一个在途轮询，超过 `seatmap.stream.poll-timeout`（默认 `PT5S`）仍未完成即中断轮询并断流，因此慢 JDBC 或 A 服务响应不会占满调度线程，也不会拖滞其他连接或失效计时；队列按轮询批次占位，单次 poll 产生的批量事件（如 100 座同时限制变化）作为一个批次完整按序写入，不会仅因单批事件数超过容量被误判断流；仅当连续多轮轮询批次积压导致队列满时才视为慢客户端，立即断流、取消定时任务并停止会话；写失败、超时或连接完成同样释放会话与调度句柄，并继续维持建连时完成的状态机与审计。
+- 建连拒绝与 `ROOM_CLOSED` 审计写入 `display_audit_log`（`SECURITY_DENIED`/`ACCESS_DENIED`/`SYNC_FAILED`/`ROOM_CLOSED`，`WARN`），角色或主体引用为空白或越界时脱敏为 `ANONYMOUS`，写入失败只记录脱敏日志不改变响应。
+- 可调参数：`seatmap.stream.tick`（默认 `PT0.2S`，1ms–5s）、`seatmap.stream.queue-capacity`（默认 `64`，1–10000，按轮询批次计数）、`seatmap.stream.poll-timeout`（默认 `PT5S`，1ms–30s）、`seatmap.stream.recheck`（默认 `PT2S`，需大于 0）、`seatmap.service-version`（默认 `dev`，审计版本，最长 32 字符）。
+
+D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamService` 预检拒绝/差量事件/90 秒边界/信号与限制变化/复核关闭、`RedisPageMappings` 整页快照与归属校验、`JdbcStreamProjection` 与 `JdbcStreamAudit`（内存 H2）、`SseStreamTransport` 队列满、调度/写入失败、慢依赖不阻塞调度与其他连接、在途轮询跳帧与超时断流、`SeatMapConfiguration` 流式 Bean 装配，以及 `StreamController` 的 MockMvc 错误信封、异步 SSE 派发与单次 poll 返回超过队列容量的 100 条 restriction 事件仍完整按序送达。`mvn clean verify` 共 193 个单元测试通过，SpotBugs 0 告警。真实 MySQL/Redis/Kafka 与 A/B/C/E 联调、真实反向代理/Fetch 客户端、前端订阅交互（TC-D-005/TC-D-006/TC-D-010）、端到端用例及性能指标（TC-D-032/TC-D-035）未在本任务执行；两个隔离环境 IT（`DetailSnapshotIT`、`JdbcAccessAuditIT`）未在本任务执行。
+
+## 本地验证
+
+在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A、B、E 的 HTTP 响应；事件同步单测使用内存 H2 验证事务提交/回滚、去重、乱序、换版、失效、恢复与限制快照投影，并覆盖消费端重试/DLT 分类及 DLT 目标主题。真实 Kafka 与 DLT 端到端投递未在本地默认测试中执行，需联调环境验证。静态检查可执行 `mvn compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check`。
+
+单独执行 `mvn -Dtest=JdbcAccessAuditIT test` 需要本机隔离 MySQL 8.0.30+ 和空库 `campus_seatmap`。通过环境变量 `SEATMAP_TEST_MYSQL_PORT`、`SEATMAP_TEST_MYSQL_USER`、`SEATMAP_TEST_MYSQL_PASSWORD` 注入连接信息。测试只连接 127.0.0.1，会先检查空库，再执行并校验仓库内 D 的冻结迁移，复跑迁移并写入测试审计。禁止指向共享库或正式环境。
+
+单独执行 `mvn -Dtest=DetailSnapshotIT test` 使用另一份隔离空库，沿用上述变量，另以 `SEATMAP_TEST_REDIS_PORT` 指向本机隔离 Redis。测试通过 MockMvc、测试身份和 HTTP 模拟的 A 服务驱动真实 D 查询链路，逐点比较两套布局，检查跨页、跨会话和换版隔离。此测试禁用布局短缓存以确定性地切换测试版本。
+
+## D-01 验收用例（本地可执行部分）
+
+`DetailAcceptanceCasesTest`（包 `cn.edu.cumt.seatmap.acceptance`）使用内存 H2 与本机回环模拟 A，经 `MockMvc → DetailController/DetailErrorAdvice → SeatMapQuery → DetailSnapshotReader → ProjectionSyncService/JdbcProjectionEventStore → JdbcAccessAudit` 真实 HTTP 控制器链路验收。H2 表按冻结迁移补充了 `CHECK`、唯一键与外键约束，但 `ON DUPLICATE KEY UPDATE`、`FOR UPDATE` 与并发隔离仍只是近似，不等于 MySQL 实测：
+
+| 用例 | 本地步骤与数据 | 断言证据 |
+|---|---|---|
+| TC-D-001 | 发布两套行列/容量不同的布局（V1 2×2/4 座、V2 3×2/6 座），通过 IF-D-01 HTTP 请求 | 200 四字段信封、`X-Trace-Id`、`X-Page-Id`；每座 `x/y` 与 IF-A-03 坐标逐点一致，座位数等于容量；页键/响应体不含 `internal-`；`highlightFlag=false`、限制未知省略 `restricted`、时间戳带时区 |
+| TC-D-004 | B 发布四态帧（AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN+valid=false）及连续更新帧，经 IF-D-01 HTTP 读取 | 映射为 FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED，`latestCaptureTime` 取 B 采集时间且为带偏移 ISO 时间；90 秒边界仍有效、超龄 1ms 转 UNCONFIRMED 与 `invalid.type=STALE` |
+| TC-D-007 | 资格返回 UNAVAILABLE（CLOSED/DISABLED/NO_NOTICE/EXPIRED/NOT_LISTED/SOURCE_UNAVAILABLE）、台账临时关闭，以及 A 超时/503/畸形响应/缺 `X-Trace-Id` 导致资格无法确认 | HTTP 403/40302、四字段信封、`data=null`、无 `X-Page-Id`；不请求布局、不签发页键；`display_audit_log` 记录 ACCESS_DENIED 且 `reason_code` 属于固定白名单（`SeatMapQuery.Denial` 枚举名，≤48 字符；冻结契约/迁移本身仅校验非空） |
+| TC-D-012 | V1 有观测后发布 V2 `layout.changed`，随后注入旧版帧与新版帧 | 新版 6 座初始化 UNCONFIRMED，同名位置不继承旧值，旧页键/座位键不复用，旧版帧返回 `STALE`、不写入 `inbox_event` 且不改新版；新版全量帧正常刷新 |
+| 约束校验 | 尝试写入 REPLAY 来源帧、非法 displayState、空白审计原因 | H2 上的冻结 CHECK 约束拒绝，事务/语句失败 |
+
+**本地已验证**：默认 `mvn clean verify`（含 SpotBugs 绑定）可通过上述用例。**未执行/不在此层验证**：UI-21 列表入口与交互提示、真实 MySQL/Redis 集成测试（`DetailSnapshotIT`、`JdbcAccessAuditIT`，需 `mvn -Pintegration-tests verify` 与隔离环境）、真实 MySQL 锁/upsert 并发语义、真实 A/B 服务联动、CodeArts TestPlan 录入与共享环境验收。
+
+在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。默认测试通过 MockMvc 对照冻结样例，并在本机回环地址模拟 A 的 HTTP 响应；事件同步单测使用内存 H2 验证事务提交/回滚、去重、乱序、换版、失效与恢复，并覆盖消费端重试/DLT 分类及 DLT 目标主题。默认 `verify` 已绑定 SpotBugs `check`（0 项问题）。真实 Kafka 与 DLT 端到端投递未在本地默认测试中执行，需联调环境验证。
+单独执行 `mvn -Dtest=DetailSnapshotIT test` 使用另一份隔离空库，沿用上述变量，另以 `SEATMAP_TEST_REDIS_PORT` 指向本机隔离 Redis。测试通过 MockMvc、测试身份和 HTTP 模拟的 A 服务驱动真实 D 查询链路，逐点比较两套布局，检查跨页、跨会话和换版隔离。此测试禁用布局短缓存以确定性地切换测试版本。也可使用 `mvn -Pintegration-tests verify` 由 Failsafe 统一运行 `*IT`，同样需要上述隔离 MySQL/Redis 环境。
+
+## D-05-T3 动态孪生验收用例（本地部分）
+
+`DynamicTwinAcceptanceTest` 使用内存 H2 与固定时钟驱动真实投影读写链路：TC-D-008 逐轮发布 `SIMULATED` 四态帧（首次有人、连续有人、无人有物），核对 D 直接采用 B 业务结论、来源标注 `SIMULATED` 与采集时间；TC-D-012 在布局换版后核对同名位置 `internal-a` 不继承旧 `OCCUPIED`、被移除位置不出现在新页、页键/座位键不复用、旧版帧返回 `STALE`、更早新版帧返回 `LATE`。未执行：真实 B 模拟视频/模型采样、UI 渲染、共享环境与 CodeArts TestPlan 录入。
+
+## D-03-T3 无编号展示验收用例（本地部分）
+
+`NoInternalIdAcceptanceTest` 验证 TC-D-003 后端可测部分：同一教室连续两次详情请求生成不同 `X-Page-Id` 与完全不相交的 `seatKey` 集合，每页 `seatKey` 与服务端 Redis 语义映射的 `internal-*` 位置一一对应且可反查坐标；成功与 40302 拒绝响应体、响应头均不含 `internal-*`、`posId`、`cameraId`、`sessionId`，拒绝时无 `X-Page-Id` 且不生成页面映射。未执行：前端 DOM/可访问名称/提示与 SSE 增量文本核验（待 UI-21 与联调环境）。
+
+### D-07-T3 位置准确性验收（TC-D-011）
+
+`LocationGuidanceAcceptanceTest` 以本机回环 HTTP 模拟 A 的 IF-A-01/IF-A-02/IF-A-03，经真实 `ResourceEligibilityClient`、`ResourceCatalog`、`SeatMapQuery`、`DetailSnapshotReader`、`DetailController` 与 H2 投影执行 6 项本地验收，固定时钟为 `2026-12-16T02:30:00Z`（北京时间 10:30）：
+
+- 开放教室返回的 `building/floor/roomNo` 与 IF-A-01 台账逐项一致，IF-A-01 请求携带教学日、时段与分页参数，响应不含内部位置编号。
+- IF-A-01 目标教室位于第二页时按 `page=1,2` 分页精确匹配，不误用首页其他教室的地点。
+- 台账字段缺失、空值或类型非法（`floor` 非整数）时对应字段为 `null`；仅 `floor` 非法时保留楼名与房间号。
+- 台账查询失败（模拟 503）时详情仍返回 200，地点字段为 `null` 且不泄露上游错误。
+- 浏览中教室 `temporarilyClosed=true` 时重新回查台账后返回 HTTP 403 / `40302`、`data=null`、无 `X-Page-Id`、不泄露地点且不再读取布局；`UNAVAILABLE` 资格在读取台账前直接拒绝。
+
+执行命令：`mvn -B -ntp -Dtest=LocationGuidanceAcceptanceTest test`。2026-12-16 本地执行记录：该用例 `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`，模块全量 `mvn -B -ntp clean verify` 为 `Tests run: 158, Failures: 0, Errors: 0, Skipped: 0`，SpotBugs `BugInstance size is 0`。前端将 `null` 显示为“未提供”、人工页面截图与真实 A 服务/MySQL 联调未在本地默认测试执行。
+
+### D-02-T3 四态图例一致性验收（TC-D-002）
+
+`LegendConsistencyAcceptanceTest` 通过 H2 投影、`JdbcLayoutProjection`、`JdbcProjectionEventStore`、`ProjectionSyncService`、`DetailSnapshotReader`、`SeatMapQuery` 与 `DetailController`（MockMvc + `DetailErrorAdvice`）执行 4 项本地自动化验收，固定时钟 `2026-12-16T02:30:00Z`（北京时间 10:30），教室 `B2-A302`，日期 `2026-12-16`，时段 `S1`，资格时段 `S1-S2`（北京时间 10:00–12:00），4 座布局（内部位置 `pos-a-internal`…`pos-d-internal`，响应仅返回随机 `seatKey`）。测试数据由测试内事件构造与内存 H2 提供，不依赖外部 A/B/E 服务。
+
+测试步骤、测试数据与预期结果：
+
+| 步骤 | 测试数据 | 预期结果 | 本地执行 |
+| --- | --- | --- | --- |
+| 1. 无 B 帧时请求详情 | 新装 4 座布局，无帧、无 E 快照 | HTTP 200；四座均为 `UNCONFIRMED`；`restricted` 省略（限制未知）；`source/latestCaptureTime/invalid` 为 `null`；四态枚举恰为契约 4 值 | 通过 |
+| 2. 输入 B 四态帧 | `SIMULATED` 帧，采集时间 `02:29:40Z`：`AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN(valid=false)` | `displayState` 依次 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED`；`source=SIMULATED`、`latestCaptureTime=02:29:40Z`、`invalid=null`；座位字段仅 `seatKey/x/y/displayState`（无内部编号、无 `posId`） | 通过 |
+| 3. 观测超龄边界 | `SIMULATED` 帧采集 `02:29:50Z`；时钟推进到采集后 90 秒及 90 秒零 1 毫秒 | 恰为 90 秒仍 `FREE` 且 `invalid=null`；超过 1 毫秒四座全部 `UNCONFIRMED`，`invalid.type=STALE`、`invalid.since=02:31:20Z`，`latestCaptureTime/source` 保留，响应不含 `FREE` | 通过 |
+| 4. 失效与恢复信号 | `LIVE` 帧采集 `02:29:35Z`，随后 `STREAM_LOST` 信号 `02:29:40Z`、恢复信号 `02:29:43Z`（均无新帧），再发 `SIMULATED` 新帧采集 `02:29:45Z` | 初始四座 `FREE`；失效后全部 `UNCONFIRMED`、`invalid=STREAM_LOST`；恢复后无新帧仍全部 `UNCONFIRMED`、`invalid=null`；新帧后恢复为 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED` 且 `latestCaptureTime=02:29:45Z` | 通过 |
+| 5. E 限制叠加与修复 | B 帧后 E 完整快照 v3（`pos-b-internal` 受限），再以空快照 v4 修复 | v3 后仅 `pos-b-internal` 为 `restricted=true`，其余为 `false`；v4 后全部 `restricted=false`；两次操作前后 `displayState` 与数据库 B 列（`display_state/valid/source/capture_time/publish_time/last_valid_capture_time/invalid_type/signal_at`）均不变 | 通过 |
+
+执行命令：`mvn -B -ntp -Dtest=LegendConsistencyAcceptanceTest test`。2026-12-16 本地执行记录：该用例 `Tests run: 4, Failures: 0, Errors: 0, Skipped: 0`，模块全量 `mvn -B -ntp clean verify` 为 `Tests run: 180, Failures: 0, Errors: 0, Skipped: 0`，SpotBugs `BugInstance size is 0` / `Error size is 0`。
+
+未执行项：四态语义与颜色的前端图例组件、普通/去色截图人工辨识判读（TC-D-002 人工项）、真实 A/B/E 服务与 MySQL/Kafka 联调，以及 CodeArts 测试计划结果录入均未在本地默认测试执行（本仓库无 `frontend/` 源码，且禁止修改 `frontend/`）。
+
+### D-NFR-05-T1 四态切换、乱序帧与换版一致性验收
+
+`StateConsistencyAcceptanceTest` 使用内存 H2、真实 `JdbcProjectionEventStore`/`JdbcLayoutProjection`、`ProjectionSyncService`、`DetailSnapshotReader` 与 MockMvc（IF-D-01）对固定数据执行 TN-D-005 后端验收。角色 `STUDENT`，教室 `B2-B305`，教学日 `2026-12-16`，时段 `S2`（公告 `3-4`，`10:00-12:00+08:00`），时钟固定为 `2026-12-16T02:30:00Z`。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 四态切换与重复/乱序 | V1 布局 4 座连续发送 5 帧四态轮换（`AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN(valid=false)`），每帧经详情接口逐座断言 | 20/20 个座位映射为 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED`，正确率 100%，`latestCaptureTime`/`source` 与当前帧一致 |
+| 重复与乱序零覆盖 | 先应用较新帧，再发送完全相同事件、更早采集帧、同采集时刻帧；每次重新读取详情 | 返回 `DUPLICATE`/`LATE`/`LATE`，四态与 `latestCaptureTime` 保持不变，被覆盖座位数 0 |
+| 布局换版隔离 | V1 应用一帧后发送 `layout.changed`（v2，6 座），再发送旧版帧与 v2 帧 | 换版后 6 座均为 `UNCONFIRMED` 且无旧观测；旧版帧返回 `STALE` 不写入；v2 帧按新位置四态映射，坐标匹配新布局 |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=StateConsistencyAcceptanceTest test` 通过（`Tests run: 3, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 155, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行（需组长按流程同步）；真实 MySQL/Redis/Kafka/A/B/E 联调环境测试与 C 模块对照比对未执行（本地内存 H2 与时钟模拟）；生产性能/长时间运行测试未执行。
+
+### D-NFR-06-T1 失效/中断信号模拟验收
+
+`InvalidSignalAcceptanceTest` 使用内存 H2、真实事件投影链路与 MockMvc（IF-D-01），在固定时钟 `2026-12-16T02:30:00Z`、教室 `B2-C201`、时段 `S2`（`3-4`，`10:00-12:00+08:00`）下模拟模块 B 的 `monitor.invalid` 信号。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 四类失效信号 | 先应用有效帧（`FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED`），再分别推送 `PAUSED/STREAM_LOST/INFERENCE_FAILED/STALE` 机位信号 | 信号 `APPLIED`；详情 `invalid={type,since}` 匹配信号；全部座位降级 `UNCONFIRMED`，`FREE` 数量 0 |
+| 未映射机位降级 | 推送未映射机位 `CAM-404` 的 `STREAM_LOST` 信号 | 返回 `DEGRADED` 并保守降级当前布局全部座位，详情展示失效提示且无可用座位 |
+| 恢复信号边界 | 推送带 `recoveredAt` 的恢复信号后先读取详情，再推送采集时间晚于恢复信号的新有效帧 | 恢复后立即清除 `invalid` 但座位仍为 `UNCONFIRMED`；收到新帧后才恢复四态并更新 `latestCaptureTime/source` |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=InvalidSignalAcceptanceTest test` 通过（`Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`，含四类信号参数化 4 组）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 158, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行；真实 Kafka/B 服务联调、SSE/页面失效提示 1 秒时延与截图判读、真实 MySQL/Redis 环境测试未执行（本测试仅验证 D 后端快照链路与信号归约）。
+
+### D-NFR-06-T2 失效提示时延与 90 秒边界验收
+
+`InvalidPromptTimingAcceptanceTest` 使用内存 H2、真实事件投影链路、可控 `TestClock` 与 MockMvc（IF-D-01），在教室 `B2-C203`、时段 `S2`（`3-4`，`10:00-12:00+08:00`）下核验失效提示生效时延及年龄边界。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 年龄边界 T=90s | 采集时刻固定为当前时间减 90 秒，先在边界读取，再将测试时钟推进 1ms 后读取 | 边界读取无 `invalid` 且保留四态；超过边界后 `invalid.type=STALE`、`since=过期时刻`，全部座位变为 `UNCONFIRMED`，`FREE` 数 0 |
+| 失效提示时延 | 帧有效后将测试时钟前移场景内信号时间，发送 `STREAM_LOST` 信号并计时完成信号应用与详情响应；随后连续 5 次读取 | 首次失效提示与详情响应耗时 < 1000ms；每次读取均展示 `invalid.type=STREAM_LOST` 且 `since` 匹配信号时间，`FREE` 数始终为 0，全部座位 `UNCONFIRMED` |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=InvalidPromptTimingAcceptanceTest test` 通过（`Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 154, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行；真实 SSE/前端页面失效提示 1 秒内展示与截图判读、真实 Kafka/B 服务联调、十间教室并发部署压测、真实 MySQL/Redis 环境时延测试未执行（当前仅测量单教室本地 H2 后端链路）。
+
+### D-NFR-09-T1 两类布局与模拟数据源配置验收
+
+`LayoutExtensibilityAcceptanceTest` 使用内存 H2、真实事件投影与详情链路、固定时钟 `2026-12-16T02:30:00Z` 以及模拟数据源，配置教室 `B3-D101`（1×6 网格、6 座）与 `B3-D102`（4×5 网格、20 座）两类不同行列/容量布局，同一详情接口无需代码修改即可读取。
+
+| 场景 | 测试步骤 | 预期结果 |
+| --- | --- | --- |
+| 两类布局接入 | 分别安装两类模拟布局并应用各自完整帧，调用 `GET /api/v1/seatmap/rooms/{roomId}` | 分别返回 6/20 个座位，`layoutVersion/noticeSlot/source/latestCaptureTime` 正确；每个座位坐标与配置位置逐项一致、坐标互不重复；四态按帧正确映射 |
+| 无编号与字段白名单 | 检查两类布局响应原文及座位 JSON 字段 | 响应原文不包含任何内部位置编号；座位字段仅为 `seatKey/x/y/displayState`，页面映射覆盖全部位置 |
+| 非法布局配置 | 构造容量与位置数不符、同一行列重复、行列越界三类配置 | 均被领域校验拒绝并抛出 `IllegalArgumentException` |
+
+执行记录（2026-12-16，本地 `services/seatmap-service`）：定向 `mvn -B -ntp -Dtest=LayoutExtensibilityAcceptanceTest test` 通过（`Tests run: 2, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 154, Failures: 0, Errors: 0, Skipped: 0`）；`mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 通过（`BugInstance size is 0`、`Error size is 0`）。
+
+未执行项：CodeArts 测试计划录入与状态回写未执行；本仓库 `frontend/` 仅含占位说明无页面源码，“前端页面代码零修改渲染”截图/浏览器验收与新增教室配置到显示 ≤10 分钟实测未执行；真实 A 服务 IF-A-03/MySQL 环境与双副本扩容吞吐测试未执行（T1 仅验证两类模拟布局在 D 后端链路的可配置性）。
+
+### D-NFR-04-T2 内部位置映射准确率验收
+
+对应任务 TASK-71279225、验收用例 D-NFR-04-T2：在 100 座布局下核验内部位置（`posId`）与可见座位键（`seatKey`）映射准确率 100%。
+
+| 步骤 | 输入与操作 | 预期 |
+| --- | --- | --- |
+| 1 | 安装 10×10、容量 100 的已发布布局，位置 ID 为 `internal-pos-001` 至 `internal-pos-100`，坐标 `x=col-0.5`、`y=row-1` | 布局与 100 个位置初始化成功 |
+| 2 | 应用一帧覆盖全部 100 座、`SIMULATED` 来源的有效帧，四态按 `AVAILABLE/OCCUPIED/RESERVED_BY_ITEM/UNKNOWN` 轮换 | 投影处理返回 `APPLIED` |
+| 3 | 连续两次请求 IF-D-01 座位详情 | 两次返回不同 `X-Page-Id`，各含 100 个随机 `seatKey` 且两页键集合互不重叠 |
+| 4 | 依据每页保存的 `seatKey→posId` 映射逐座核对响应中的 `x`、`y`、`displayState` | 每页 100 个键与 100 个内部位置 1:1 对应；两页共 200 个映射点全部准确（100%） |
+| 5 | 检查响应字段与原文 | `seats` 元素仅含 `seatKey/x/y/displayState`；响应原文不出现任何内部 `posId` |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=MappingAccuracyAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：真实前端页面/DOM 逐座位位置与显示状态比对（本仓库无前端源码，且 `frontend/` 不在可修改范围）未执行；真实 MySQL/Redis/浏览器环境的 100 座联调未执行。
+
+### D-NFR-05-T2 四态正确率与乱序覆盖核验
+
+对应任务 TASK-71279228、验收用例 D-NFR-05-T2：核验四态正确率 100% 且乱序帧覆盖为 0。
+
+| 步骤 | 输入与操作 | 预期 |
+| --- | --- | --- |
+| 1 | 安装 3×4、容量 12 的已发布布局，以 `SIMULATED` 来源连续应用 4 帧四态轮换数据（每帧覆盖全部 12 座并包含 `FREE/OCCUPIED/RESERVED_BY_ITEM/UNCONFIRMED` 四态，采集时刻递增 10 秒） | 每帧返回 `APPLIED`；每次详情逐座核对 12 座四态与坐标，4 帧共 48/48 正确（100%） |
+| 2 | 在最新帧（采集时刻 `NOW-30s`）之后依次投递：更早采集时刻帧（聚合版本更高）、同采集时刻但聚合版本更高的帧、相同 `eventId` 重复帧、布局版本高于当前 `layout_head` 的帧 | 分别返回 `LATE`、`LATE`、`DUPLICATE`、`LAYOUT_NOT_READY`，均不写入投影 |
+| 3 | 每次乱序投递后读取详情，逐座对比最新帧状态并核对 `latestCaptureTime`、`source` 与 `invalid` | 4 次共 48/48 座位保持最新帧状态，乱序覆盖数 0；`latestCaptureTime` 仍等于最新帧采集时刻，`source=SIMULATED`，`invalid=null` |
+| 4 | 汇总全部 96 条逐座核验记录并检查响应字段白名单与原文 | 一致 96/96（100%）；`seats` 仅含 `seatKey/x/y/displayState`，原文不泄露内部 `posId` |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=StateAccuracyAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：与模块 C 真实服务联调比对观测时间与可用数、真实 Kafka/MySQL/Redis 与前端页面验证均未执行。
+
+### D-NFR-08-T2 越权请求拒绝核验
+
+对应任务 TASK-71279239、验收用例 D-NFR-08-T2：核验越权请求 100% 被拒绝且不访问布局、不签发页面。
+
+| 步骤 | 输入与操作 | 预期 |
+| --- | --- | --- |
+| 1 | 依次发起 7 类越权详情请求：未认证（无 Principal，同时伪造 `X-User-Id`/`X-Role`/`X-Operator-Ref`/`X-Room-Allowed` 头）、非学生角色（TEACHER）、学生缺对象授权、无资格结果、资格状态 `CLOSED`、请求时段 `S2` 与资格时段 `S1` 不匹配、资格已过 `validTo` | 7/7 全部拒绝（100%）：未认证返回 HTTP 401/业务码 40101，其余返回 HTTP 403/40301 或 40302 |
+| 2 | 检查每个拒绝响应 | 响应体仅含 `code/message/traceId/data` 且 `data=null`，回传 `X-Trace-Id`，无 `X-Page-Id`，不包含 `seatKey` 或内部 `posId` |
+| 3 | 检查链路副作用 | 布局台账 `Catalog` 查询次数为 0、页面映射为空，7 条拒绝均写入脱敏审计且业务码与房间匹配，未认证记录 `caller=null` |
+| 4 | 发起已授权学生请求作为正向对照 | 返回 HTTP 200、业务码 0，签发 `X-Page-Id` 与 2 个 `seatKey`，布局台账查询 1 次，审计条数不增加 |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=UnauthorizedAccessAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：真实认证网关/令牌校验联调、真实 MySQL 审计表写入与前端页面越权访问验证均未执行。
+
+### D-NFR-05-T4 观测时间、可用数与来源标识场景核验
+
+对应任务 TASK-71279230、验收用例 D-NFR-05-T4：在模块 D 侧按联调场景比对 `latestCaptureTime`、可用座位数与 `source`。
+
+| 场景 | 输入与操作 | 预期（观测时间 / 来源 / 可用数 / 四态） |
+| --- | --- | --- |
+| 1 无观测 | 布局刚初始化、尚未收到有效帧 | `null` / `null` / `0` / 全部 `UNCONFIRMED` |
+| 2 模拟观测 | 应用 `SIMULATED` 帧（CAM1，采集时刻 `NOW-50s`，2 `AVAILABLE`、1 `OCCUPIED`、1 `RESERVED_BY_ITEM`） | `NOW-50s` / `SIMULATED` / `2` / `FREE×2`、`OCCUPIED`、`RESERVED_BY_ITEM` |
+| 3 实时观测 | 应用更晚的 `LIVE` 帧（CAM2，采集时刻 `NOW-40s`，3 `AVAILABLE`、1 `OCCUPIED`） | `NOW-40s` / `LIVE` / `3` / `FREE×3`、`OCCUPIED` |
+| 4 实时帧含无效座位 | 应用更晚的 `LIVE` 帧（CAM2，采集时刻 `NOW-30s`，1 `AVAILABLE`、1 `OCCUPIED`、1 `RESERVED_BY_ITEM`、1 `UNKNOWN(valid=false)`） | `NOW-30s` / `LIVE` / `1` / `FREE`、`OCCUPIED`、`RESERVED_BY_ITEM`、`UNCONFIRMED` |
+| 5 回到模拟来源 | 应用更新的 `SIMULATED` 帧（CAM1，采集时刻 `NOW-20s`，1 `OCCUPIED`、3 `AVAILABLE`） | `NOW-20s` / `SIMULATED` / `3` / `OCCUPIED`、`FREE×3` |
+
+执行记录（2026-12-16）：定向 `mvn -B -ntp -Dtest=ObservationSourceAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`），5 个场景的来源标识、观测时间、可用数、四态均 5/5 匹配；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs `0` 告警。
+
+未执行项：与模块 C 真实服务的联调比对未执行（本测试以模块 D 侧预设场景验证）；真实前端页面展示、真实 Kafka/MySQL/Redis 环境未执行。
+
+### D-NFR-09-T2 布局切换端侧兼容性验收
+
+`FrontendLayoutCompatibilityAcceptanceTest` 在 H2 投影、MockMvc 详情接口与真实 `ProjectionSyncService` 上模拟同一教室从 2×3（6 座）切换为 3×4（12 座），验证端侧无需改页面代码的接口契约稳定性：
+
+| 步骤 | 输入 | 预期 |
+| --- | --- | --- |
+| 1 | `B2-E405` 初始布局 v1（2×3，6 座）与应用完整的 `SIMULATED` 帧 | 详情 200，`layoutVersion=1`、6 座坐标与四态准确、`source=SIMULATED`、`latestCaptureTime` 与帧一致 |
+| 2 | 投递 `layout.changed` 到 v2（3×4，12 座） | 同步返回 `APPLIED`；同一接口请求 `layoutVersion=2`、12 座全部 `UNCONFIRMED`、`source/latestCaptureTime/invalid=null` |
+| 3 | 应用 v2 完整 `LIVE` 帧 | 详情 `source=LIVE`、`latestCaptureTime` 更新、12 座四态与坐标匹配新布局 |
+| 4 | 对比三次响应的协议结构与映射 | 详情固定 8 字段、座位固定 4 字段，跨版本字段集合完全一致；每页映射覆盖当前版本全部位置，响应不含任何内部 `posId` |
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=FrontendLayoutCompatibilityAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`；`git diff --check` 通过。
+
+未执行项：真实前端页面渲染、DOM 节点与截图对比“未执行”（本仓库仅有 `frontend/README.md`，无前端源码，且 `frontend/` 不在模块可修改范围）；真实 MySQL/Redis 与浏览器端到端联调“未执行”。本用例仅证明接口协议与状态数据在布局切换前后保持稳定。
+
+### D-NFR-11-T2 源码、配置与接口文档清单核对
+
+`DeliveryChecklistAcceptanceTest` 对交付前清单做静态可复核核对：
+
+| 核对项 | 检查内容 | 结果 |
+| --- | --- | --- |
+| 源码与分层 | `src/main/java/cn/edu/cumt/seatmap` 文件均位于 `api/application/domain/infrastructure` 或 `SeatMapConfiguration`，关键类齐全 | 通过 |
+| 构建与配置 | `pom.xml` Java 21、`-Xlint:all -Werror`；`seatmap.page-ttl` 默认 `PT10M`、`seatmap.layout-recheck` 默认 `PT2S`、`seatmap.service-version` 默认 `dev`、`seatmap.kafka.error-handler-enabled` 默认 `true`、`seatmap.kafka.dlt-module` 默认 `d`、500ms 间隔最多 2 次重试、模块名正则 `[a-z0-9-]{1,16}` | 与 README 一致 |
+| 接口文档 | `contracts/openapi/module-d.yaml` 冻结 4 个操作 `IF_D_01`、`IF_D_02`、`IF_D_03`、`D_API_05`，详情/回放响应结构、座位字段与四态枚举齐全 | 文档条目齐全 |
+| 公共契约 | `contracts/common/` 5 份公共契约存在；`contracts/asyncapi/topics.csv` 含 D 消费组与 `.dlt.<module>` 的 3 个订阅主题 | 与 README 一致 |
+| 数据库迁移 | 仓库内 D 的 3 份冻结迁移及 7 张表建表语句齐全 | 未修改迁移 |
+
+当前基线已实现并装配 IF-D-01（`DetailController`）；IF-D-02、D-API-05、IF-D-03 的代码分别位于待评审分支，不计入当前基线已落地接口。完整 TN-D-011 的独立部署复现（D-NFR-11-T1/T3）仍需授权环境。
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=DeliveryChecklistAcceptanceTest test` 通过（`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`）；全量 `mvn -B -ntp clean verify` 通过（`Tests run: 153, Failures: 0, Errors: 0, Skipped: 0`）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`；`git diff --check` 通过。
+
+未执行项：洁净环境独立部署前端与同步服务（D-NFR-11-T1）、交付检查表外部归档（D-NFR-11-T3）、真实 MySQL/Redis/Kafka 与前端页面核对、CodeArts 测试计划录入均“未执行”。
+
+### D-04-T3 过期警示与选座传参验收（TC-D-005/006/010）
+
+在 D-API-05 与详情快照链路上补充组合验收用例：
+
+- `ExpiryWarningAcceptanceTest`（TC-D-005/010）：采集时间早于当前超过 90 秒时详情返回 `invalid.type=STALE`、`since=过期时刻`、全部座位 `UNCONFIRMED` 且 `FREE=0`，重复读取不延长有效期；采集时刻恰好 90 秒时保持四态且无 `invalid`；发送 `STREAM_LOST` 信号后从应用到详情响应实测 < 1000ms，展示 `invalid` 且全部降级；仅收到恢复信号后 `invalid` 清除但座位仍为 `UNCONFIRMED`，必须收到采集时间晚于恢复信号的新有效帧才恢复四态。
+- `FeedbackContextAcceptanceTest#tcD006SelectingDifferentSeatsRestoresRoomLayoutPositionAndObservationTimeAndClosedRoomHasNoEntry`（TC-D-006）：同一页面选择两个不同 `seatKey` 签发的上下文分别还原对应内部位置、教室、布局版本、真实观测时间与来源；教室不可用时返回 40302 且不签发上下文、不新增签发记录。
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=ExpiryWarningAcceptanceTest,FeedbackContextAcceptanceTest test` 通过 14 项（`ExpiryWarningAcceptanceTest` 1 项、`FeedbackContextAcceptanceTest` 13 项，0 failures/errors/skipped）；全量 `mvn -B -ntp clean verify` 通过 169 项（0 failures/errors/skipped）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`。
+
+未执行项：真实 SSE/前端页面点击、1 秒内展示实测与截图判读、模块 E 反馈页联调、与模块 C 真实服务比对、真实 MySQL/Redis/Kafka、CodeArts 测试计划录入/回写及组长签审均“未执行”。
+
+### D-NFR-08-T1 学生越权操作拒绝验收（D 服务范围）
+
+`StudentAdminAttemptsAcceptanceTest` 验证学生账号调用 D 服务接口：
+
+- 访问非空闲教室详情：IF-D-01 返回 403 与业务码 40302，统一错误信封 `data=null`、无 `X-Page-Id`，资格未通过时不读取布局，记录 `ROOM_UNAVAILABLE` 脱敏审计。
+- 调用管理员历史回放：IF-D-03 返回 403 与业务码 40301，统一错误信封、无 `X-Page-Id`，记录 `FORBIDDEN` 脱敏审计且不触发历史帧/历史布局查询。
+
+执行记录（2026-12-17，本地 Windows）：定向 `mvn -B -ntp -Dtest=StudentAdminAttemptsAcceptanceTest test` 通过 1 项（0 failures/errors/skipped）；全量 `mvn -B -ntp clean verify` 通过 162 项（0 failures/errors/skipped）；SpotBugs 检查 `BugInstance size is 0`、`Error size is 0`。
+
+未执行项：学生账号尝试修改布局/修改监测（属模块 A/B 管理接口，D 仓库无对应实现，需跨模块联调/系统集成环境验证）；真实认证网关与令牌校验、真实 MySQL/Redis 与前端页面越权访问、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-05-T3 TN-D-005 四态一致性验收归档
+
+归档运行编号 `20261217-d-tn-d-005`，本地归档目录 `04-测试/20261217-d-tn-d-005/`，包含 `TN-D-005.md`、三组定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-05-T1 四态切换、乱序与换版 | `test/d-state-consistency` @ `d19b523` | 3 项通过 | 4 座连续 5 帧四态 20/20；重复/乱序覆盖 0 次；换版后旧帧被拒绝 |
+| D-NFR-05-T2 四态正确率与乱序覆盖 | `test/d-four-state-accuracy` @ `775196a` | 1 项通过 | 12 座 4 帧四态 48/48；乱序后保持 48/48；合计 96/96 |
+| D-NFR-05-T4 观测时间、可用数与来源 | `test/d-source-observation` @ `17c9d0c` | 1 项通过 | 5 个场景来源/时间/可用数/四态均 5/5 匹配 |
+
+未执行项：真实模块 C 联调、真实 MySQL/Redis/Kafka、前端页面四态展示与去色辨识、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-06-T3 TN-D-006 失效提示可靠性验收归档
+
+归档运行编号 `20261217-d-tn-d-006`，本地归档目录 `04-测试/20261217-d-tn-d-006/`（含 `TN-D-006.md`、两组定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库）。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-06-T1 失效/恢复信号 | `test/d-invalid-signal` @ `a2f9509` | 6 项通过 | 四类 `monitor.invalid` 均展示 `invalid` 并降级 `UNCONFIRMED`、`FREE=0`；未映射机位保守降级整室；恢复信号后需新有效帧才恢复四态 |
+| D-NFR-06-T2 90 秒边界与 1 秒提示 | `test/d-invalid-latency` @ `a58738a` | 2 项通过 | 恰好 90 秒仍有效；超过 1ms 返回 `STALE` 与过期起点、`FREE=0`；`STREAM_LOST` 应用至详情响应 < 1000ms，连续 5 次读取保持失效提示 |
+
+未执行项：真实 SSE/前端页面 1 秒内提示与截图判读、真实 Kafka/B 服务联调、真实 MySQL/Redis 时延与十间教室并发部署压测、CodeArts 测试计划录入/回写及组长签审均“未执行”。
+
+### D-NFR-04-T3 TN-D-004 映射核查表归档
+
+归档运行编号 `20261217-d-tn-d-004`，本地归档目录 `04-测试/20261217-d-tn-d-004/`（含 `TN-D-004.md`、定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库）。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-04-T2 内部位置映射准确率 | `test/d-mapping-accuracy` @ `19a2f1d` | 1 项通过 | 100 座布局两页期望/实测合计 200/200（100%），错位 0；随机 `seatKey` 与内部 `posId` 一对一，坐标逐座匹配；响应不泄露内部 `posId` |
+
+整体状态：**部分执行**（后端内部位置映射 200/200 通过）。未执行项：前端渲染 DOM 节点逐位置比对（本仓库无前端源码）、选位反查到反馈上下文端到端链路、真实 MySQL/Redis/Kafka 与 A/B/E 联调、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-09-T3 TN-D-009 布局扩展性回归归档
+
+归档运行编号 `20261217-d-tn-d-009`，本地归档目录 `04-测试/20261217-d-tn-d-009/`（含 `TN-D-009.md`、两组定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库）。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-09-T1 两类布局与模拟数据源 | `test/d-layout-extensibility` @ `49cf2d4` | 2 项通过 | `B3-D101`（1×6，6 座）与 `B3-D102`（4×5，20 座）经同一详情/事件链路正确显示与映射；非法容量/行列配置被领域校验拒绝 |
+| D-NFR-09-T2 布局热切换端侧兼容性 | `test/d-layout-hot-switch` @ `1c56a2d` | 1 项通过 | v1（2×3，6 座）→ v2（3×4，12 座）切换后同一接口字段结构一致；v2 初始全 `UNCONFIRMED`，`LIVE` 帧后四态/来源/时间正确；映射覆盖新布局且不泄露 `posId` |
+
+整体状态：**部分执行**（后端布局扩展与热切换回归通过）。未执行项：D-NFR-09-T4 双实例吞吐对比、真实前端页面渲染、真实 A/MySQL/Redis/Kafka 联调、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-08-T3 TN-D-008 权限测试日志归档
+
+归档运行编号 `20261217-d-tn-d-008`，本地归档目录 `04-测试/20261217-d-tn-d-008/`（含 `TN-D-008.md`、两组定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库）。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| 学生越权/无资格详情拒绝 | `test/d-unauthorized-denial` @ `673153a` | 1 项通过 | 7 类越权/无资格/过期/伪造身份头场景 7/7 被拒绝（100%），统一错误信封 `data=null`、无 `X-Page-Id`、无标识泄露、不读布局/不签发映射并记录脱敏审计；授权学生正向对照 200 |
+| 管理员回放角色/教室范围校验 | `feat/d-replay` @ `f7490e1` | 1 项通过 | 非管理员/越范围角色被拒绝并写 `SECURITY_DENIED` 审计，合法管理员回放可用 |
+
+整体状态：**部分执行**（D 详情与回放接口权限拦截通过）。未执行项：学生尝试修改布局/监测（A/B 管理接口不在本服务可测范围）、真实认证网关与令牌校验联调、真实 MySQL 审计写入与前端页面越权访问、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-11-T3 TN-D-011 交付检查表归档
+
+归档运行编号 `20261217-d-tn-d-011`，本地归档目录 `04-测试/20261217-d-tn-d-011/`（含 `TN-D-011.md`、定向 Maven 原始日志、Surefire 报告与 SHA-256 清单；本地归档文件不提交到本仓库）。
+
+| 用例组 | 分支与提交 | 定向结果 | 核验指标 |
+| --- | --- | --- | --- |
+| D-NFR-11-T2 源码/配置/接口文档清单核对 | `test/d-delivery-checklist` @ `ffa10ac` | 1 项通过 | 源码分层与关键类、`pom.xml` Java 21/`-Xlint:all -Werror`、配置默认值与 README 一致、OpenAPI 4 操作/字段/四态枚举、公共契约 5 文件、3 个 D 订阅主题与 DLT 规则、3 份冻结迁移/7 张表均核对通过 |
+
+整体状态：**部分执行**（T2 清单核对通过）。未执行项：D-NFR-11-T1 洁净环境复现前端与同步服务独立部署（无前端源码、无独立部署主程序/清单）、真实 MySQL/Redis/Kafka 部署联调、CodeArts 测试计划录入及组长签审均“未执行”。
+
+### D-NFR-01-T3 TN-D-001 前端性能报告归档
+
+归档运行编号 `20261217-d-tn-d-001`，本地归档目录 `04-测试/20261217-d-tn-d-001/TN-D-001.md`（本地归档文件不提交到本仓库）。
+
+| 用例组 | 计划检查内容 | 实际结果 | 原始数据 |
+| --- | --- | --- | --- |
+| D-NFR-01-T1 固定桌面/移动浏览器热缓存加载 100 座详情 | 记录浏览器首屏性能轨迹 | 未执行 | 无 |
+| D-NFR-01-T2 采集首屏与详情接口耗时 | 首屏 P95 ≤ 500 ms、详情接口 P95 ≤ 200 ms | 未执行 | 无 |
+
+整体状态：**BLOCKED / 未执行**（无前端源码及授权性能环境，按 `tests/performance/README.md` 不在本地执行性能压测、不把设计容量当实测结果；不宣称 TN-D-001 通过）。
+
+### D-NFR-02-T3 TN-D-002 同步日志归档
+
+归档运行编号 `20261217-d-tn-d-002`，本地归档目录 `04-测试/20261217-d-tn-d-002/TN-D-002.md`（本地归档文件不提交到本仓库）。
+
+| 用例组 | 计划检查内容 | 实际结果 | 原始数据 |
+| --- | --- | --- | --- |
+| D-NFR-02-T1 B 状态输出与前端虚拟座位渲染时间戳 | 按同帧配对 B 发布与渲染时刻 | 未执行 | 无 |
+| D-NFR-02-T2 统计差值核验同步 P95 ≤ 1 秒 | B 发布至渲染 P95 ≤ 1 秒 | 未执行 | 无 |
+
+整体状态：**BLOCKED / 未执行**（无前端源码、无真实 B 状态流及授权性能环境，不将本地测试耗时当作 P95 实测结果；不宣称 TN-D-002 通过）。
+
+### D-NFR-03-T3 TN-D-003 全链路报告归档
+
+归档运行编号 `20261217-d-tn-d-003`，本地归档目录 `04-测试/20261217-d-tn-d-003/TN-D-003.md`（本地归档文件不提交到本仓库）。
+
+| 用例组 | 计划检查内容 | 实际结果 | 原始数据 |
+| --- | --- | --- | --- |
+| D-NFR-03-T1 即时态与第二次入座采样帧至前端渲染全链路打点 | 保留采集、发布、渲染时刻 | 未执行 | 无 |
+| D-NFR-03-T2 分组核验 P95 ≤ 4 秒 | 空闲/物品占座从即时采样起算、入座从第二次有效采样起算 | 未执行 | 无 |
+
+整体状态：**BLOCKED / 未执行**（无前端源码、无真实 B/A 采样流及授权性能环境，不在本地以替代耗时充当 P95 实测结果；不宣称 TN-D-003 通过）。
+
+### D-NFR-07-T3 TN-D-007 可用性记录归档
+
+归档运行编号 `20261217-d-tn-d-007`，本地归档目录 `04-测试/20261217-d-tn-d-007/TN-D-007.md`（本地归档文件不提交到本仓库）。
+
+| 用例组 | 计划检查内容 | 实际结果 | 原始数据 |
+| --- | --- | --- | --- |
+| D-NFR-07-T1 反馈任务路径 | 设计界面草图或接口约定并评审 | 未执行 | 无 |
+| D-NFR-07-T2 操作点击次数 | 详情选位到 E 反馈提交页 ≤ 3 次点击 | 未执行 | 无 |
+| D-NFR-07-T4 三态显示四态截图 | 正常、红绿色觉障碍、灰度显示逐态判读 | 未执行 | 无 |
+
+整体状态：**BLOCKED / 未执行**（无前端源码、无浏览器与人工辨识环境，不宣称 TN-D-007 通过）。
+
+### D-NFR-10-T3 TN-D-010 压测分项报告归档
+
+归档运行编号 `20261217-d-tn-d-010`，本地归档目录 `04-测试/20261217-d-tn-d-010/TN-D-010.md`（本地归档文件不提交到本仓库）。
+
+| 用例组 | 计划检查内容 | 实际结果 | 原始数据 |
+| --- | --- | --- | --- |
+| D-NFR-10-T1 30000 QPS 分期压测 | 首轮纯查询/业务链路，二期叠加十路视频混合压测 | 未执行 | 无 |
+| D-NFR-10-T2 详情接口分项指标 | 详情 P95 ≤ 200 ms、成功率 ≥ 99.9% | 未执行 | 无 |
+
+整体状态：**BLOCKED / 未执行**（按 `tests/performance/README.md` 性能测试仅在授权环境执行，缺少独立负载机、100 室 × 100 座数据与持续 30 分钟压测环境；不宣称 TN-D-010 通过）。
+
+### D-NFR-07-T1 学生座位反馈任务路径与接口约定（待组内评审）
+
+目标：学生从详情页点选具体座位到进入 E 反馈页不超过 2 次点击、到 E 反馈页实际提交不超过 3 次点击，链路不泄露内部位置编号。
+
+| 步骤 | 学生操作 / 点击计数 | 调用与数据 | 预期页面行为 |
+| --- | --- | --- | --- |
+| 1 | 从 C 查询/推荐进入详情页 | `GET /api/v1/seatmap/rooms/{roomId}?date=&slot=`（IF-D-01） | 展示无编号座位（`seatKey/x/y/displayState`）与公告时段、来源、最新采集时间；失效提示存在时展示不可用标识 |
+| 2 | 点击目标座位（第 1 次点击） | 读取当前页 `seatKey` 与 `layoutVersion`；`restricted=true` 显示暂停推荐安全提示 | 选中该座位并保留教室、布局版本、真实观测时间；闭室或资格失效时页面无反馈入口 |
+| 3 | 点击“反馈此座位”（第 2 次点击） | `POST /api/v1/seatmap/rooms/{roomId}/feedback-contexts`（D-API-05），携带 `X-Page-Id`、`Idempotency-Key` 与请求体 `{seatKey, layoutVersion}` | D 复核本人/会话/页面/资格/布局与临时键，返回 `ctx` 与 `expiresAt`（AEAD 密文，默认 10 分钟有效）；无有效观测时 `observedAt=null` 仍允许反馈损坏或设施故障 |
+| 4 | 跳转 E 反馈页（进入反馈页累计 2 次点击），在 E 页面点击提交（第 3 次点击，实际提交累计 3 次） | `GET /feedback/new?ctx=<opaque>`（IF-D-04），由 E 的 UI-23 接手调用 IF-E-01 | 页面文案、日志、埋点不记录、不展示完整 `ctx`（密文仍是 E 接口接受的完整凭据）；访问日志对查询参数脱敏，排查问题使用 `traceId`；URL/页面不展示内部 `posId` 或令牌明文 |
+
+边界约定：页面刷新、换版、闭室或会话失效后必须重新读取详情或重新签发，旧 `ctx` 不可复用；D 只签发反馈上下文，不新增反馈提交接口。点击计数分开验收：进入反馈页终点为第 2 次点击，实际提交终点为 E 页面提交按钮（累计第 3 次点击）。本节为 D-NFR-07-T1 设计输入，待组内/前端评审确认后用于实现与点击计数验收。
+
+验证说明：本 PR 仅修改模块 README，未在本分支运行代码测试；此前记录的 153 项 Maven 验证来自隔离前原验证提交 `85825db8fdfcad3b790f180cc94e6c294d770088`，不作为本分支独立运行结果。
+
+### D-02-T1 四态图例与色彩/文字设计约定（待前端评审）
+
+面向 UI-21 四态图例（对应 `displayState` 枚举，不新增接口字段）；设计原则为**颜色不是唯一区分手段**，同时提供文字、图标/图案与无障碍名称，覆盖正常、红绿色觉障碍与灰度显示：
+
+| displayState | 页面含义 | 建议主色（可微调） | 文字标签 | 图标/图案补充 | 灰度/色觉障碍可辨依据 |
+| --- | --- | --- | --- | --- | --- |
+| `FREE` | 空闲 | 绿色 `#2E7D32` | 空闲 | 实心圆 + 实心填充 | 文字“空闲”+ 实心图案；与 `UNCONFIRMED` 虚线/灰色区分 |
+| `OCCUPIED` | 有人就座 | 红色 `#C62828` | 有人 | 实心方块 + 斜线纹理 | 文字“有人”+ 斜线纹理，不依赖红绿差异 |
+| `RESERVED_BY_ITEM` | 物品占座 | 琥珀色 `#B26A00` | 物品占座 | 菱形 + 点状纹理 | 文字“物品占座”+ 点状纹理，与空闲/有人形状不同 |
+| `UNCONFIRMED` | 暂未确认 | 灰色 `#6B7280` | 暂未确认 | 问号/虚线边框 | 文字“暂未确认”+ 虚线框，不计作可用 |
+
+约束：图例与座位节点同时展示文字或图标，并提供可访问名称（`aria-label`）与键盘焦点；文字与背景对比度建议 ≥ 4.5:1；图例在座位图附近固定展示，触控目标 ≥ 44px。E 的限制标记（`restricted=true`）以独立角标/锁形图标与“暂停推荐”文案叠加，不改写 B 的四态结论；`restricted` 缺失时展示“限制信息不可用”提示并停止宣称可用。无编号约束沿用 D-03：图例与 DOM 不出现内部位置编号。本节为 D-02-T1 设计输入，待前端/组内评审确认后作为组件实现与截图判读依据。
+
+### SYS-NFR-11 / TN-SYS-011 系统交互与易用性联合验收记录
+
+归档运行编号 `20261217-tn-sys-011`，本地归档目录 `04-测试/20261217-tn-sys-011/TN-SYS-011.md`（本地归档文件不提交到本仓库）。
+
+| 核验项 | 计划检查内容 | 实际结果 |
+| --- | --- | --- |
+| 无编号四态图例 | 座位图无内部位置编号，普通/红绿色觉障碍/灰度下均可区分四态 | 未执行 |
+| ≤3 次点击反馈 | 详情发起具体座位反馈至 E 提交页 ≤3 次点击 | 未执行 |
+| 禁入提示 | 非开放/关闭教室禁入与强制退出提示 | 未执行 |
+| 语音/Agent 异常回退 | 转写异常可澄清或返回普通筛选 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**（无前端源码，需 D 牵头与 C/E/认证网关联合联调；不宣称 TN-SYS-011 通过）。
+
+## 本地验证
+
+在本目录使用 JDK 21 和 Maven 3.9 执行 `mvn clean verify`。
+
+### D-NFR-04-T1 布局坐标与渲染节点比对记录
+
+- 后端坐标与位置映射比对证据：PR #197（100 座布局两页合计 200/200 坐标/映射一致，错位 0，响应不泄露内部 `posId`）与 PR #205（v1 2×3 6 座→v2 3×4 12 座热切换后坐标与 8/4 字段结构一致）；本地归档见 PR #218 / `04-测试/20261217-d-tn-d-004/TN-D-004.md`。
+- 前端真实 DOM 渲染节点逐位置比对因仓库无前端源码（`frontend/` 仅 README）且不在模块可修改范围，**未执行**；本记录不宣称前端节点比对通过。
+
+### D-NFR-01-T1 在固定桌面/移动浏览器热缓存环境加载 100 座位教室详情 验收状态记录
+
+- CodeArts 任务：`TASK-71279215`；关联 Issue：#250；Story：`STORY-71277553`；需求与测试：NFR-D-001 / TN-D-001
+- 关联归档报告 PR：#228（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+验收环境与样本约定（计划，尚未执行，待前端与性能评审确认）：
+- 桌面浏览器：Chrome 稳定版 ≥ 120，桌面视口 1440×900（记录实际完整版本号与操作系统）。
+- 移动浏览器：Android Chrome 稳定版 ≥ 120 与 iOS Safari ≥ 17，移动视口 390×844（记录实际完整版本号与设备型号）。
+- 热缓存预热：正式计时前先完成同源静态资源加载与至少一次 IF-D-01 请求，使浏览器缓存、HTTP 连接及服务端连接池进入热态；预热请求不计入首屏与接口耗时统计。
+- 100 座样本：固定单教室 100 座（10×10）布局 v1 与固定 B 观测/资格夹具，记录 layoutVersion、数据生成脚本摘要与缓存策略，供 D-NFR-01-T3 归档报告复用。
+
+### D-NFR-01-T2 采集首屏与详情接口耗时核验首屏 P95≤500ms 且接口 P95≤200ms 验收状态记录
+
+- CodeArts 任务：`TASK-71279216`；关联 Issue：#251；Story：`STORY-71277553`；需求与测试：NFR-D-001 / TN-D-001
+- 关联归档报告 PR：#228（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+验收环境与样本约定（计划，尚未执行，待前端与性能评审确认）：
+- 桌面浏览器：Chrome 稳定版 ≥ 120，桌面视口 1440×900（记录实际完整版本号与操作系统）。
+- 移动浏览器：Android Chrome 稳定版 ≥ 120 与 iOS Safari ≥ 17，移动视口 390×844（记录实际完整版本号与设备型号）。
+- 热缓存预热：正式计时前先完成同源静态资源加载与至少一次 IF-D-01 请求，使浏览器缓存、HTTP 连接及服务端连接池进入热态；预热请求不计入首屏与接口耗时统计。
+- 100 座样本：固定单教室 100 座（10×10）布局 v1 与固定 B 观测/资格夹具，记录 layoutVersion、数据生成脚本摘要与缓存策略，供 D-NFR-01-T3 归档报告复用。
+
+### D-NFR-02-T1 记录模块B状态输出与前端虚拟座位渲染时间戳 验收状态记录
+
+- CodeArts 任务：`TASK-71279218`；关联 Issue：#252；Story：`STORY-71277554`；需求与测试：NFR-D-002 / TN-D-002
+- 关联归档报告 PR：#230（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-02-T2 统计差值核验同步P95≤1秒 验收状态记录
+
+- CodeArts 任务：`TASK-71279219`；关联 Issue：#253；Story：`STORY-71277554`；需求与测试：NFR-D-002 / TN-D-002
+- 关联归档报告 PR：#230（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-03-T1 打通即时状态与第二次入座采样帧至前端渲染全链路打点 验收状态记录
+
+- CodeArts 任务：`TASK-71279221`；关联 Issue：#254；Story：`STORY-71277555`；需求与测试：NFR-D-003 / TN-D-003
+- 关联归档报告 PR：#232（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-03-T2 分别测量即时态及第二次入座观测至渲染延迟核验 P95≤4秒 验收状态记录
+
+- CodeArts 任务：`TASK-71279222`；关联 Issue：#255；Story：`STORY-71277555`；需求与测试：NFR-D-003 / TN-D-003
+- 关联归档报告 PR：#232（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-07-T2 统计操作点击次数（≤3次） 验收状态记录
+
+- CodeArts 任务：`TASK-71279235`；关联 Issue：#257；Story：`STORY-71277559`；需求与测试：NFR-D-007 / TN-D-007
+- 关联归档报告 PR：#234（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 前端页面完成交互/截图环境准备 | 页面、浏览器与人工判读环境就绪 | 未执行 |
+| 2 | 按任务要求统计点击次数或生成三态截图并逐态判读 | 记录真实点击序列或截图判读结果 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：本仓库无前端源码与浏览器/人工辨识环境，需 UI-21 与模块 E 联调后执行。
+
+### D-NFR-07-T4 生成正常、红绿色觉障碍、灰度三种显示的四态截图并逐态判读 验收状态记录
+
+- CodeArts 任务：`TASK-71279237`；关联 Issue：#258；Story：`STORY-71277559`；需求与测试：NFR-D-007 / TN-D-007
+- 关联归档报告 PR：#234（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 前端页面完成交互/截图环境准备 | 页面、浏览器与人工判读环境就绪 | 未执行 |
+| 2 | 按任务要求统计点击次数或生成三态截图并逐态判读 | 记录真实点击序列或截图判读结果 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：本仓库无前端源码与浏览器/人工辨识环境，需 UI-21 与模块 E 联调后执行。
+
+### D-NFR-09-T4 对比1个与2个服务实例的详情查询吞吐 验收状态记录
+
+- CodeArts 任务：`TASK-71279244`；关联 Issue：#259；Story：`STORY-71277561`；需求与测试：NFR-D-009 / TN-D-009
+- 关联归档报告 PR：#220（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-10-T1 参与 30000 QPS 分期压测（首轮纯查询/业务链路，二期叠加十路视频） 验收状态记录
+
+- CodeArts 任务：`TASK-71279245`；关联 Issue：#260；Story：`STORY-71277562`；需求与测试：NFR-D-010 / TN-D-010
+- 关联归档报告 PR：#236（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-10-T2 统计教室座位详情接口核验 P95≤200ms 且成功率≥99.9% 验收状态记录
+
+- CodeArts 任务：`TASK-71279246`；关联 Issue：#261；Story：`STORY-71277562`；需求与测试：NFR-D-010 / TN-D-010
+- 关联归档报告 PR：#236（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 准备固定数据、时钟与 100 座/多室测试数据 | 数据与版本固定可复核 | 未执行 |
+| 2 | 在授权/真实环境执行压测或渲染采样 | 按需求核验指标并留存原始日志 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：无前端源码/授权性能与负载环境，按 `tests/performance/README.md` 性能测试仅在设计评审与资源预算审批通过后的授权环境执行，不将设计容量或本地单测耗时当作实测结果。
+
+### D-NFR-11-T1 复现数字孪生前端与同步服务独立部署 验收状态记录
+
+- CodeArts 任务：`TASK-71279248`；关联 Issue：#262；Story：`STORY-71277563`；需求与测试：NFR-D-011 / TN-D-011
+- 关联归档报告 PR：#224（归档结论已在仓库 README 记录；本地原始归档未提交）
+
+| 步骤 | 内容 | 预期结果 | 实际结果 |
+| --- | --- | --- | --- |
+| 1 | 洁净环境准备前端与同步服务部署清单 | 构建版本、健康检查与交付清单可复核 | 未执行 |
+| 2 | 按说明独立部署并验证 | 独立复现服务启动与接口可用 | 未执行 |
+
+整体状态：**BLOCKED / 未执行**。未执行：本仓库无前端源码、无独立部署主程序/部署清单（`deploy/` 仅说明文档且不在模块可修改范围）。
