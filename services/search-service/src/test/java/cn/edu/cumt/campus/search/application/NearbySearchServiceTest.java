@@ -762,6 +762,150 @@ class NearbySearchServiceTest {
         assertTrue(result.degradeReason().contains("NO_LIVE_STATE"));
     }
 
+    @Test
+    void expiredMeasuredFreeSeatsAreDegradedForSameSessionOnSameDayForecast() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z"); // 10:00 Asia/Shanghai
+        MutableClock clock = new MutableClock(base);
+        properties.getCache().setMonitorTtlSeconds(0);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(),
+                (roomId, date, slot, trace) -> sufficientTideSamples(), clock);
+        prepareForecastFixture(base);
+        monitor.freeSeats.put("J1-101", 5); // B 最新帧采于 10:00，此后停止更新
+        monitor.captureTime = base;
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(base.plusSeconds(3600), CAMPUS); // 11:00
+
+        NearbyResult first = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-forecast-same"), TRACE);
+        assertEquals("SAME_DAY", first.items().get(0).horizon());
+        assertEquals(5, first.items().get(0).freeSeatNow());
+
+        clock.set(base.plusSeconds(120)); // 10:02，已超过采集 10:00 + freshThreshold 90s
+        NearbyResult second = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-forecast-same"), TRACE);
+
+        assertEquals("SAME_DAY", second.items().get(0).horizon());
+        assertEquals(null, second.items().get(0).freeSeatNow(), "同日远期会话命中不得重放过期实测空座");
+        assertEquals("FORECAST", second.items().get(0).basis());
+        assertEquals(6, second.items().get(0).freeSeatLow(), "过期实测降级后仍保留有效历史预测区间");
+        assertEquals(11, second.items().get(0).freeSeatHigh());
+        assertEquals("HIGH", second.items().get(0).seatProbability());
+        assertTrue(second.degradeReason().contains("NO_LIVE_STATE"));
+        assertEquals(base.plusSeconds(120), second.generatedAt().toInstant(), "过期后必须重新计算而非会话重放");
+        assertFalse(first.recommendId().equals(second.recommendId()));
+    }
+
+    @Test
+    void expiredMeasuredFreeSeatsAreDegradedForNewSessionHittingSharedForecastCache() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z");
+        MutableClock clock = new MutableClock(base);
+        properties.getCache().setMonitorTtlSeconds(0);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(),
+                (roomId, date, slot, trace) -> sufficientTideSamples(), clock);
+        prepareForecastFixture(base);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.captureTime = base;
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(base.plusSeconds(3600), CAMPUS);
+
+        NearbyResult first = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-shared-first"), TRACE);
+        assertEquals(5, first.items().get(0).freeSeatNow());
+
+        clock.set(base.plusSeconds(120));
+        NearbyResult second = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-shared-second"), TRACE);
+
+        assertEquals("SAME_DAY", second.items().get(0).horizon());
+        assertEquals(null, second.items().get(0).freeSeatNow(), "新会话命中共享缓存时不得返回过期实测空座");
+        assertEquals("FORECAST", second.items().get(0).basis());
+        assertEquals(6, second.items().get(0).freeSeatLow());
+        assertEquals(11, second.items().get(0).freeSeatHigh());
+        assertEquals("HIGH", second.items().get(0).seatProbability());
+        assertTrue(second.degradeReason().contains("NO_LIVE_STATE"));
+        assertEquals(base.plusSeconds(120), second.generatedAt().toInstant(), "共享远期缓存过期后必须刷新重算");
+    }
+
+    @Test
+    void expiredMeasuredFreeSeatsRefreshWhenMonitorDeliversNewFreshFrame() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z");
+        MutableClock clock = new MutableClock(base);
+        properties.getCache().setMonitorTtlSeconds(0);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(), clock);
+        prepareForecastFixture(base);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.captureTime = base;
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(base.plusSeconds(3600), CAMPUS);
+        service.query(new NearbyQuery("D1", arriveAt, null, false, "anon-refresh-forecast"), TRACE);
+
+        clock.set(base.plusSeconds(120));
+        monitor.captureTime = base.plusSeconds(120);
+        monitor.freeSeats.put("J1-101", 3);
+        NearbyResult refreshed = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-refresh-forecast"), TRACE);
+
+        assertEquals(3, refreshed.items().get(0).freeSeatNow(), "过期后若 B 有新帧应刷新实测空座");
+        assertEquals("SAME_DAY", refreshed.items().get(0).horizon());
+        assertEquals("FORECAST", refreshed.items().get(0).basis());
+        assertFalse(refreshed.degradeReason().contains("NO_LIVE_STATE"));
+    }
+
+    @Test
+    void sameSessionReevaluatesHorizonWhenArrivalMovesFrom31To29Minutes() {
+        Instant base = Instant.parse("2026-12-17T02:00:00Z"); // 10:00 Asia/Shanghai
+        Instant firstNow = base.plusSeconds(29 * 60 + 40); // 10:29:40，距 11:00 为 30m20s -> SAME_DAY
+        Instant secondNow = base.plusSeconds(30 * 60 + 50); // 10:30:50，距 11:00 为 29m10s -> REALTIME
+        MutableClock clock = new MutableClock(firstNow);
+        properties.getCache().setMonitorTtlSeconds(0);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(), clock);
+        prepareForecastFixture(firstNow);
+        monitor.freeSeats.put("J1-101", 5);
+        monitor.captureTime = firstNow;
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(base.plusSeconds(3600), CAMPUS);
+
+        NearbyResult first = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-horizon-boundary"), TRACE);
+        assertEquals("SAME_DAY", first.items().get(0).horizon());
+        assertEquals(5, first.items().get(0).freeSeatNow());
+
+        // 第二次请求时采集帧仍有效（10:29:40 + 90s = 10:31:10），旧会话快照也未过 expiresAt/validUntil，
+        // 但预测期已从 SAME_DAY 跨入 REALTIME，同一会话不得重放旧预测期结果。
+        clock.set(secondNow);
+        NearbyResult second = service.query(
+                new NearbyQuery("D1", arriveAt, null, false, "anon-horizon-boundary"), TRACE);
+
+        assertEquals("REALTIME", second.items().get(0).horizon(), "同一会话跨预测期边界必须重新判定预测期");
+        assertEquals("MEASURED", second.items().get(0).basis());
+        assertEquals(5, second.items().get(0).freeSeatNow());
+        assertEquals(secondNow, second.generatedAt().toInstant());
+        assertFalse(first.recommendId().equals(second.recommendId()));
+    }
+
+    private void prepareForecastFixture(Instant matrixTime) {
+        resource.buildings = List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教一", "TEACHING"));
+        store.replace(matrix(matrixTime,
+                List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
+                        geo("J1", "教一", "TEACHING", 117.01, 34.00)),
+                Map.of(
+                        key("D1", "J1", TravelMode.WALK), leg(300, TravelTimeSource.ROUTE),
+                        key("D1", "J1", TravelMode.RIDE), leg(180, TravelTimeSource.ROUTE))));
+        resource.snapshot = new EligibilitySnapshot(
+                List.of(room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
+        resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
+    }
+
+    private static List<RoomTideSample> sufficientTideSamples() {
+        List<RoomTideSample> samples = new ArrayList<>();
+        for (int day = 1; day <= 10; day++) {
+            samples.add(new RoomTideSample(LocalDate.of(2026, 11, day), true, 60, 0, day + 3));
+        }
+        return samples;
+    }
+
     private static OpeningSlotMapping fullDayMapping() {
         Map<String, String> map = new LinkedHashMap<>();
         map.put("S3", "3-4");

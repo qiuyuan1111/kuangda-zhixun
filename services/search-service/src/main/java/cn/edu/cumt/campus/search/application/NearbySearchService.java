@@ -281,15 +281,19 @@ public class NearbySearchService {
         String anonymousHash = sha256(query.anonymousSessionId() == null ? "" : query.anonymousSessionId());
         // 会话幂等键不再包含固定 30 min 分桶：由会话快照 createdAt 起 30 min 滑动窗口 + 结果有效期/有效时限判定，
         // 避免同一结果未过期时跨分桶边界被重算并签发新 recommendId（IF-C-04 同参数重复 GET 返回原推荐结果）。
-        String sessionKey = "sess|v2|" + anonymousHash + "|" + requestHash + "|" + versionVector;
-
         Instant cacheCheckNow = clock.instant();
+        String referenceHorizon = horizon(referenceArrivalInstant, cacheCheckNow);
+        // 会话键纳入参考到达预测期：同一会话的查询从远期（31 min）跨入实时（29 min）时，
+        // 不得直接重放旧预测期结果，必须按当前预测期重新判定与计算。
+        String sessionKey = "sess|v2|" + anonymousHash + "|" + requestHash + "|" + versionVector
+                + "|horizon=" + referenceHorizon;
+
         Optional<CachedSessionResult> sessionHit = nearbySessionCache.get(sessionKey);
         if (sessionHit.isPresent() && isSessionReplayValid(sessionHit.get(), cacheCheckNow)) {
             return sessionHit.get().result();
         }
 
-        boolean realtime = "REALTIME".equals(horizon(referenceArrivalInstant, cacheCheckNow));
+        boolean realtime = "REALTIME".equals(referenceHorizon);
         ProjectionCache<String, CachedNearbySnapshot> freshCache = realtime ? nearbyNearCache : nearbyFarCache;
         Optional<CachedNearbySnapshot> baseHit = freshCache.get(baseKey);
         if (baseHit.isPresent()) {
@@ -776,7 +780,9 @@ List<RoomTideSample> history = loadRoomHistory(
                 : Math.max(1, nearby.getFreshDayExpiresSeconds());
         OffsetDateTime expiresAt = generated.plusSeconds(expiresSeconds).atZone(CAMPUS_ZONE).toOffsetDateTime();
         Instant validUntil = generated.plusSeconds(expiresSeconds);
-        if ("REALTIME".equals(horizonForExpiry) && earliestCapture != null) {
+        if (earliestCapture != null) {
+            // 任何预测期只要包含实测空座，缓存/会话重放的有效时限都必须同时受 B 采集时刻 +
+            // freshThreshold 约束，否则远期查询会把过期实测值当作当前值跨缓存命中路径返回。
             Instant freshUntil = earliestCapture.plus(freshThreshold);
             if (freshUntil.isBefore(validUntil)) {
                 validUntil = freshUntil;
