@@ -1,0 +1,269 @@
+package cn.edu.cumt.campus.governance.infrastructure.persistence;
+
+import cn.edu.cumt.campus.governance.domain.ReportIdempotency;
+import cn.edu.cumt.campus.governance.domain.ReportTask;
+import cn.edu.cumt.campus.governance.domain.port.ReportRepository;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+
+@Repository
+public class JdbcReportRepository implements ReportRepository {
+
+    private static final Set<String> TICKET_GROUP_COLUMNS = Set.of("ticket_status", "problem_type");
+    private static final Set<String> HEALTH_GROUP_COLUMNS = Set.of("status", "source_module", "health_type");
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public JdbcReportRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Override
+    public Optional<ReportTask> findById(String reportId) {
+        List<ReportTask> rows = jdbcTemplate.query("""
+                        SELECT report_id, requester_id, report_scope, template_version, status, snapshot_at,
+                               object_key, file_hash, error_message, created_at, started_at, finished_at, version
+                        FROM report_task
+                        WHERE report_id = ?
+                        """,
+                (rs, rowNum) -> new ReportTask(
+                        rs.getString("report_id"),
+                        rs.getString("requester_id"),
+                        rs.getString("report_scope"),
+                        rs.getString("template_version"),
+                        rs.getString("status"),
+                        instant(rs, "snapshot_at"),
+                        rs.getString("object_key"),
+                        rs.getString("file_hash"),
+                        rs.getString("error_message"),
+                        instant(rs, "created_at"),
+                        instant(rs, "started_at"),
+                        instant(rs, "finished_at"),
+                        rs.getLong("version")),
+                reportId);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public void insertTask(ReportTask task) {
+        jdbcTemplate.update("""
+                        INSERT INTO report_task
+                            (report_id, requester_id, report_scope, template_version, status, snapshot_at,
+                             object_key, file_hash, error_message, created_at, started_at, finished_at, version)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                ps -> {
+                    ps.setString(1, task.reportId());
+                    ps.setString(2, task.requesterId());
+                    ps.setString(3, task.reportScopeJson());
+                    ps.setString(4, task.templateVersion());
+                    ps.setString(5, task.status());
+                    setNullableInstant(ps, 6, task.snapshotAt());
+                    setNullableString(ps, 7, task.objectKey());
+                    setNullableString(ps, 8, task.fileHash());
+                    setNullableString(ps, 9, task.errorMessage());
+                    setInstant(ps, 10, task.createdAt());
+                    setNullableInstant(ps, 11, task.startedAt());
+                    setNullableInstant(ps, 12, task.finishedAt());
+                    ps.setLong(13, task.version());
+                });
+    }
+
+    @Override
+    public void insertSnapshot(
+            String reportId,
+            Instant snapshotAt,
+            String statisticsJson,
+            String sourceRecordsJson,
+            String missingDataNotesJson,
+            String snapshotHash,
+            Instant createdAt
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO report_snapshot
+                            (report_id, snapshot_at, statistics, source_records, missing_data_notes,
+                             snapshot_hash, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                reportId,
+                toUtcDateTime(snapshotAt),
+                statisticsJson,
+                sourceRecordsJson,
+                missingDataNotesJson,
+                snapshotHash,
+                toUtcDateTime(createdAt));
+    }
+
+    @Override
+    public Optional<ReportIdempotency> findIdempotency(String callerId, String operation, String idempotencyKey) {
+        List<ReportIdempotency> rows = jdbcTemplate.query("""
+                        SELECT request_hash, response_data
+                        FROM idempotency_record
+                        WHERE caller_id = ? AND operation = ? AND idempotency_key = ?
+                        """,
+                (rs, rowNum) -> new ReportIdempotency(
+                        rs.getString("request_hash"),
+                        rs.getString("response_data")),
+                callerId, operation, idempotencyKey);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public void insertIdempotency(
+            String callerId,
+            String operation,
+            String idempotencyKey,
+            String requestHash,
+            String responseJson,
+            Instant createdAt
+    ) {
+        jdbcTemplate.update("""
+                        INSERT INTO idempotency_record
+                            (caller_id, operation, idempotency_key, request_hash, response_data, created_at, expires_at)
+                        VALUES (?, ?, ?, ?, ?, ?, NULL)
+                        """,
+                callerId, operation, idempotencyKey, requestHash, responseJson, toUtcDateTime(createdAt));
+    }
+
+    @Override
+    public long countTickets(Instant from, Instant to, String roomId) {
+        return count("feedback_ticket", "created_at", from, to, roomId);
+    }
+
+    @Override
+    public Map<String, Long> countTicketsBy(String column, Instant from, Instant to, String roomId) {
+        if (!TICKET_GROUP_COLUMNS.contains(column)) {
+            throw new IllegalArgumentException("invalid ticket group column");
+        }
+        return groupCount("feedback_ticket", column, "created_at", from, to, roomId);
+    }
+
+    @Override
+    public List<String> findTicketNumbers(Instant from, Instant to, String roomId) {
+        return findIds("feedback_ticket", "ticket_no", "created_at", from, to, roomId);
+    }
+
+    @Override
+    public long countHealthEvents(Instant from, Instant to, String roomId) {
+        return count("health_event", "occurred_at", from, to, roomId);
+    }
+
+    @Override
+    public Map<String, Long> countHealthEventsBy(String column, Instant from, Instant to, String roomId) {
+        if (!HEALTH_GROUP_COLUMNS.contains(column)) {
+            throw new IllegalArgumentException("invalid health group column");
+        }
+        return groupCount("health_event", column, "occurred_at", from, to, roomId);
+    }
+
+    @Override
+    public List<String> findHealthEventIds(Instant from, Instant to, String roomId) {
+        return findIds("health_event", "event_id", "occurred_at", from, to, roomId);
+    }
+
+    private long count(String table, String timeColumn, Instant from, Instant to, String roomId) {
+        List<Object> args = new ArrayList<>();
+        String where = filter(timeColumn, from, to, roomId, args);
+        Long value = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + table + where, Long.class, args.toArray());
+        return value == null ? 0L : value;
+    }
+
+    private Map<String, Long> groupCount(
+            String table,
+            String groupColumn,
+            String timeColumn,
+            Instant from,
+            Instant to,
+            String roomId
+    ) {
+        List<Object> args = new ArrayList<>();
+        String where = filter(timeColumn, from, to, roomId, args);
+        Map<String, Long> result = new TreeMap<>();
+        jdbcTemplate.query(
+                "SELECT " + groupColumn + " AS k, COUNT(*) AS c FROM " + table + where
+                        + " GROUP BY " + groupColumn + " ORDER BY " + groupColumn,
+                rs -> {
+                    result.put(rs.getString("k"), rs.getLong("c"));
+                },
+                args.toArray());
+        return result;
+    }
+
+    private List<String> findIds(
+            String table,
+            String idColumn,
+            String timeColumn,
+            Instant from,
+            Instant to,
+            String roomId
+    ) {
+        List<Object> args = new ArrayList<>();
+        String where = filter(timeColumn, from, to, roomId, args);
+        return jdbcTemplate.query(
+                "SELECT " + idColumn + " FROM " + table + where + " ORDER BY " + idColumn,
+                (rs, rowNum) -> rs.getString(1),
+                args.toArray());
+    }
+
+    private String filter(String timeColumn, Instant from, Instant to, String roomId, List<Object> args) {
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        if (from != null) {
+            where.append(" AND ").append(timeColumn).append(" >= ?");
+            args.add(toUtcDateTime(from));
+        }
+        if (to != null) {
+            where.append(" AND ").append(timeColumn).append(" <= ?");
+            args.add(toUtcDateTime(to));
+        }
+        if (roomId != null) {
+            where.append(" AND room_id = ?");
+            args.add(roomId);
+        }
+        return where.toString();
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toLocalDateTime().toInstant(ZoneOffset.UTC);
+    }
+
+    private static LocalDateTime toUtcDateTime(Instant instant) {
+        return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
+    }
+
+    private static void setInstant(PreparedStatement ps, int index, Instant value) throws SQLException {
+        ps.setObject(index, toUtcDateTime(value));
+    }
+
+    private static void setNullableInstant(PreparedStatement ps, int index, Instant value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.TIMESTAMP);
+        } else {
+            ps.setObject(index, toUtcDateTime(value));
+        }
+    }
+
+    private static void setNullableString(PreparedStatement ps, int index, String value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.VARCHAR);
+        } else {
+            ps.setString(index, value);
+        }
+    }
+}
