@@ -89,14 +89,7 @@ def trace(db, room, layout, session, number, pos):
 
 
 def traced_runs(db):
-    """#136 的 run_test 可用此持久化适配器替换普通 TestRuns。"""
-    from datetime import datetime
-
+    """保留旧调用入口。测试和回放统一使用整帧观测写入。"""
     from .infrastructure.observations import TestRuns
 
-    class TracedRuns(TestRuns):
-        def record(self, session, sample, seats):
-            with self.db.transaction() as cur:
-                save_observations(cur, session, sample, seats, datetime.now(UTC))
-
-    return TracedRuns(db)
+    return TestRuns(db)
