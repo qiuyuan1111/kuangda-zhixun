@@ -27,6 +27,9 @@ class DeliveryChecklistAcceptanceTest {
         Set<String> inventory = sourceInventory();
         assertThat(inventory).contains(
                 "SeatMapConfiguration.java",
+                "SeatMapServiceApplication.java",
+                "SeatMapRuntimeConfiguration.java",
+                "SeatMapAuthProperties.java",
                 "api/DetailController.java",
                 "api/DetailErrorAdvice.java",
                 "application/DetailPage.java",
@@ -47,7 +50,7 @@ class DeliveryChecklistAcceptanceTest {
                 "infrastructure/SeatMapEventConsumer.java",
                 "infrastructure/SeatMapKafkaConfiguration.java");
         assertThat(inventory).allSatisfy(entry -> assertThat(entry).matches(
-                "SeatMapConfiguration\\.java|(api|application|domain|infrastructure)/[^/]+\\.java"));
+                "(SeatMapConfiguration|SeatMapServiceApplication|SeatMapRuntimeConfiguration|SeatMapAuthProperties)\\.java|(api|application|domain|infrastructure)/[^/]+\\.java"));
         assertThat(inventory.stream().filter(name -> name.startsWith("api/")).count()).isGreaterThanOrEqualTo(2);
         assertThat(inventory.stream().filter(name -> name.startsWith("application/")).count()).isGreaterThanOrEqualTo(4);
         assertThat(inventory.stream().filter(name -> name.startsWith("domain/")).count()).isGreaterThanOrEqualTo(8);

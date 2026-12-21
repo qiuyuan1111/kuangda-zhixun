@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -243,11 +244,31 @@ async def test_mysql_entry_reads_same_published_frame(live, monkeypatch):
             sessions[source] = cur.lastrowid
     positions = tuple(seat["posId"] for seat in live.layout["seats"])
     observations = dict.fromkeys(positions, Observation(False, False))
-    sample = Sample(0, 0, NOW - timedelta(seconds=15), 0, observations)
+    # MySQL DATETIME(3) 默认四舍五入，事件按毫秒截断。这里同时覆盖进位和普通小数。
+    captured = (NOW - timedelta(seconds=15)).replace(microsecond=999998)
+    published = (NOW - timedelta(seconds=1)).replace(microsecond=123800)
+    sample = Sample(0, 0, captured, 0, observations)
     seats = SeatSequence(positions, False).accept(sample)
-    event = record_frame(db, sessions["SIMULATED"], sample, seats, positions, clock=lambda: NOW)
+    event = record_frame(db, sessions["SIMULATED"], sample, seats, positions, clock=lambda: published)
+    assert event["occurredAt"] == event["payload"]["publishTime"] == "2026-12-16T02:29:59.123Z"
+    assert event["payload"]["captureTime"] == "2026-12-16T02:29:45.999Z"
+    # 采集时刻在数据库和对外协议里相同，不能因为多出几微秒而推进当前帧。
+    same_ms = replace(sample, number=1, frame_seq=1, capture_time=captured + timedelta(microseconds=1))
+    assert record_frame(db, sessions["SIMULATED"], same_ms, seats, positions) is None
     replay = Sample(0, 0, NOW, 0, observations)
     with db.transaction() as cur:
+        cur.execute(
+            """SELECT o.capture_time,o.publish_time,o.confirmed_at,e.occurred_at
+               FROM seat_observation o JOIN monitoring_event e USING(session_id,sample_no)
+               WHERE o.session_id=%s""",
+            (sessions["SIMULATED"],),
+        )
+        rows = cur.fetchall()
+        assert len(rows) == len(positions)
+        for row in rows:
+            assert row["capture_time"] == captured.replace(tzinfo=None, microsecond=999000)
+            assert row["publish_time"] == published.replace(tzinfo=None, microsecond=123000)
+            assert row["confirmed_at"] == row["occurred_at"] == row["publish_time"]
         save_observations(cur, sessions["REPLAY"], replay, seats, NOW)
     app = main.build()
     async with (
