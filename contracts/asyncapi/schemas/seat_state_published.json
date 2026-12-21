@@ -65,9 +65,9 @@
           "type": "string",
           "enum": [
             "SIMULATED",
-            "REPLAY",
             "LIVE"
-          ]
+          ],
+          "description": "实时状态来源仅允许 SIMULATED 或 LIVE；REPLAY 历史回放仅用于 IF-B-03 历史查询，不得发布到实时事件。"
         },
         "modelVersion": {
           "type": "string",

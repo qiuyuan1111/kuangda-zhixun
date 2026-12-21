@@ -3952,7 +3952,7 @@ paths:
       - B
       summary: IF-B-02 读取教室最新状态
       description: C、D 启动或漏收事件时回查。核验当前开放资格及布局。无快照返回 40401，有快照但失效时保留原时刻并将逐座状态置为 UNKNOWN、valid=false。超龄条件为年龄大于 T，默认
-        90 秒（已批准 R10）。依赖不可验证时返回 50301 并停止推荐。示例使用虚拟四座布局。
+        90 秒（已批准 R10）。依赖不可验证时返回 50301 并停止推荐。示例使用虚拟四座布局。最新状态仅返回 SIMULATED/LIVE 来源；REPLAY 历史回放仅通过 IF-B-03 查询。
       security:
       - bearerAuth: []
       parameters:
@@ -3988,7 +3988,7 @@ paths:
                       sessionId: '9101'
                       captureTime: '2026-12-16T02:00:30.000Z'
                       publishTime: '2026-12-16T02:00:30.850Z'
-                      source: REPLAY
+                      source: SIMULATED
                       modelVersion: seat-v1.0
                       seats:
                       - posId: W01-01
@@ -4016,7 +4016,7 @@ paths:
                       sessionId: '9101'
                       captureTime: '2026-12-16T02:00:30.000Z'
                       publishTime: '2026-12-16T02:00:30.850Z'
-                      source: REPLAY
+                      source: SIMULATED
                       modelVersion: seat-v1.0
                       seats:
                       - posId: W01-01
@@ -5862,8 +5862,8 @@ paths:
                 type: string
                 enum:
                 - SIMULATED
-                - REPLAY
                 - LIVE
+                description: 实时 SSE 来源仅允许 SIMULATED/LIVE；历史回放仅通过 IF-D-03 查询且不进入实时投影。
               latestCaptureTime:
                 type: string
                 format: date-time
@@ -11030,7 +11030,7 @@ components:
           - SIMULATED
           - REPLAY
           - LIVE
-          description: 模拟序列、视频回放、实时接入。
+          description: 帧来源；IF-B-02 最新状态仅返回 SIMULATED/LIVE，REPLAY 历史回放仅用于 IF-B-03 历史查询且不得发布到实时状态事件。
         modelVersion:
           type: string
           minLength: 1
@@ -12224,10 +12224,9 @@ components:
           - 'null'
           enum:
           - SIMULATED
-          - REPLAY
           - LIVE
           - null
-          description: 模拟视频、授权历史回放作为监测来源、实时监测；无观测为 null。学生不可访问管理员历史回放接口。
+          description: 实时监测来源（模拟视频或正式实时接入）；无观测为 null。历史回放不进入实时详情，学生不可访问管理员历史回放接口。
         latestCaptureTime:
           type:
           - string
