@@ -26,7 +26,24 @@ campus:
         test-admin-token:
           user-id: admin-001
           role: RESOURCE_ADMIN
+        test-governance-admin-token:
+          user-id: gov-admin-001
+          role: GOVERNANCE_ADMIN
+        test-governance-admin2-token:
+          user-id: gov-admin-002
+          role: GOVERNANCE_ADMIN
+        test-service-c-token:
+          user-id: service-c-001
+          role: SERVICE_C
+        test-service-d-token:
+          user-id: service-d-001
+          role: SERVICE_D
+        test-service-a-token:
+          user-id: service-a-001
+          role: SERVICE_A
     eligibility:
       base-url: http://127.0.0.1:1
       connect-timeout-ms: 200
       budget-ms: 500
+    report:
+      storage-dir: target/test-reports

@@ -80,9 +80,9 @@ public final class TestFeedbackContexts {
 
     public static String tamperCiphertext(String token) {
         String[] parts = token.split("\\.", -1);
-        char last = parts[2].charAt(parts[2].length() - 1);
-        char replacement = last == 'A' ? 'B' : 'A';
-        parts[2] = parts[2].substring(0, parts[2].length() - 1) + replacement;
+        char first = parts[2].charAt(0);
+        char replacement = first == 'A' ? 'B' : 'A';
+        parts[2] = replacement + parts[2].substring(1);
         return String.join(".", parts);
     }
 
