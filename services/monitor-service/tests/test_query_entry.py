@@ -13,6 +13,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from monitor import main
+from monitor.domain import Observation, Sample, SeatSequence
+from monitor.provenance import save_observations
+from monitor.publishing import record_frame
 
 ROOT = "/api/v1/monitor/rooms/B3-B101/states"
 AT = "2026-12-16T02:01:00Z"
@@ -223,33 +226,29 @@ async def test_mysql_entry_reads_same_published_frame(live, monkeypatch):
         24,
     )
     monkeypatch.setattr(main, "MySQL", lambda *_: db)
-    stamp = (NOW - timedelta(seconds=15)).replace(tzinfo=None)
     with db.transaction() as cur:
         cur.execute("INSERT INTO camera(camera_id,room_id) VALUES('B02-CAM','B3-B101')")
-        cur.execute("""INSERT INTO monitoring_task(room_id,layout_version,study_date,slot,source,input_kind,media_ref)
-          VALUES('B3-B101',3,'2026-12-16','S3','REPLAY','VIDEO','query-test')""")
-        cur.execute(
-            """INSERT INTO monitoring_session(task_id,camera_id,model_version)
-          VALUES(%s,'B02-CAM','q1')""",
-            (cur.lastrowid,),
-        )
-        sid = cur.lastrowid
-        for seat in live.layout["seats"]:
+        sessions = {}
+        for source, kind in [("SIMULATED", "SEQUENCE"), ("REPLAY", "VIDEO")]:
             cur.execute(
-                """INSERT INTO seat_observation(session_id,sample_no,pos_id,frame_seq,capture_time,state,valid,publish_time)
-              VALUES(%s,0,%s,0,%s,'AVAILABLE',1,%s)""",
-                (sid, seat["posId"], stamp, stamp),
+                """INSERT INTO monitoring_task
+                   (room_id,layout_version,study_date,slot,source,input_kind,media_ref,status)
+                   VALUES('B3-B101',3,'2026-12-16','S3',%s,%s,'query-test','RUNNING')""",
+                (source, kind),
             )
             cur.execute(
-                """INSERT INTO seat_current_state(room_id,layout_version,pos_id,session_id,sample_no)
-              VALUES('B3-B101',3,%s,%s,0)""",
-                (seat["posId"], sid),
+                "INSERT INTO monitoring_session(task_id,camera_id,model_version) VALUES(%s,'B02-CAM','q1')",
+                (cur.lastrowid,),
             )
-        cur.execute(
-            """INSERT INTO monitoring_event(session_id,sample_no,event_type,occurred_at,trace_id,payload)
-          VALUES(%s,0,'STATE_PUBLISHED',%s,%s,'{}')""",
-            (sid, stamp, str(uuid4())),
-        )
+            sessions[source] = cur.lastrowid
+    positions = tuple(seat["posId"] for seat in live.layout["seats"])
+    observations = dict.fromkeys(positions, Observation(False, False))
+    sample = Sample(0, 0, NOW - timedelta(seconds=15), 0, observations)
+    seats = SeatSequence(positions, False).accept(sample)
+    event = record_frame(db, sessions["SIMULATED"], sample, seats, positions, clock=lambda: NOW)
+    replay = Sample(0, 0, NOW, 0, observations)
+    with db.transaction() as cur:
+        save_observations(cur, sessions["REPLAY"], replay, seats, NOW)
     app = main.build()
     async with (
         app.router.lifespan_context(app),
@@ -258,12 +257,21 @@ async def test_mysql_entry_reads_same_published_frame(live, monkeypatch):
         current = await http.get(ROOT + "/latest", headers=live.headers("c"))
         assert current.status_code == 200
         frame = current.json()["data"]
+        assert frame["source"] == "SIMULATED"
         assert len(frame["seats"]) == 4 and all(s["valid"] for s in frame["seats"])
-        assert frame["sessionId"] == str(sid)
+        assert frame == event["payload"]
         result = await http.get(
             ROOT + "/history", headers=live.headers("e"), params={"at": frame["captureTime"]}
         )
         assert result.status_code == 200 and result.json()["data"]["items"] == [frame]
+        history = await http.get(
+            ROOT + "/history", headers=live.headers("d"), params={"at": NOW.isoformat()}
+        )
+        assert history.status_code == 200
+        (replay_frame,) = history.json()["data"]["items"]
+        assert replay_frame["source"] == "REPLAY"
+        assert replay_frame["sessionId"] == str(sessions["REPLAY"])
+        assert (await http.get(ROOT + "/latest", headers=live.headers("d"))).json()["data"] == frame
         live.layout["layoutVersion"] += 1
         assert (await http.get(ROOT + "/latest", headers=live.headers())).json()["code"] == 40401
 
