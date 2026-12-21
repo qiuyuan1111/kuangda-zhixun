@@ -376,10 +376,16 @@ class NearbySearchServiceTest {
 
     @Test
     void mismatchedArrivalEligibilityRoomIsExcludedAndAllMismatchesReturn50301() {
+        // 固定时钟并隔离两次请求的匿名会话/到达时刻，避免 Windows 毫秒级系统时钟使两次查询落入
+        // 同一毫秒/同一会话缓存键而重放首次 200 结果，掩盖第二次应返回 50301 的断言。
+        Instant base = Instant.parse("2026-12-17T02:00:00Z");
+        MutableClock clock = new MutableClock(base);
+        service = new NearbySearchService(resource, monitor, governance, store, properties,
+                new InMemoryProjectionCacheFactory(), clock);
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(base,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00)),
                 Map.of(
@@ -391,17 +397,20 @@ class NearbySearchServiceTest {
         resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
         resource.arrivalEligibility.put("J1-201", RoomEligibility.AVAILABLE);
         resource.arrivalRoomIdOverrides.put("J1-101", "J1-999");
+        monitor.captureTime = base.minusSeconds(1);
         monitor.freeSeats.put("J1-201", 4);
 
+        OffsetDateTime firstArrival = OffsetDateTime.ofInstant(base.plusSeconds(600), CAMPUS);
         NearbyResult result = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+                new NearbyQuery("D1", firstArrival, null, false, "anon-mismatch-first"), TRACE);
 
         assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
                 "IF-A-02 错配教室的 AVAILABLE 结论不得放行 J1-101，只保留复核一致的候选");
 
         resource.arrivalRoomIdOverrides.put("J1-201", "J1-999");
+        OffsetDateTime secondArrival = OffsetDateTime.ofInstant(base.plusSeconds(660), CAMPUS);
         BizException ex = assertThrows(BizException.class, () -> service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE));
+                new NearbyQuery("D1", secondArrival, null, false, "anon-mismatch-second"), TRACE));
         assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
                 "全部候选均因 IF-A-02 响应错配被剔除时按上游异常返回 50301");
     }
