@@ -3,6 +3,8 @@
 from datetime import UTC, timedelta
 from threading import RLock
 
+from .timestamps import db_time
+
 REASONS = {"PAUSED", "STREAM_LOST", "INFERENCE_FAILED", "STALE"}
 
 
@@ -53,7 +55,7 @@ def _event(db, session, reason, occurred, recovered):
             cur.execute(
                 """UPDATE seat_current_state SET invalidated_at=%s
                         WHERE session_id=%s AND invalidated_at IS NULL""",
-                (occurred.replace(tzinfo=None), session),
+                (db_time(occurred), session),
             )
         else:
             data["recoveredAt"] = stamp(recovered)
