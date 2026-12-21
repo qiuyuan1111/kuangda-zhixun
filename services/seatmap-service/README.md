@@ -10,6 +10,26 @@
 
 编码前先读根目录 `AGENTS.md`。AI 只可修改本目录和经确认的 `database/seatmap/` 新迁移。
 
+## 服务启动与运行配置
+
+- 启动主类：`cn.edu.cumt.seatmap.SeatMapServiceApplication`（`@SpringBootApplication`），默认端口 `8084`；`application.yml` 与 `SeatMapRuntimeConfiguration` 负责装配 `Clock`、`ResourceEligibilityClient`、`MonitorStateClient`、`MonitorHistoryClient`、`RestrictionSnapshotsClient`、服务端身份解析器与 Bearer 令牌过滤器。
+- 启动与健康检查（本地已验证）：
+  ```bash
+  export SEATMAP_FEEDBACK_CONTEXT_KEY="$(openssl rand -base64 32)"
+  mvn -f services/seatmap-service/pom.xml package
+  java -jar services/seatmap-service/target/seatmap-service-0.1.0-SNAPSHOT.jar
+  curl -fsS http://127.0.0.1:8084/actuator/health
+  ```
+  `/actuator/health` 返回 `{"status":"UP"}`。`SEATMAP_FEEDBACK_CONTEXT_KEY` 为 32 字节 Base64，必填且须与 E 模块一致，缺失/畸形启动失败。本地无 Kafka 时默认消费者会持续输出连接告警但不阻断启动；可用 `SEATMAP_KAFKA_LISTENER_AUTO_STARTUP=false` 或 `--spring.kafka.listener.auto-startup=false` 关闭本地监听。
+- 环境配置（`application.yml` 仅提供本地占位默认值，真实凭据由环境变量或部署平台注入）：
+  - 数据库：`MYSQL_HOST`/`MYSQL_PORT`、`SEATMAP_DB_NAME`（默认 `campus_seatmap`）、`SEATMAP_DB_USER`、`SEATMAP_DB_PASSWORD`；`spring.datasource.url` 使用 UTC 连接参数。Redis：`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`。
+  - Kafka：`KAFKA_BOOTSTRAP_SERVERS`、`SEATMAP_KAFKA_LISTENER_AUTO_STARTUP`；topic/group 默认值与 `@KafkaListener` 一致。
+  - 上游服务：`RESOURCE_BASE_URL`（默认 `http://127.0.0.1:8081`）、`MONITOR_BASE_URL`（`http://127.0.0.1:8082`）、`GOVERNANCE_BASE_URL`（`http://127.0.0.1:8085`）、`SEATMAP_UPSTREAM_BUDGET`（默认 `PT1S`）；服务间调用令牌 `SEATMAP_SERVICE_TOKEN`（`SERVICE_D`，未配置时上游调用按依赖不可用失败，不影响进程启动）。
+  - 其它：`SEATMAP_PAGE_TTL`（`PT10M`）、`SEATMAP_LAYOUT_RECHECK`（`PT2S`）、`SEATMAP_FEEDBACK_IDEMPOTENCY_TTL`（`PT24H`）、`SEATMAP_SERVICE_VERSION`（`dev`）、`SEATMAP_STREAM_TICK`（`PT0.2S`）、`SEATMAP_STREAM_QUEUE_CAPACITY`（`64`）、`SEATMAP_STREAM_POLL_TIMEOUT`（`PT5S`）、`SEATMAP_STREAM_RECHECK`（`PT2S`）、`SEATMAP_KAFKA_ERROR_HANDLER_ENABLED`（`true`）、`SEATMAP_KAFKA_DLT_MODULE`（`d`）、`FLYWAY_ENABLED`（默认 `false`，生产 Flyway 不在运行时依赖中）。
+- 服务端身份与令牌：不提供默认放行身份。`seatmap.auth.tokens`（默认 `{}`）可按服务器配置映射 `token -> {operatorId, role, sessionId, allowedRooms}`，由 `SeatMapBearerAuthFilter` 解析 `Authorization: Bearer` 并写入 `SeatMapPrincipal`，`SeatMapDetailIdentityResolver`/`SeatMapReplayIdentityResolver` 生成 `Caller`（`roomAllowed` 必须命中 `allowedRooms` 或通配 `*`；学生角色还需非空 `sessionId`）。未配置或令牌不匹配时请求保持未认证（业务接口返回 40101），健康端点不依赖身份。真实认证层可提供自定义 `DetailController.IdentityResolver`/`ReplayController.IdentityResolver` Bean 替换默认装配。
+- 健康检查默认仅探测进程存活：`SEATMAP_HEALTH_DB_ENABLED`/`SEATMAP_HEALTH_REDIS_ENABLED` 默认 `false`，避免在隔离 TEST 基础设施未就绪时进程启动失败；具备真实 MySQL/Redis 后置为 `true` 启用数据库/Redis 健康指标。
+- 启动验证记录（2026-12-21）：`mvn -o -B -ntp clean test` -> **Tests run: 316, Failures: 0, Errors: 0, Skipped: 0**；`mvn -B -ntp -DskipTests package` -> BUILD SUCCESS；设置本地测试用 `SEATMAP_FEEDBACK_CONTEXT_KEY` 后 `java -jar target/seatmap-service-0.1.0-SNAPSHOT.jar` 启动日志 `Tomcat started on port 8084 (http)` / `Started SeatMapServiceApplication in 2.614 seconds`，`curl http://127.0.0.1:8084/actuator/health` -> HTTP 200 `{"status":"UP"}`。未执行：真实 MySQL/Redis/Kafka 连接与迁移、A/B/C/E 实例联调、洁净环境部署复现、前端联调；Kafka 监听在无本地 broker 时仅记录连接告警。
+
 ## D-01 学生详情准入与座位快照
 
 `GET /api/v1/seatmap/rooms/{roomId}?date=2026-12-16&slot=S1` 对应 IF-D-01。引入 `SeatMapConfiguration` 可装配 Spring MVC 控制器、准入用例、布局投影和页面映射。宿主提供 D 库的 `DataSource`、`StringRedisTemplate`、`Clock`、`ResourceEligibilityClient` 和服务端的 `DetailController.IdentityResolver`。本模块没有独立登录逻辑或放行用的默认身份。
@@ -626,7 +646,7 @@ D-04-T1 的单元测试覆盖 `StreamEvent` 冻结载荷白名单、`SeatStreamS
 
 | 步骤 | 内容 | 预期结果 | 实际结果 |
 | --- | --- | --- | --- |
-| 1 | 洁净环境准备前端与同步服务部署清单 | 构建版本、健康检查与交付清单可复核 | 未执行 |
-| 2 | 按说明独立部署并验证 | 独立复现服务启动与接口可用 | 未执行 |
+| 1 | 补齐同步服务启动入口、`application.yml`、运行期配置装配与健康检查 | 可独立启动并通过健康检查 | 已完成：`SeatMapServiceApplication` 启动入口、运行配置装配、316 项测试通过，本地 8084 `/actuator/health` 返回 200 `{"status":"UP"}`（见上节） |
+| 2 | 洁净环境准备前端与同步服务部署清单并独立部署 | 构建版本、健康检查与交付清单可复核 | 未执行 |
 
-整体状态：**BLOCKED / 未执行**。未执行：本仓库无前端源码、无独立部署主程序/部署清单（`deploy/` 仅说明文档且不在模块可修改范围）。
+整体状态：**部分完成（同步服务启动入口与健康检查已实现并本地验证）；TN-D-011 洁净环境独立部署复现与前端部分仍 BLOCKED / 未执行**。未执行：本仓库无前端源码、无部署清单（`deploy/` 仅说明文档且不在模块可修改范围）、真实 MySQL/Redis/Kafka 与跨模块联调。

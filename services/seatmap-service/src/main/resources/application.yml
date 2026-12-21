@@ -1,0 +1,67 @@
+server:
+  port: 8084
+
+spring:
+  application:
+    name: seatmap-service
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${SEATMAP_DB_NAME:campus_seatmap}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${SEATMAP_DB_USER:svc_seatmap_app}
+    password: ${SEATMAP_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      auto-startup: ${SEATMAP_KAFKA_LISTENER_AUTO_STARTUP:true}
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+  jackson:
+    time-zone: UTC
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,info
+  endpoint:
+    health:
+      show-details: never
+  health:
+    db:
+      enabled: ${SEATMAP_HEALTH_DB_ENABLED:false}
+    redis:
+      enabled: ${SEATMAP_HEALTH_REDIS_ENABLED:false}
+
+seatmap:
+  page-ttl: ${SEATMAP_PAGE_TTL:PT10M}
+  layout-recheck: ${SEATMAP_LAYOUT_RECHECK:PT2S}
+  feedback-context-key: ${SEATMAP_FEEDBACK_CONTEXT_KEY:}
+  feedback-idempotency-ttl: ${SEATMAP_FEEDBACK_IDEMPOTENCY_TTL:PT24H}
+  service-version: ${SEATMAP_SERVICE_VERSION:dev}
+  service-token: ${SEATMAP_SERVICE_TOKEN:}
+  upstream:
+    resource-base-url: ${RESOURCE_BASE_URL:http://127.0.0.1:8081}
+    monitor-base-url: ${MONITOR_BASE_URL:http://127.0.0.1:8082}
+    governance-base-url: ${GOVERNANCE_BASE_URL:http://127.0.0.1:8085}
+    budget: ${SEATMAP_UPSTREAM_BUDGET:PT1S}
+  kafka:
+    error-handler-enabled: ${SEATMAP_KAFKA_ERROR_HANDLER_ENABLED:true}
+    dlt-module: ${SEATMAP_KAFKA_DLT_MODULE:d}
+  stream:
+    tick: ${SEATMAP_STREAM_TICK:PT0.2S}
+    queue-capacity: ${SEATMAP_STREAM_QUEUE_CAPACITY:64}
+    poll-timeout: ${SEATMAP_STREAM_POLL_TIMEOUT:PT5S}
+    recheck: ${SEATMAP_STREAM_RECHECK:PT2S}
+  auth:
+    tokens: {}
