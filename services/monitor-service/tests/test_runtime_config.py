@@ -63,9 +63,47 @@ def test_shared_test_jwks_never_enabled_in_other_environments(shared, stage):
     assert shared["MONITOR_DB_PASSWORD"] not in str(error.value)
 
 
-def test_conflicting_environment_and_cross_module_database_are_rejected(shared):
-    with pytest.raises(ValueError, match="APP_ENV"):
-        runtime_env(shared | {"APP_ENV": "production", "B_ENV": "test"})
+@pytest.mark.parametrize(
+    ("module_env", "app_env"),
+    [("test", "production"), ("production", "TEST"), (" staging ", " Production ")],
+)
+def test_conflicting_environments_are_rejected_even_with_complete_settings(shared, module_env, app_env):
+    settings = dict(
+        B_ENV=module_env,
+        APP_ENV=app_env,
+        B_JWKS_URL="https://auth.invalid/jwks",
+        B_ISSUER="issuer",
+        B_AUDIENCE="monitor",
+        B_RESOURCE_URL="https://a.invalid",
+    )
+    with pytest.raises(ValueError, match="B_ENV 与 APP_ENV 不一致"):
+        runtime_env(shared | settings)
+
+
+def test_environment_conflict_precedes_missing_auth_settings():
+    with pytest.raises(ValueError, match="B_ENV 与 APP_ENV 不一致"):
+        runtime_env({"B_ENV": "production", "APP_ENV": "TEST"})
+
+
+@pytest.mark.parametrize(("module_env", "app_env"), [(" TEST ", "test"), (" ", " TEST "), ("TEST", " ")])
+def test_matching_or_blank_environment_uses_test_settings(shared, module_env, app_env):
+    env = runtime_env(shared | {"B_ENV": module_env, "APP_ENV": app_env})
+    assert env["B_ENV"] == "TEST"
+    assert env["B_JWKS_URL"] == shared["AUTH_JWKS_URI"]
+
+
+def test_trim_settings_without_changing_credentials(shared):
+    password = " " + shared["MONITOR_DB_PASSWORD"] + " "
+    token = " " + shared["MONITOR_SERVICE_TOKEN"] + " "
+    env = runtime_env(
+        shared | {"AUTH_ISSUER": " issuer ", "MONITOR_DB_PASSWORD": password, "B_SERVICE_TOKEN": token}
+    )
+    assert env["B_ISSUER"] == "issuer"
+    assert env["B_DB_PASSWORD"] == password
+    assert env["B_SERVICE_TOKEN"] == token
+
+
+def test_cross_module_database_is_rejected(shared):
     with pytest.raises(ValueError, match="MONITOR_DB_NAME"):
         runtime_env(shared | {"MONITOR_DB_NAME": "campus_resource"})
 

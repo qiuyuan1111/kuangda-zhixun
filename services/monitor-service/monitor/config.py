@@ -4,17 +4,19 @@ from collections.abc import Mapping
 
 
 def runtime_env(source: Mapping[str, str]) -> dict[str, str]:
-    def read(*names: str, default: str = "") -> str:
+    def read(*names: str, default: str = "", preserve: bool = False) -> str:
         for name in names:
             value = source.get(name, "")
-            if value.strip():
-                return value
+            if stripped := value.strip():
+                return value if preserve else stripped
         return default
 
-    mode = read("B_ENV", "APP_ENV")
-    testing = mode.strip().lower() == "test"
-    if testing and read("APP_ENV", default=mode).strip().lower() != "test":
-        raise ValueError("B_ENV 与 APP_ENV 不一致，拒绝加载 TEST 配置")
+    module_env = read("B_ENV")
+    app_env = read("APP_ENV")
+    if module_env and app_env and module_env.lower() != app_env.lower():
+        raise ValueError("B_ENV 与 APP_ENV 不一致")
+    mode = module_env or app_env
+    testing = mode.lower() == "test"
 
     # 生产配置始终使用 B 显式指定的信任来源。不要从调用方的令牌推断签发者或受众。
     jwks = read("B_JWKS_URL")
@@ -36,11 +38,11 @@ def runtime_env(source: Mapping[str, str]) -> dict[str, str]:
         "B_RESOURCE_URL": read(
             "B_RESOURCE_URL", "RESOURCE_BASE_URL", default="http://127.0.0.1:8081" if testing else ""
         ),
-        "B_SERVICE_TOKEN": read("B_SERVICE_TOKEN", "MONITOR_SERVICE_TOKEN"),
+        "B_SERVICE_TOKEN": read("B_SERVICE_TOKEN", "MONITOR_SERVICE_TOKEN", preserve=True),
         "B_DB_HOST": read("B_DB_HOST", "MYSQL_HOST"),
         "B_DB_PORT": read("B_DB_PORT", "MYSQL_PORT", default="3306"),
         "B_DB_USER": read("B_DB_USER", "MONITOR_DB_USER"),
-        "B_DB_PASSWORD": read("B_DB_PASSWORD", "MONITOR_DB_PASSWORD"),
+        "B_DB_PASSWORD": read("B_DB_PASSWORD", "MONITOR_DB_PASSWORD", preserve=True),
         "B_CATALOG": read("B_CATALOG"),
         "B_IDEMPOTENCY_HOURS": read("B_IDEMPOTENCY_HOURS"),
     }
