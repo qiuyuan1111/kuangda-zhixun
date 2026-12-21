@@ -1,0 +1,2467 @@
+{
+  "source": "中国矿业大学南湖校区教务系统实采数据（2026-12-16 第15周星期三全天五段25轮导出汇总，已剔除博5-BC区线上教室等非实体场地）",
+  "campus": "南湖校区",
+  "buildings": [
+    {
+      "buildingId": "B1",
+      "buildingName": "博学楼1号楼",
+      "buildingType": "TEACHING",
+      "academicBuildingCode": "博1",
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "B2",
+      "buildingName": "博学楼2号楼",
+      "buildingType": "TEACHING",
+      "academicBuildingCode": "博2",
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "B3",
+      "buildingName": "博学楼3号楼",
+      "buildingType": "TEACHING",
+      "academicBuildingCode": "博3",
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "B4",
+      "buildingName": "博学楼4号楼",
+      "buildingType": "TEACHING",
+      "academicBuildingCode": "博4",
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "B5",
+      "buildingName": "博学楼5号楼",
+      "buildingType": "TEACHING",
+      "academicBuildingCode": "博5",
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "DORM-MEI",
+      "buildingName": "梅苑学生公寓",
+      "buildingType": "DORM",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "DORM-TAO",
+      "buildingName": "桃苑学生公寓",
+      "buildingType": "DORM",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "DORM-SONG",
+      "buildingName": "松苑学生公寓",
+      "buildingType": "DORM",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "DORM-ZHU",
+      "buildingName": "竹苑学生公寓",
+      "buildingType": "DORM",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "DORM-XING",
+      "buildingName": "杏苑学生公寓",
+      "buildingType": "DORM",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "DORM-LAN",
+      "buildingName": "兰苑学生公寓",
+      "buildingType": "DORM",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "CAN-01",
+      "buildingName": "第一食堂",
+      "buildingType": "CANTEEN",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "CAN-02",
+      "buildingName": "第二食堂",
+      "buildingType": "CANTEEN",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    },
+    {
+      "buildingId": "CAN-03",
+      "buildingName": "第三食堂",
+      "buildingType": "CANTEEN",
+      "academicBuildingCode": null,
+      "campus": "南湖校区"
+    }
+  ],
+  "classrooms": [
+    {
+      "roomId": "B1-A102",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "A102",
+      "academicVenueName": "博1-A102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A103",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "A103",
+      "academicVenueName": "博1-A103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A201",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "A201",
+      "academicVenueName": "博1-A201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A202",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "A202",
+      "academicVenueName": "博1-A202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A203",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "A203",
+      "academicVenueName": "博1-A203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A301",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "A301",
+      "academicVenueName": "博1-A301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A302",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "A302",
+      "academicVenueName": "博1-A302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A303",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "A303",
+      "academicVenueName": "博1-A303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A304",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "A304",
+      "academicVenueName": "博1-A304",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A401",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "A401",
+      "academicVenueName": "博1-A401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A402",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "A402",
+      "academicVenueName": "博1-A402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A403",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "A403",
+      "academicVenueName": "博1-A403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A404",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "A404",
+      "academicVenueName": "博1-A404",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A501",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "A501",
+      "academicVenueName": "博1-A501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A502",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "A502",
+      "academicVenueName": "博1-A502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A503",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "A503",
+      "academicVenueName": "博1-A503",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A504",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "A504",
+      "academicVenueName": "博1-A504",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-A701",
+      "buildingId": "B1",
+      "floor": 7,
+      "roomNo": "A701",
+      "academicVenueName": "博1-A701",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 0,
+      "hasLayout": false,
+      "note": "教务系统显示座位数为0（不可排课），保留台账但不生成初始座位布局"
+    },
+    {
+      "roomId": "B1-B101",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "B101",
+      "academicVenueName": "博1-B101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B102",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "B102",
+      "academicVenueName": "博1-B102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B203",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "B203",
+      "academicVenueName": "博1-B203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B301",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "B301",
+      "academicVenueName": "博1-B301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B302",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "B302",
+      "academicVenueName": "博1-B302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B303",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "B303",
+      "academicVenueName": "博1-B303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B401",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "B401",
+      "academicVenueName": "博1-B401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B402",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "B402",
+      "academicVenueName": "博1-B402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B403",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "B403",
+      "academicVenueName": "博1-B403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B501",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "B501",
+      "academicVenueName": "博1-B501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C101",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "C101",
+      "academicVenueName": "博1-C101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C102",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "C102",
+      "academicVenueName": "博1-C102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C103",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "C103",
+      "academicVenueName": "博1-C103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 209,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C104",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "C104",
+      "academicVenueName": "博1-C104",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 209,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C201",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "C201",
+      "academicVenueName": "博1-C201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C202",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "C202",
+      "academicVenueName": "博1-C202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C203",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "C203",
+      "academicVenueName": "博1-C203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 209,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C204",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "C204",
+      "academicVenueName": "博1-C204",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 209,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C301",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "C301",
+      "academicVenueName": "博1-C301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C303",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "C303",
+      "academicVenueName": "博1-C303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 209,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C304",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "C304",
+      "academicVenueName": "博1-C304",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 209,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C401",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "C401",
+      "academicVenueName": "博1-C401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C402",
+      "buildingId": "B1",
+      "floor": 4,
+      "roomNo": "C402",
+      "academicVenueName": "博1-C402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C501",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "C501",
+      "academicVenueName": "博1-C501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C502",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "C502",
+      "academicVenueName": "博1-C502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A102",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "A102",
+      "academicVenueName": "博2-A102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A103",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "A103",
+      "academicVenueName": "博2-A103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A201",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "A201",
+      "academicVenueName": "博2-A201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A202",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "A202",
+      "academicVenueName": "博2-A202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A203",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "A203",
+      "academicVenueName": "博2-A203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A301",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "A301",
+      "academicVenueName": "博2-A301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A302",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "A302",
+      "academicVenueName": "博2-A302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A303",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "A303",
+      "academicVenueName": "博2-A303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A304",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "A304",
+      "academicVenueName": "博2-A304",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A401",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "A401",
+      "academicVenueName": "博2-A401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A402",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "A402",
+      "academicVenueName": "博2-A402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A403",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "A403",
+      "academicVenueName": "博2-A403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A404",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "A404",
+      "academicVenueName": "博2-A404",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A501",
+      "buildingId": "B2",
+      "floor": 5,
+      "roomNo": "A501",
+      "academicVenueName": "博2-A501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A502",
+      "buildingId": "B2",
+      "floor": 5,
+      "roomNo": "A502",
+      "academicVenueName": "博2-A502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A503",
+      "buildingId": "B2",
+      "floor": 5,
+      "roomNo": "A503",
+      "academicVenueName": "博2-A503",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-A504",
+      "buildingId": "B2",
+      "floor": 5,
+      "roomNo": "A504",
+      "academicVenueName": "博2-A504",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B101",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "B101",
+      "academicVenueName": "博2-B101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B102",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "B102",
+      "academicVenueName": "博2-B102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B103",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "B103",
+      "academicVenueName": "博2-B103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B201",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "B201",
+      "academicVenueName": "博2-B201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B202",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "B202",
+      "academicVenueName": "博2-B202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B203",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "B203",
+      "academicVenueName": "博2-B203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B204",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "B204",
+      "academicVenueName": "博2-B204",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B301",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "B301",
+      "academicVenueName": "博2-B301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B302",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "B302",
+      "academicVenueName": "博2-B302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B303",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "B303",
+      "academicVenueName": "博2-B303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B401",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "B401",
+      "academicVenueName": "博2-B401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B402",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "B402",
+      "academicVenueName": "博2-B402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B403",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "B403",
+      "academicVenueName": "博2-B403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B404",
+      "buildingId": "B2",
+      "floor": 4,
+      "roomNo": "B404",
+      "academicVenueName": "博2-B404",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-B501",
+      "buildingId": "B2",
+      "floor": 5,
+      "roomNo": "B501",
+      "academicVenueName": "博2-B501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-C101",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "C101",
+      "academicVenueName": "博2-C101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 211,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-C102",
+      "buildingId": "B2",
+      "floor": 1,
+      "roomNo": "C102",
+      "academicVenueName": "博2-C102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 333,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-C201",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "C201",
+      "academicVenueName": "博2-C201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 211,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-C202",
+      "buildingId": "B2",
+      "floor": 2,
+      "roomNo": "C202",
+      "academicVenueName": "博2-C202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 333,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-C301",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "C301",
+      "academicVenueName": "博2-C301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 211,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B2-C302",
+      "buildingId": "B2",
+      "floor": 3,
+      "roomNo": "C302",
+      "academicVenueName": "博2-C302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 300,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A101",
+      "buildingId": "B3",
+      "floor": 1,
+      "roomNo": "A101",
+      "academicVenueName": "博3-A101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A102",
+      "buildingId": "B3",
+      "floor": 1,
+      "roomNo": "A102",
+      "academicVenueName": "博3-A102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A103",
+      "buildingId": "B3",
+      "floor": 1,
+      "roomNo": "A103",
+      "academicVenueName": "博3-A103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A201",
+      "buildingId": "B3",
+      "floor": 2,
+      "roomNo": "A201",
+      "academicVenueName": "博3-A201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A202",
+      "buildingId": "B3",
+      "floor": 2,
+      "roomNo": "A202",
+      "academicVenueName": "博3-A202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A203",
+      "buildingId": "B3",
+      "floor": 2,
+      "roomNo": "A203",
+      "academicVenueName": "博3-A203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A301",
+      "buildingId": "B3",
+      "floor": 3,
+      "roomNo": "A301",
+      "academicVenueName": "博3-A301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A302",
+      "buildingId": "B3",
+      "floor": 3,
+      "roomNo": "A302",
+      "academicVenueName": "博3-A302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A303",
+      "buildingId": "B3",
+      "floor": 3,
+      "roomNo": "A303",
+      "academicVenueName": "博3-A303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A401",
+      "buildingId": "B3",
+      "floor": 4,
+      "roomNo": "A401",
+      "academicVenueName": "博3-A401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A402",
+      "buildingId": "B3",
+      "floor": 4,
+      "roomNo": "A402",
+      "academicVenueName": "博3-A402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A403",
+      "buildingId": "B3",
+      "floor": 4,
+      "roomNo": "A403",
+      "academicVenueName": "博3-A403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A501",
+      "buildingId": "B3",
+      "floor": 5,
+      "roomNo": "A501",
+      "academicVenueName": "博3-A501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A502",
+      "buildingId": "B3",
+      "floor": 5,
+      "roomNo": "A502",
+      "academicVenueName": "博3-A502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-A503",
+      "buildingId": "B3",
+      "floor": 5,
+      "roomNo": "A503",
+      "academicVenueName": "博3-A503",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B101",
+      "buildingId": "B3",
+      "floor": 1,
+      "roomNo": "B101",
+      "academicVenueName": "博3-B101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B102",
+      "buildingId": "B3",
+      "floor": 1,
+      "roomNo": "B102",
+      "academicVenueName": "博3-B102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B103",
+      "buildingId": "B3",
+      "floor": 1,
+      "roomNo": "B103",
+      "academicVenueName": "博3-B103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B201",
+      "buildingId": "B3",
+      "floor": 2,
+      "roomNo": "B201",
+      "academicVenueName": "博3-B201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B202",
+      "buildingId": "B3",
+      "floor": 2,
+      "roomNo": "B202",
+      "academicVenueName": "博3-B202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B203",
+      "buildingId": "B3",
+      "floor": 2,
+      "roomNo": "B203",
+      "academicVenueName": "博3-B203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B301",
+      "buildingId": "B3",
+      "floor": 3,
+      "roomNo": "B301",
+      "academicVenueName": "博3-B301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B302",
+      "buildingId": "B3",
+      "floor": 3,
+      "roomNo": "B302",
+      "academicVenueName": "博3-B302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B303",
+      "buildingId": "B3",
+      "floor": 3,
+      "roomNo": "B303",
+      "academicVenueName": "博3-B303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B401",
+      "buildingId": "B3",
+      "floor": 4,
+      "roomNo": "B401",
+      "academicVenueName": "博3-B401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B402",
+      "buildingId": "B3",
+      "floor": 4,
+      "roomNo": "B402",
+      "academicVenueName": "博3-B402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B403",
+      "buildingId": "B3",
+      "floor": 4,
+      "roomNo": "B403",
+      "academicVenueName": "博3-B403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B501",
+      "buildingId": "B3",
+      "floor": 5,
+      "roomNo": "B501",
+      "academicVenueName": "博3-B501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B3-B502",
+      "buildingId": "B3",
+      "floor": 5,
+      "roomNo": "B502",
+      "academicVenueName": "博3-B502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 140,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A101",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "A101",
+      "academicVenueName": "博4-A101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A102",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "A102",
+      "academicVenueName": "博4-A102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A103",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "A103",
+      "academicVenueName": "博4-A103",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A201",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "A201",
+      "academicVenueName": "博4-A201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A202",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "A202",
+      "academicVenueName": "博4-A202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A301",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "A301",
+      "academicVenueName": "博4-A301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A302",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "A302",
+      "academicVenueName": "博4-A302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A303",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "A303",
+      "academicVenueName": "博4-A303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A401",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "A401",
+      "academicVenueName": "博4-A401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A402",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "A402",
+      "academicVenueName": "博4-A402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A403",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "A403",
+      "academicVenueName": "博4-A403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A501",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "A501",
+      "academicVenueName": "博4-A501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A503",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "A503",
+      "academicVenueName": "博4-A503",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-B101",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "B101",
+      "academicVenueName": "博4-B101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 233,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-B201",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "B201",
+      "academicVenueName": "博4-B201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 233,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-B401",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "B401",
+      "academicVenueName": "博4-B401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 233,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C102",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "C102",
+      "academicVenueName": "博4-C102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C104",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "C104",
+      "academicVenueName": "博4-C104",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C106",
+      "buildingId": "B4",
+      "floor": 1,
+      "roomNo": "C106",
+      "academicVenueName": "博4-C106",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C202",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C202",
+      "academicVenueName": "博4-C202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C204",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C204",
+      "academicVenueName": "博4-C204",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C205",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C205",
+      "academicVenueName": "博4-C205",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C206",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C206",
+      "academicVenueName": "博4-C206",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C207",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C207",
+      "academicVenueName": "博4-C207",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C208",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C208",
+      "academicVenueName": "博4-C208",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C209",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "C209",
+      "academicVenueName": "博4-C209",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C302",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C302",
+      "academicVenueName": "博4-C302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C303",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C303",
+      "academicVenueName": "博4-C303",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C304",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C304",
+      "academicVenueName": "博4-C304",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C305",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C305",
+      "academicVenueName": "博4-C305",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C306",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C306",
+      "academicVenueName": "博4-C306",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C307",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C307",
+      "academicVenueName": "博4-C307",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C308",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C308",
+      "academicVenueName": "博4-C308",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C309",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C309",
+      "academicVenueName": "博4-C309",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C310",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C310",
+      "academicVenueName": "博4-C310",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C311",
+      "buildingId": "B4",
+      "floor": 3,
+      "roomNo": "C311",
+      "academicVenueName": "博4-C311",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C401",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C401",
+      "academicVenueName": "博4-C401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C402",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C402",
+      "academicVenueName": "博4-C402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C403",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C403",
+      "academicVenueName": "博4-C403",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C404",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C404",
+      "academicVenueName": "博4-C404",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C405",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C405",
+      "academicVenueName": "博4-C405",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C406",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C406",
+      "academicVenueName": "博4-C406",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C407",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C407",
+      "academicVenueName": "博4-C407",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C408",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C408",
+      "academicVenueName": "博4-C408",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C409",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C409",
+      "academicVenueName": "博4-C409",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C410",
+      "buildingId": "B4",
+      "floor": 4,
+      "roomNo": "C410",
+      "academicVenueName": "博4-C410",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C501",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C501",
+      "academicVenueName": "博4-C501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C502",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C502",
+      "academicVenueName": "博4-C502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C503",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C503",
+      "academicVenueName": "博4-C503",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C504",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C504",
+      "academicVenueName": "博4-C504",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C505",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C505",
+      "academicVenueName": "博4-C505",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C506",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C506",
+      "academicVenueName": "博4-C506",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C507",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C507",
+      "academicVenueName": "博4-C507",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C508",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C508",
+      "academicVenueName": "博4-C508",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C509",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C509",
+      "academicVenueName": "博4-C509",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-C510",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "C510",
+      "academicVenueName": "博4-C510",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 70,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A107",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "A107",
+      "academicVenueName": "博5-A107",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A207",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "A207",
+      "academicVenueName": "博5-A207",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A407",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "A407",
+      "academicVenueName": "博5-A407",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A501",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "A501",
+      "academicVenueName": "博5-A501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A503",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "A503",
+      "academicVenueName": "博5-A503",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A505",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "A505",
+      "academicVenueName": "博5-A505",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A506",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "A506",
+      "academicVenueName": "博5-A506",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-A507",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "A507",
+      "academicVenueName": "博5-A507",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B101",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B101",
+      "academicVenueName": "博5-B101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 60,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B102",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B102",
+      "academicVenueName": "博5-B102",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 60,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B104",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B104",
+      "academicVenueName": "博5-B104",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B105",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B105",
+      "academicVenueName": "博5-B105",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 60,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B106",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B106",
+      "academicVenueName": "博5-B106",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 60,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B107",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B107",
+      "academicVenueName": "博5-B107",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B108",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "B108",
+      "academicVenueName": "博5-B108",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B201",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B201",
+      "academicVenueName": "博5-B201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B202",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B202",
+      "academicVenueName": "博5-B202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B204",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B204",
+      "academicVenueName": "博5-B204",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B205",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B205",
+      "academicVenueName": "博5-B205",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B206",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B206",
+      "academicVenueName": "博5-B206",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B207",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B207",
+      "academicVenueName": "博5-B207",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B208",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "B208",
+      "academicVenueName": "博5-B208",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B301",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "B301",
+      "academicVenueName": "博5-B301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B302",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "B302",
+      "academicVenueName": "博5-B302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B304",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "B304",
+      "academicVenueName": "博5-B304",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B305",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "B305",
+      "academicVenueName": "博5-B305",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B306",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "B306",
+      "academicVenueName": "博5-B306",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B307",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "B307",
+      "academicVenueName": "博5-B307",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B401",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B401",
+      "academicVenueName": "博5-B401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B402",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B402",
+      "academicVenueName": "博5-B402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B404",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B404",
+      "academicVenueName": "博5-B404",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B405",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B405",
+      "academicVenueName": "博5-B405",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B406",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B406",
+      "academicVenueName": "博5-B406",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B407",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B407",
+      "academicVenueName": "博5-B407",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B408",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "B408",
+      "academicVenueName": "博5-B408",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B501",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "B501",
+      "academicVenueName": "博5-B501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B504",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "B504",
+      "academicVenueName": "博5-B504",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B505",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "B505",
+      "academicVenueName": "博5-B505",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B506",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "B506",
+      "academicVenueName": "博5-B506",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-B507",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "B507",
+      "academicVenueName": "博5-B507",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C104",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "C104",
+      "academicVenueName": "博5-C104",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C105",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "C105",
+      "academicVenueName": "博5-C105",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C106",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "C106",
+      "academicVenueName": "博5-C106",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C107",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "C107",
+      "academicVenueName": "博5-C107",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C108",
+      "buildingId": "B5",
+      "floor": 1,
+      "roomNo": "C108",
+      "academicVenueName": "博5-C108",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C201",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "C201",
+      "academicVenueName": "博5-C201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C202",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "C202",
+      "academicVenueName": "博5-C202",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C204",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "C204",
+      "academicVenueName": "博5-C204",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C206",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "C206",
+      "academicVenueName": "博5-C206",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C207",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "C207",
+      "academicVenueName": "博5-C207",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C208",
+      "buildingId": "B5",
+      "floor": 2,
+      "roomNo": "C208",
+      "academicVenueName": "博5-C208",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C301",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "C301",
+      "academicVenueName": "博5-C301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C302",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "C302",
+      "academicVenueName": "博5-C302",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C304",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "C304",
+      "academicVenueName": "博5-C304",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C305",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "C305",
+      "academicVenueName": "博5-C305",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C306",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "C306",
+      "academicVenueName": "博5-C306",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C307",
+      "buildingId": "B5",
+      "floor": 3,
+      "roomNo": "C307",
+      "academicVenueName": "博5-C307",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C401",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C401",
+      "academicVenueName": "博5-C401",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C402",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C402",
+      "academicVenueName": "博5-C402",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C404",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C404",
+      "academicVenueName": "博5-C404",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C405",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C405",
+      "academicVenueName": "博5-C405",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C406",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C406",
+      "academicVenueName": "博5-C406",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C407",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C407",
+      "academicVenueName": "博5-C407",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 230,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C408",
+      "buildingId": "B5",
+      "floor": 4,
+      "roomNo": "C408",
+      "academicVenueName": "博5-C408",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C501",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "C501",
+      "academicVenueName": "博5-C501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C502",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "C502",
+      "academicVenueName": "博5-C502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C504",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "C504",
+      "academicVenueName": "博5-C504",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C505",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "C505",
+      "academicVenueName": "博5-C505",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C506",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "C506",
+      "academicVenueName": "博5-C506",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B5-C507",
+      "buildingId": "B5",
+      "floor": 5,
+      "roomNo": "C507",
+      "academicVenueName": "博5-C507",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 72,
+      "hasLayout": true
+    }
+  ]
+}
