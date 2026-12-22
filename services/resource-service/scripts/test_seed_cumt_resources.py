@@ -294,25 +294,27 @@ class RealLayoutCalibrationTest(unittest.TestCase):
     EXPECTED_VERIFIED_COUNTS = {
         "B5-B105": 60,
         "B4-C401": 70,
-        "B4-C104": 72,
-        "B4-C304": 72,
-        "B2-B204": 80,
-        "B2-A302": 80,
-        "B3-A103": 126,
+        "B4-C104": 70,
+        "B4-C304": 70,
+        "B2-B204": 110,
+        "B2-A302": 110,
+        "B3-A103": 137,
+        "B3-B102": 137,
         "B4-A501": 141,
-        "B1-A301": 163,
+        "B1-A301": 170,
         "B2-C201": 211,
     }
 
     EXPECTED_SAMPLES = {
         "B5-B105": "B5-B105_60_verified.json",
         "B4-C401": "B4-C401_70_verified.json",
-        "B4-C104": "B4-C104_72_verified.json",
-        "B2-B204": "B2-B204_80_verified.json",
-        "B2-A302": "B2-A302_80_verified.json",
-        "B3-A103": "B3-A103_126_verified.json",
+        "B4-C104": "B4-C104_70_verified.json",
+        "B2-B204": "B2-B204_110_verified.json",
+        "B2-A302": "B2-A302_110_verified.json",
+        "B3-A103": "B3-A103_137_verified.json",
+        "B3-B102": "B3-B102_137_verified.json",
         "B4-A501": "B4-A501_141_verified.json",
-        "B1-A301": "B1-A301_163_verified.json",
+        "B1-A301": "B1-A301_170_verified.json",
         "B2-C201": "B2-C201_211_verified.json",
         "B2-C302": "B2-C302_300.json",
     }
@@ -344,6 +346,36 @@ class RealLayoutCalibrationTest(unittest.TestCase):
             aisle_cols = {max_left + 1, max_left + max_center + 2}
             for seat in layout["seats"]:
                 self.assertNotIn(seat["col"], aisle_cols, f"{room_id} 座位落入过道列: {seat}")
+
+    def test_b_four_rooms_exact_coords_and_distinct_pos_ids(self) -> None:
+        expected_b_grids = {
+            "B2-B204": (9, 16, 110),
+            "B3-A103": (11, 15, 137),
+            "B3-B102": (11, 15, 137),
+            "B4-C104": (7, 12, 70),
+        }
+        layouts = {}
+        for rid, (g_rows, g_cols, cap) in expected_b_grids.items():
+            layout = seed.generate_three_zone_layout(rid, self.rooms_by_id[rid]["academicSeatCount"])
+            self.assertEqual((g_rows, g_cols, cap), (layout["gridRows"], layout["gridCols"], len(layout["seats"])))
+            layouts[rid] = layout
+
+        # B2-B204 首排两侧后移 1 排：第 1 排仅 M(6..11)，第 8~9 排仅 M(6..11)+R(13..16)
+        b204_coords = {(s["row"], s["col"]) for s in layouts["B2-B204"]["seats"]}
+        self.assertEqual({(1, c) for c in range(6, 12)}, {rc for rc in b204_coords if rc[0] == 1})
+        self.assertEqual({(8, c) for c in (*range(6, 12), *range(13, 17))}, {rc for rc in b204_coords if rc[0] == 8})
+        self.assertEqual({(9, c) for c in (*range(6, 12), *range(13, 17))}, {rc for rc in b204_coords if rc[0] == 9})
+
+        # B3-A103 与 B3-B102 必须拥有完全独立的 posId 集合
+        a103_pids = {s["posId"] for s in layouts["B3-A103"]["seats"]}
+        b102_pids = {s["posId"] for s in layouts["B3-B102"]["seats"]}
+        self.assertTrue(a103_pids.isdisjoint(b102_pids))
+
+    def test_supplement_tier_change_summary_distinction(self) -> None:
+        self.assertIn("含补足座", seed.generate_three_zone_layout("B4-C102", 72)["changeSummary"])
+        self.assertIn("含补足座", seed.generate_three_zone_layout("B3-A101", 140)["changeSummary"])
+        self.assertNotIn("含补足座", seed.generate_three_zone_layout("B2-A301", 110)["changeSummary"])
+        self.assertNotIn("含补足座", seed.generate_three_zone_layout("B1-A203", 170)["changeSummary"])
 
     def test_synthetic_capacity_does_not_trigger_verified_override(self) -> None:
         layout = seed.generate_three_zone_layout("B2-A302", 60)
