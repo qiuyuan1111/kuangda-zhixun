@@ -1,6 +1,8 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 
 @Entity
@@ -35,11 +37,11 @@ public class ResourceAuditLogEntity {
     @Column(name = "ticket_no", length = 64)
     private String ticketNo;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "before_snapshot")
     private String beforeSnapshot;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "after_snapshot")
     private String afterSnapshot;
 
@@ -52,6 +54,7 @@ public class ResourceAuditLogEntity {
     @Column(name = "operator_role", nullable = false, length = 32)
     private String operatorRole;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(name = "trace_id", nullable = false, length = 36)
     private String traceId;
 

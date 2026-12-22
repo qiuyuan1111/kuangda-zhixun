@@ -1,6 +1,7 @@
 package cn.edu.cumt.campus.resource.application;
 
 import cn.edu.cumt.campus.resource.domain.model.CollectionScope;
+import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
@@ -815,6 +816,6 @@ public class NoticeReviewUseCase {
     }
 
     private String toIso(Instant instant) {
-        return instant == null ? null : instant.atZone(CAMPUS_ZONE).toOffsetDateTime().toString();
+        return ApiTimeFormat.format(instant);
     }
 }

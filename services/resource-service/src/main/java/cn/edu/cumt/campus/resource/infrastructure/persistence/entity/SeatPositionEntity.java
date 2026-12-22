@@ -1,6 +1,8 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
+import org.hibernate.annotations.JdbcType;
 import java.math.BigDecimal;
 import java.time.Instant;
 
@@ -21,10 +23,12 @@ public class SeatPositionEntity {
     @Column(name = "pos_id", nullable = false, length = 64)
     private String posId;
 
-    @Column(name = "row_no", nullable = false)
+    @JdbcType(UnsignedSmallIntJdbcType.class)
+    @Column(name = "row_no", nullable = false, columnDefinition = "INT")
     private int rowNo;
 
-    @Column(name = "col_no", nullable = false)
+    @JdbcType(UnsignedSmallIntJdbcType.class)
+    @Column(name = "col_no", nullable = false, columnDefinition = "INT")
     private int colNo;
 
     @Column(name = "coord_x", nullable = false, precision = 8, scale = 4)

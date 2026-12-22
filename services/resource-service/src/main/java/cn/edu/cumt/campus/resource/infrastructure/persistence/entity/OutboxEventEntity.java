@@ -1,6 +1,10 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
+import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
@@ -33,10 +37,11 @@ public class OutboxEventEntity {
     @Column(name = "business_version", nullable = false)
     private Long businessVersion;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "payload_json", nullable = false)
     private String payloadJson;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(name = "trace_id", nullable = false, length = 36)
     private String traceId;
 
@@ -46,6 +51,7 @@ public class OutboxEventEntity {
     @Column(name = "publish_status", nullable = false, length = 16)
     private String publishStatus = "PENDING";
 
+    @JdbcType(UnsignedSmallIntJdbcType.class)
     @Column(name = "retry_count", nullable = false)
     private int retryCount = 0;
 
