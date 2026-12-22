@@ -30,7 +30,6 @@ public class RestrictionController {
         RestrictionSnapshotView result = restrictionQueryService.getRestrictions(
                 authorization, roomId, layoutVersion, traceId);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 }
