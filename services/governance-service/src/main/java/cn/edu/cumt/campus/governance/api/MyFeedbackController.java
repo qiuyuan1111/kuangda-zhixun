@@ -34,7 +34,6 @@ public class MyFeedbackController {
         MyFeedbackPage result = feedbackQueryService.listMine(
                 authorization, page, pageSize, status, traceId);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 }

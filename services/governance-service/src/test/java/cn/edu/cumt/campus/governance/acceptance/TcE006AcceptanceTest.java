@@ -128,6 +128,9 @@ class TcE006AcceptanceTest {
         result.andExpect(status().isOk())
                 .andExpect(header().string("X-Trace-Id", traceId))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON));
+        var traceHeaders = result.andReturn().getResponse().getHeaders("X-Trace-Id");
+        assertEquals(1, traceHeaders.size());
+        assertEquals(traceId, traceHeaders.get(0));
         JsonNode root = responseJson(result);
         assertEquals(4, root.size());
         assertEquals(0, root.get("code").asInt());
