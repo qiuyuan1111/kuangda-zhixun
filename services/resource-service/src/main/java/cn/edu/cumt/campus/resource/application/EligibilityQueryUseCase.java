@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.resource.application;
 
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
+import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.domain.policy.EligibilityPolicy;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
@@ -383,6 +384,6 @@ public class EligibilityQueryUseCase {
         if (instant == null) {
             return null;
         }
-        return instant.atZone(CAMPUS_ZONE).toOffsetDateTime().toString();
+        return ApiTimeFormat.format(instant);
     }
 }

@@ -1,6 +1,8 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
+import org.hibernate.annotations.JdbcType;
 import java.time.Instant;
 
 @Entity
@@ -20,10 +22,12 @@ public class SeatLayoutEntity {
     @Column(name = "capacity", nullable = false)
     private Integer capacity;
 
-    @Column(name = "grid_rows", nullable = false)
+    @JdbcType(UnsignedSmallIntJdbcType.class)
+    @Column(name = "grid_rows", nullable = false, columnDefinition = "INT")
     private int gridRows;
 
-    @Column(name = "grid_cols", nullable = false)
+    @JdbcType(UnsignedSmallIntJdbcType.class)
+    @Column(name = "grid_cols", nullable = false, columnDefinition = "INT")
     private int gridCols;
 
     @Column(name = "status", nullable = false, length = 16)

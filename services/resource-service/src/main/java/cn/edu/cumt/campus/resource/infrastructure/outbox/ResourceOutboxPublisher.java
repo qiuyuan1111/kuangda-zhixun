@@ -1,6 +1,7 @@
 package cn.edu.cumt.campus.resource.infrastructure.outbox;
 
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
+import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OutboxEventEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OutboxEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -210,6 +211,6 @@ public class ResourceOutboxPublisher implements EventPublisher {
     }
 
     protected static String toIso(Instant instant) {
-        return instant.atZone(CAMPUS_ZONE).toOffsetDateTime().toString();
+        return ApiTimeFormat.format(instant);
     }
 }

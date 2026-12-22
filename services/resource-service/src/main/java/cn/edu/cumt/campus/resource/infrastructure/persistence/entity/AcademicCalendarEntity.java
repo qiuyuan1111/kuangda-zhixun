@@ -1,6 +1,8 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedTinyIntJdbcType;
+import org.hibernate.annotations.JdbcType;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -18,9 +20,11 @@ public class AcademicCalendarEntity {
     @Column(name = "term_code", nullable = false, length = 32)
     private String termCode;
 
-    @Column(name = "academic_week", nullable = false)
+    @JdbcType(UnsignedTinyIntJdbcType.class)
+    @Column(name = "academic_week", nullable = false, columnDefinition = "INT")
     private int academicWeek;
 
+    @JdbcType(UnsignedTinyIntJdbcType.class)
     @Column(name = "weekday", nullable = false)
     private int weekday;
 

@@ -103,3 +103,19 @@
 - **上传归属校验**：上传入口统一校验 `scope` 字段为规范值（必填、长度上限、**拒绝首尾空白**；缺失 `term`/`venueCategory` 等返回 `40001` 而非 500），并校验 `scope.campus` 与楼栋 `building.campus` 一致；采集上传额外核对任务 `campus/termCode/academicWeek/weekday/buildingId/venueCategory/periodPair/targetDate`，副本“查询信息”同步核对校区/学期/周次/星期；只改校区、校区名前多空格或任务归属不一致即 `40001` 且无任何写入（不产生第二条范围记录，原公告/资格/事件不变）。`NoticeReviewUseCase` 在 `CONFIRM` 前再次核对公告校区与楼栋归属一致，防御历史脏数据按错误校区发布并覆盖同楼栋教室资格。
 - **上传幂等摘要包含 `roundId`**：`computeRequestHash` 纳入 `roundId`，同轮次同键重试返回原 `noticeId`，只改 `roundId` 复用同一 `Idempotency-Key` 返回 `40901`。
 - **回归测试**：新增 `NoticePolicyValidityRegressionTest`（8 用例）、`ApiValidationRegressionTest`（3 用例）、`UploadPublishGuardRegressionTest`（4 用例）、`MigrationConstraintAlignmentTest`（冻结迁移 SQL 与 UseCase 校验/默认策略静态对照，始终执行）、`MySqlMigrationSchemaTest`（Testcontainers MySQL 8.0.36 + Flyway 迁移与 CHECK/UNIQUE 约束，需可用 Docker 守护进程）；`ExtensibilityAcceptanceTest` 补充 `博6-A101` + `11-12` 全链路。本机全量 `mvn test`：**Tests run: 49, Failures: 0, Errors: 0, Skipped: 1**（仅 `MySqlMigrationSchemaTest` 因本机无 Docker 跳过）。当前 GitHub Actions `quality-gate` 运行环境同样未提供可连接的 Docker 守护进程，该用例在 CI 也按约定跳过，因此 **真实 MySQL 8.0 + Flyway 迁移执行未完成，不得记为通过**；需在具备 Docker/MySQL 的环境补跑 `MySqlMigrationSchemaTest` 后再闭环该项验证。
+
+## 首轮联调阻塞修复与真实 MySQL 验证（2026-12-22，Issue #375）
+
+- **真实 MySQL 启动失败（默认 `spring.jpa.hibernate.ddl-auto=validate`）**：保持默认 `validate`、不修改冻结迁移，也不以 `ddl-auto=none` 绕过。对齐实体映射与 `V20261215_001` 实际列类型：
+  - `TINYINT UNSIGNED` / `SMALLINT UNSIGNED` 列（`academic_calendar.academic_week/weekday`、`collection_task.academic_week/weekday/fetch_attempt_count/upload_attempt_count`、`idempotency_record.http_status`、`opening_rule.review_timeout_minutes/prefetch_hour_local`、`outbox_event.retry_count`、`seat_layout.grid_rows/grid_cols`、`seat_position.row_no/col_no`）改用自定义 Hibernate `UnsignedTinyIntJdbcType` / `UnsignedSmallIntJdbcType`：schema 校验按 JDBC `TINYINT`/`SMALLINT` 匹配真实 MySQL 无符号列，运行时以 Java `int` 绑定/读取，保留 `0..255` 与 `0..65535` 无符号范围；极值列仅在 H2 测试 `create-drop` 建表时通过 `columnDefinition = "INT"` 放宽，不影响 MySQL `validate`。
+  - `notice.content_sha256`、`source_file.sha256_checksum`、`idempotency_record.request_hash`、`resource_audit_log.trace_id`、`outbox_event.trace_id` 对齐实际 `CHAR`；9 个 `JSON` 列（`opening_rule.*`、`notice.diff_summary_json`、`source_file.query_info_meta`、`outbox_event.payload_json`、`resource_audit_log.before/after_snapshot`、`idempotency_record.response_body_json`）按 `LONGVARCHAR` 映射，匹配 MySQL JSON 列且不改变读写语义。
+- **A/B 时间格式不兼容**：新增 `ApiTimeFormat`（`yyyy-MM-dd'T'HH:mm:ss` + 可选 3~9 位小数秒 + `+08:00`），A 对外 `validFrom/validTo`、`createdAt`、`reviewDueAt`、Outbox 事件时间等统一**始终输出秒**（如 `2026-12-22T00:00:00+08:00`、`2026-12-22T12:00:00+08:00`），同时保留非零毫秒/微秒精度，避免整分/整点省略秒导致 B IF-B-02 返回 50301。
+- **新增/调整回归测试**：
+  - `ApiTimeFormatTest`（2 用例）：整点/整分必带秒、小数秒保留、null；
+  - `NoticePolicyValidityRegressionTest` 扩展整日有效期断言：实际 API 返回 `00:00:00+08:00` / `23:59:59+08:00`（原整分回归断言同步更新为带秒）；
+  - `RealMySqlStartupVerificationTest`（环境变量 `RESOURCE_IT_MYSQL_URL` 启用；无真实 MySQL 时跳过）：Flyway 执行三份冻结迁移 → Spring 上下文以 `validate` 启动 → 校验列类型仍为 `tinyint unsigned` / `smallint unsigned` → Hibernate 写入并读回 `academic_week=255`、`row_no=32768`、`col_no=65535`、`grid_rows/grid_cols=65535` → `/actuator/health` 200 `UP`。
+- **本机实测证据（2026-12-22）**：
+  - 隔离真实 MySQL **8.4.13**（`127.0.0.1:3307`）空库 `campus_resource_it`：Flyway 成功执行 3 份迁移；`mvn -Dtest=RealMySqlStartupVerificationTest test` → **Tests run: 1, Failures: 0, Errors: 0, Skipped: 0**；
+  - 打包 JAR 连接已迁移的真实 MySQL `campus_resource`：启动日志 `Tomcat started on port 18081` / `Started ResourceServiceApplication in 8.855 seconds`，`GET /actuator/health` → `200 {"status":"UP"}`；
+  - H2 常规全量 `mvn test`：**Tests run: 52, Failures: 0, Errors: 0, Skipped: 2**（跳过为需 Docker 的 `MySqlMigrationSchemaTest` 与未设置 `RESOURCE_IT_MYSQL_URL` 的 `RealMySqlStartupVerificationTest`；后者在本机真实 MySQL 环境已实跑通过）；
+  - 未执行/未声称：真实 Kafka→D 消费/SSE/回放、Redis、真实 Auth/JWKS/OBS 集群、PL02–PL04、Docker Testcontainers 用例；Kafka 异步链路与第二轮联调仍待 Kafka 就绪后执行。
