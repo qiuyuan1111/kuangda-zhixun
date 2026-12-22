@@ -1,6 +1,8 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 
 @Entity
@@ -38,10 +40,11 @@ public class SourceFileEntity {
     @Column(name = "file_size_bytes", nullable = false)
     private long fileSizeBytes;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(name = "sha256_checksum", nullable = false, length = 64)
     private String sha256Checksum;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "query_info_meta")
     private String queryInfoMeta;
 

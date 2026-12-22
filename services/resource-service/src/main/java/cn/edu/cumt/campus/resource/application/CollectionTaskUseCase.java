@@ -1,6 +1,7 @@
 package cn.edu.cumt.campus.resource.application;
 
 import cn.edu.cumt.campus.resource.domain.model.CollectionScope;
+import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
@@ -137,7 +138,7 @@ public class CollectionTaskUseCase {
                 throw new BizException(ErrorCode.CONFLICT, "taskId 已被不同范围任务占用: " + taskId);
             }
             CreateTaskResponse reused = new CreateTaskResponse(t.getTaskId(), t.getStage(),
-                    t.getCreatedAt().atZone(CAMPUS_ZONE).toOffsetDateTime().toString());
+                    ApiTimeFormat.format(t.getCreatedAt()));
             idempotencyStore.saveRecord(operatorId, endpoint, idempotencyKey, requestHash, reused);
             return reused;
         }
@@ -165,7 +166,7 @@ public class CollectionTaskUseCase {
                 operatorId, operatorRole, traceId, Map.of("stage", "REGISTERED", "roundId", entity.getRoundId()));
 
         CreateTaskResponse resp = new CreateTaskResponse(entity.getTaskId(), entity.getStage(),
-                entity.getCreatedAt().atZone(CAMPUS_ZONE).toOffsetDateTime().toString());
+                ApiTimeFormat.format(entity.getCreatedAt()));
         idempotencyStore.saveRecord(operatorId, endpoint, idempotencyKey, requestHash, resp);
         return resp;
     }
