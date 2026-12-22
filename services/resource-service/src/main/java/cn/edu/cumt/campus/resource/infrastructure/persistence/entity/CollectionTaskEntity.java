@@ -1,6 +1,9 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedTinyIntJdbcType;
+import org.hibernate.annotations.JdbcType;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -30,9 +33,11 @@ public class CollectionTaskEntity {
     @Column(name = "term_code", nullable = false, length = 32)
     private String termCode;
 
-    @Column(name = "academic_week", nullable = false)
+    @JdbcType(UnsignedTinyIntJdbcType.class)
+    @Column(name = "academic_week", nullable = false, columnDefinition = "INT")
     private int academicWeek;
 
+    @JdbcType(UnsignedTinyIntJdbcType.class)
     @Column(name = "weekday", nullable = false)
     private int weekday;
 
@@ -51,9 +56,11 @@ public class CollectionTaskEntity {
     @Column(name = "stage", nullable = false, length = 24)
     private String stage = "REGISTERED";
 
+    @JdbcType(UnsignedTinyIntJdbcType.class)
     @Column(name = "fetch_attempt_count", nullable = false)
     private int fetchAttemptCount = 0;
 
+    @JdbcType(UnsignedSmallIntJdbcType.class)
     @Column(name = "upload_attempt_count", nullable = false)
     private int uploadAttemptCount = 0;
 
