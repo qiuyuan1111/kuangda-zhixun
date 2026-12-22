@@ -1,4 +1,4 @@
-import { apiGet } from '@/api/client'
+import { apiGet, apiRequest } from '@/api/client'
 
 export interface BuildingItem {
   buildingId: string
@@ -89,6 +89,21 @@ export interface RoomLayoutHistoryResult {
   items: LayoutHistoryItem[]
 }
 
+export interface PatchRoomStatusRequest {
+  version: number
+  enabled?: boolean
+  temporarilyClosed?: boolean
+  closeReason?: string
+}
+
+export interface PatchRoomStatusResult {
+  roomId: string
+  enabled: boolean
+  temporarilyClosed: boolean
+  version: number
+  effectiveAt: string
+}
+
 export const SLOT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'S1', label: 'S1（第 1-2 节）' },
   { value: 'S2', label: 'S2（第 1-2 节）' },
@@ -171,5 +186,29 @@ export function listRoomLayouts(roomId: string, signal?: AbortSignal) {
   return apiGet<RoomLayoutHistoryResult>(
     `/api/v1/resource/rooms/${encodeURIComponent(roomId)}/layouts`,
     { role: 'RESOURCE_ADMIN', signal },
+  )
+}
+
+export function patchRoomStatus(
+  roomId: string,
+  body: PatchRoomStatusRequest,
+  signal?: AbortSignal,
+) {
+  const payload: PatchRoomStatusRequest = { version: body.version }
+  if (typeof body.enabled === 'boolean') payload.enabled = body.enabled
+  if (typeof body.temporarilyClosed === 'boolean') {
+    payload.temporarilyClosed = body.temporarilyClosed
+  }
+  const trimmedReason = body.closeReason?.trim()
+  if (trimmedReason) payload.closeReason = trimmedReason
+  return apiRequest<PatchRoomStatusResult>(
+    `/api/v1/resource/rooms/${encodeURIComponent(roomId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+      role: 'RESOURCE_ADMIN',
+      idempotencyKey: `patch-room-${roomId}-v${body.version}-${Date.now()}`,
+      signal,
+    },
   )
 }

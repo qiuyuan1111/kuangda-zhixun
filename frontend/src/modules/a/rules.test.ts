@@ -4,11 +4,13 @@ import {
   buildingTypeLabel,
   eligibilityLabel,
   eligibilityReasonLabel,
+  extractConflictVersion,
   filterRoomsByKeyword,
   formatCampusTime,
   layoutStatusLabel,
   normalizeRoomIdInput,
   seatPointPercent,
+  validatePatchRoomForm,
 } from './rules'
 
 const SAMPLE_ROOMS: RoomEligibilityItem[] = [
@@ -92,5 +94,33 @@ describe('A resource room rules', () => {
     expect(formatCampusTime('')).toBe('—')
     expect(formatCampusTime('not-a-date')).toBe('not-a-date')
     expect(formatCampusTime('2026-12-22T02:00:00Z')).toContain('10:00:00')
+  })
+
+  it('validates IF-A-09 room status patch forms', () => {
+    expect(validatePatchRoomForm({ version: 0, temporarilyClosed: true })).toBe(
+      '乐观锁版本号 version 必须是大于等于 1 的整数',
+    )
+    expect(validatePatchRoomForm({ version: 1.5, enabled: false })).toBe(
+      '乐观锁版本号 version 必须是大于等于 1 的整数',
+    )
+    expect(validatePatchRoomForm({ version: 1 })).toBe(
+      'enabled 与 temporarilyClosed 至少需要指定一项',
+    )
+    expect(
+      validatePatchRoomForm({ version: 1, temporarilyClosed: true, closeReason: 'a'.repeat(256) }),
+    ).toBe('关闭原因长度不能超过 255 个字符')
+    expect(
+      validatePatchRoomForm({ version: 2, temporarilyClosed: true, closeReason: '临时检修' }),
+    ).toBeNull()
+    expect(validatePatchRoomForm({ version: 2, temporarilyClosed: false })).toBeNull()
+    expect(validatePatchRoomForm({ version: 1, enabled: false })).toBeNull()
+    expect(validatePatchRoomForm({ version: 3, enabled: true })).toBeNull()
+  })
+
+  it('extracts current version from 40901 conflict messages', () => {
+    expect(extractConflictVersion('教室版本冲突，期望 version=1，当前 version=3')).toBe(3)
+    expect(extractConflictVersion('当前version=12')).toBe(12)
+    expect(extractConflictVersion('参数错误')).toBeNull()
+    expect(extractConflictVersion(null)).toBeNull()
   })
 })

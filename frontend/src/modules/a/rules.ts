@@ -83,3 +83,31 @@ export function formatCampusTime(iso: string | null | undefined): string {
     hour12: false,
   }).format(date)
 }
+
+export function validatePatchRoomForm(input: {
+  version: number
+  enabled?: boolean
+  temporarilyClosed?: boolean
+  closeReason?: string
+}): string | null {
+  if (!Number.isInteger(input.version) || input.version < 1) {
+    return '乐观锁版本号 version 必须是大于等于 1 的整数'
+  }
+  const hasEnabled = typeof input.enabled === 'boolean'
+  const hasClosed = typeof input.temporarilyClosed === 'boolean'
+  if (!hasEnabled && !hasClosed) {
+    return 'enabled 与 temporarilyClosed 至少需要指定一项'
+  }
+  if (input.closeReason !== undefined && input.closeReason.trim().length > 255) {
+    return '关闭原因长度不能超过 255 个字符'
+  }
+  return null
+}
+
+export function extractConflictVersion(message: string | null | undefined): number | null {
+  if (!message) return null
+  const match = message.match(/当前\s*version\s*=\s*(\d+)/i)
+  if (!match) return null
+  const parsed = Number(match[1])
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : null
+}

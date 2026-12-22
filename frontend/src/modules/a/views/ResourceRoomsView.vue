@@ -8,10 +8,12 @@ import {
   listBuildings,
   listRoomLayouts,
   listRooms,
+  patchRoomStatus,
   SLOT_OPTIONS,
   todayInCampus,
   type BuildingItem,
   type LayoutHistoryItem,
+  type PatchRoomStatusRequest,
   type RoomEligibilityDetail,
   type RoomEligibilityItem,
   type RoomLayoutDetail,
@@ -21,11 +23,13 @@ import {
   buildingTypeLabel,
   eligibilityLabel,
   eligibilityReasonLabel,
+  extractConflictVersion,
   filterRoomsByKeyword,
   formatCampusTime,
   layoutStatusLabel,
   normalizeRoomIdInput,
   seatPointPercent,
+  validatePatchRoomForm,
 } from '../rules'
 
 const filters = reactive({
@@ -59,6 +63,22 @@ const layoutDetail = ref<RoomLayoutDetail | null>(null)
 const layoutLoading = ref(false)
 const layoutEmptyMessage = ref('')
 const layoutError = ref('')
+
+type PatchAction = 'TEMP_CLOSE' | 'RESTORE_CLOSE' | 'DISABLE_ROOM' | 'ENABLE_ROOM'
+const roomVersionCache = ref<Record<string, number>>({})
+const patchForm = reactive<{
+  action: PatchAction
+  version: number
+  closeReason: string
+}>({
+  action: 'TEMP_CLOSE',
+  version: 1,
+  closeReason: '',
+})
+const patchSubmitting = ref(false)
+const patchSuccessMessage = ref('')
+const patchErrorMessage = ref('')
+const patchConflictVersion = ref<number | null>(null)
 
 let listController: AbortController | null = null
 let detailController: AbortController | null = null
@@ -211,6 +231,11 @@ async function openRoomDetail(roomIdInput: string) {
   selectedLayoutVersion.value = undefined
   layoutEmptyMessage.value = ''
   layoutError.value = ''
+  patchForm.version = roomVersionCache.value[roomId] ?? 1
+  patchForm.closeReason = ''
+  patchSuccessMessage.value = ''
+  patchErrorMessage.value = ''
+  patchConflictVersion.value = null
 
   try {
     const [eligResult, historyResult] = await Promise.all([
@@ -218,6 +243,11 @@ async function openRoomDetail(roomIdInput: string) {
       listRoomLayouts(roomId, controller.signal),
     ])
     eligibilityDetail.value = eligResult.data
+    patchForm.action = eligResult.data.reason === 'CLOSED'
+      ? 'RESTORE_CLOSE'
+      : eligResult.data.reason === 'DISABLED'
+        ? 'ENABLE_ROOM'
+        : 'TEMP_CLOSE'
     detailTraceId.value = eligResult.envelope.traceId
     layoutHistory.value = historyResult.data.items ?? []
     if (layoutHistory.value.length > 0) {
@@ -247,6 +277,78 @@ function onLayoutVersionChange(nextVersion: number) {
   loadLayoutByVersion(selectedRoomId.value, nextVersion)
 }
 
+function buildPatchPayload(): PatchRoomStatusRequest {
+  const version = Number(patchForm.version)
+  if (patchForm.action === 'TEMP_CLOSE') {
+    return {
+      version,
+      temporarilyClosed: true,
+      closeReason: patchForm.closeReason.trim() || undefined,
+    }
+  }
+  if (patchForm.action === 'RESTORE_CLOSE') {
+    return { version, temporarilyClosed: false }
+  }
+  if (patchForm.action === 'DISABLE_ROOM') {
+    return { version, enabled: false }
+  }
+  return { version, enabled: true }
+}
+
+function syncConflictVersion() {
+  if (patchConflictVersion.value === null) return
+  patchForm.version = patchConflictVersion.value
+  if (selectedRoomId.value) {
+    roomVersionCache.value = {
+      ...roomVersionCache.value,
+      [selectedRoomId.value]: patchConflictVersion.value,
+    }
+  }
+  patchConflictVersion.value = null
+  patchErrorMessage.value = ''
+}
+
+async function onSubmitPatchStatus() {
+  const roomId = selectedRoomId.value
+  if (!roomId) return
+  const payload = buildPatchPayload()
+  const validationError = validatePatchRoomForm(payload)
+  if (validationError) {
+    patchErrorMessage.value = validationError
+    patchSuccessMessage.value = ''
+    patchConflictVersion.value = null
+    return
+  }
+
+  patchSubmitting.value = true
+  patchSuccessMessage.value = ''
+  patchErrorMessage.value = ''
+  patchConflictVersion.value = null
+  try {
+    const patchRes = await patchRoomStatus(roomId, payload)
+    roomVersionCache.value = {
+      ...roomVersionCache.value,
+      [roomId]: patchRes.data.version,
+    }
+    patchForm.version = patchRes.data.version
+    // T-037: 禁止乐观标为可用；提交 IF-A-09 后立即重调 IF-A-02 与 IF-A-01 以服务端完整重判结果为准
+    const [latestElig] = await Promise.all([
+      getRoomEligibility(roomId, filters.date, filters.slot),
+      loadRooms(),
+    ])
+    eligibilityDetail.value = latestElig.data
+    detailTraceId.value = latestElig.envelope.traceId
+    patchSuccessMessage.value = `IF-A-09 已生效（version=${patchRes.data.version}），服务端重判结果：${eligibilityLabel(latestElig.data.eligibility)}（${eligibilityReasonLabel(latestElig.data.reason)}）`
+  } catch (error) {
+    patchErrorMessage.value = errorText(error)
+    if (error instanceof ApiError && error.code === 40901) {
+      patchConflictVersion.value = extractConflictVersion(error.message)
+    }
+  } finally {
+    patchSubmitting.value = false
+  }
+}
+
 onMounted(() => {
   loadBuildings()
   loadRooms()
@@ -265,7 +367,7 @@ onBeforeUnmount(() => {
       <div>
         <h1 class="page-title">教室管理与开放资格</h1>
         <p class="page-subtitle">
-          UI-07 最小验收页（RESOURCE_ADMIN）：实时调用模块 A 楼栋、教室开放资格与无编号座位布局接口。
+          UI-07 教室管理（RESOURCE_ADMIN，对齐 Frontend_V0.1）：楼宇筛选、开放资格、座位布局与 IF-A-09 启停/临时关闭管理；未定义的基础属性编辑接口按规范暂不开放。
         </p>
       </div>
       <div class="header-stats">
@@ -516,6 +618,99 @@ onBeforeUnmount(() => {
           </el-descriptions>
         </div>
 
+        <div v-if="eligibilityDetail" class="drawer-section">
+          <h2 class="section-title">教室启停与临时关闭管理（IF-A-09）</h2>
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            title="规则约束（T-037）：解除临时关闭或重新启用后，前端不可直接标为可用，将立即触发 IF-A-02 / IF-A-01 由服务端按楼栋、教室与公告完整重判。"
+            class="posid-alert"
+          />
+
+          <form class="patch-form" @submit.prevent="onSubmitPatchStatus">
+            <div class="patch-row">
+              <div class="filter-field">
+                <label for="a-patch-action">变更动作</label>
+                <el-select
+                  id="a-patch-action"
+                  v-model="patchForm.action"
+                  size="small"
+                  style="width: 170px"
+                >
+                  <el-option label="临时关闭教室" value="TEMP_CLOSE" />
+                  <el-option label="解除临时关闭" value="RESTORE_CLOSE" />
+                  <el-option label="停用教室" value="DISABLE_ROOM" />
+                  <el-option label="启用教室" value="ENABLE_ROOM" />
+                </el-select>
+              </div>
+              <div class="filter-field">
+                <label for="a-patch-version">乐观锁 version</label>
+                <el-input-number
+                  id="a-patch-version"
+                  v-model="patchForm.version"
+                  :min="1"
+                  :step="1"
+                  :precision="0"
+                  size="small"
+                  style="width: 120px"
+                />
+              </div>
+              <div v-if="patchForm.action === 'TEMP_CLOSE'" class="filter-field patch-reason-field">
+                <label for="a-patch-reason">关闭原因（可选）</label>
+                <el-input
+                  id="a-patch-reason"
+                  v-model="patchForm.closeReason"
+                  placeholder="如：临时检修 / 考场占用"
+                  maxlength="255"
+                  clearable
+                  size="small"
+                  style="width: 210px"
+                />
+              </div>
+            </div>
+            <div class="patch-hint muted">
+              提示：IF-A-01 / IF-A-02 冻结响应不返回教室 version，默认 1；如遇 40901 版本冲突可一键同步当前版本后重试。
+            </div>
+            <div class="patch-actions">
+              <el-button
+                type="primary"
+                size="small"
+                :loading="patchSubmitting"
+                native-type="submit"
+              >
+                提交状态变更（IF-A-09）
+              </el-button>
+              <el-button
+                v-if="patchConflictVersion !== null"
+                type="warning"
+                plain
+                size="small"
+                @click="syncConflictVersion"
+              >
+                同步当前版本 v{{ patchConflictVersion }}
+              </el-button>
+            </div>
+          </form>
+
+          <el-alert
+            v-if="patchSuccessMessage"
+            type="success"
+            :closable="false"
+            show-icon
+            :title="patchSuccessMessage"
+            class="patch-feedback"
+          />
+          <el-alert
+            v-if="patchErrorMessage"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="patchErrorMessage"
+            class="patch-feedback"
+          />
+        </div>
+
         <div class="drawer-section">
           <div class="section-header">
             <h2 class="section-title">座位布局与版本历史（A-API-15 / IF-A-03）</h2>
@@ -741,6 +936,32 @@ onBeforeUnmount(() => {
 }
 .posid-alert {
   margin-bottom: 10px;
+}
+.patch-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+}
+.patch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.patch-hint {
+  font-size: 12px;
+}
+.patch-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.patch-feedback {
+  margin-top: 8px;
 }
 .layout-meta {
   display: flex;
