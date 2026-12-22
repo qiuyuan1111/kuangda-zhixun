@@ -64,6 +64,20 @@ python -m pytest -q tests/test_appearance.py tests/test_b_accuracy.py
 
 启动命令为 `python -m uvicorn monitor.main:build --factory --port 8082`。只启动 HTTP 服务时，已受理任务保留在待处理队列。
 
+#### 首轮 TEST 联调
+
+由启动环境注入配置。显式的 `B_*` 变量优先，空值或纯空白按未配置处理。密码和服务令牌保留原值，其他配置去除首尾空白。不要在仓库保存令牌、私钥或密码。
+
+| 用途 | 统一配置与 B 的对应关系 |
+| --- | --- |
+| 环境 | `APP_ENV=TEST` 或 `B_ENV=TEST`。两者都有值时忽略大小写比较，任何环境下不一致都拒绝启动。 |
+| 签名验证 | 仅在 TEST 下，`AUTH_JWKS_URI`、`AUTH_ISSUER`、`AUTH_AUDIENCE` 分别补充 `B_JWKS_URL`、`B_ISSUER`、`B_AUDIENCE`。签发者也可由 `JWT_ISSUER` 提供。使用组内指定的测试公钥地址与签发参数，保留 RS256 验签及权限校验。其他环境须独立注入正式的 B 鉴权配置。 |
+| B 调 A | TEST 缺省地址为 `http://127.0.0.1:8081`，可用 `RESOURCE_BASE_URL` 覆盖。`MONITOR_SERVICE_TOKEN` 对应 `B_SERVICE_TOKEN`，使用 A 端认可的 `monitor-service` 身份和受众，映射为 `SERVICE_B`。 |
+| C、D、E 调 B | 令牌的 `aud` 要匹配 `B_SERVICE_AUDIENCE`，各调用方的 `clientId`、`scope` 和教室范围与 `B_QUERY_POLICY` 对应。`AUTH_AUDIENCE` 用英文逗号分隔多个受众时，须显式指定单个 `B_AUDIENCE`，并按需单独指定服务受众。D、E 的 `FEEDBACK_CONTEXT_KEY` 不属于 B。 |
+| 持久化 | `MYSQL_HOST`、`MYSQL_PORT` 提供地址和端口。`MONITOR_DB_NAME=campus_monitor`，`MONITOR_DB_USER=svc_monitor_app`，`MONITOR_DB_PASSWORD` 由凭据管理注入。运行账号与 Flyway 迁移账号分离。 |
+
+部署前还要指定 `B_CATALOG`、`B_IDEMPOTENCY_HOURS`，查询联调需提供 `B_QUERY_POLICY`。时间和教室以 A 的实际开放节次、机位登记和布局版本为准。先提交授权的 SIMULATED 序列，核对任务回执，再由 worker 发布一帧，检查 IF-B-02 最新状态及 IF-B-03 历史查询。仅启动 HTTP 进程不会自动生成帧。
+
 ### 处理采样
 
 独立 worker 取得已受理的测试任务号后，调用 `monitor.worker.run_test`，传入 B 库适配器 `TestRuns`、A 资源适配器、素材目录的 `media`、任务号、模型版本及按采集顺序生成的 `Sample`。视频和模拟序列按 30 秒间隔提供观测，漏采时保留序号空档。照片按登记时刻只处理一次。缺失、遮挡和识别失败的位置给出无效的 UNKNOWN。会话和逐座结果分别写入 `monitoring_session`、`seat_observation`，不更新日常快照。
