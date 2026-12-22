@@ -1,0 +1,77 @@
+:root {
+  --c-primary: #245b91;
+  --c-free: #18794e;
+  --c-occupied: #b42318;
+  --c-reserved: #9a6700;
+  --c-unknown: #667085;
+  --c-bg: #f5f7fa;
+  --c-surface: #ffffff;
+  --c-border: #d7dee8;
+  --c-text: #1f2937;
+  --c-muted: #667085;
+  --radius: 8px;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--c-text);
+  background: var(--c-bg);
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--c-bg);
+}
+
+a {
+  color: var(--c-primary);
+  text-decoration: none;
+}
+
+.page-card {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+
+.page-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+
+.page-subtitle {
+  margin: 0 0 18px;
+  color: var(--c-muted);
+  font-size: 14px;
+}
+
+.error-text {
+  color: var(--c-occupied);
+  word-break: break-word;
+}
+
+.muted {
+  color: var(--c-muted);
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: currentColor;
+}
+
+@media (max-width: 720px) {
+  .page-card {
+    padding: 14px;
+  }
+  .page-title {
+    font-size: 19px;
+  }
+}
