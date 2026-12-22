@@ -1,35 +1,32 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useSessionStore, type DemoRole } from '@/stores/session'
+import { DEMO_ROLE_OPTIONS, useSessionStore, type DemoRole } from '@/stores/session'
 
 const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 
-const navItems = computed(() =>
-  session.role === 'GOVERNANCE_ADMIN'
-    ? [{ to: '/admin/governance/tickets', label: '治理工单' }]
-    : [
-        { to: '/feedback/new', label: '提交反馈' },
-        { to: '/feedback/mine', label: '我的反馈' },
-      ],
-)
-
-function onRoleChange(role: DemoRole) {
-  session.setRole(role)
-  if (route.path === '/' || !navItemsFor(role).some((item) => route.path.startsWith(item.to))) {
-    router.push(role === 'GOVERNANCE_ADMIN' ? '/admin/governance/tickets' : '/feedback/new')
-  }
+function navItemsFor(role: DemoRole) {
+  return router
+    .getRoutes()
+    .filter(
+      (item) =>
+        item.meta.navLabel && (!item.meta.roles || item.meta.roles.includes(role)),
+    )
+    .sort((a, b) => (a.meta.navOrder ?? 999) - (b.meta.navOrder ?? 999))
+    .map((item) => ({ to: item.path, label: item.meta.navLabel as string }))
 }
 
-function navItemsFor(role: DemoRole) {
-  return role === 'GOVERNANCE_ADMIN'
-    ? [{ to: '/admin/governance/tickets', label: '治理工单' }]
-    : [
-        { to: '/feedback/new', label: '提交反馈' },
-        { to: '/feedback/mine', label: '我的反馈' },
-      ]
+const navItems = computed(() => navItemsFor(session.role))
+
+function onRoleChange(value: string) {
+  const role = value as DemoRole
+  session.setRole(role)
+  const allowed = navItemsFor(role)
+  if (!allowed.some((item) => route.path.startsWith(item.to))) {
+    router.push(allowed[0]?.to ?? '/403')
+  }
 }
 </script>
 
@@ -40,7 +37,7 @@ function navItemsFor(role: DemoRole) {
         <span class="brand-mark" aria-hidden="true">座</span>
         <div>
           <strong>校园智能寻座平台</strong>
-          <span class="brand-module">模块 E · 反馈与治理</span>
+          <span class="brand-module">M2 验收 Demo · TEST 环境</span>
         </div>
       </div>
       <div class="shell-role">
@@ -52,8 +49,12 @@ function navItemsFor(role: DemoRole) {
           style="width: 150px"
           @change="onRoleChange"
         >
-          <el-option label="学生" value="STUDENT" />
-          <el-option label="治理管理员" value="GOVERNANCE_ADMIN" />
+          <el-option
+            v-for="item in DEMO_ROLE_OPTIONS"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
         </el-select>
       </div>
     </header>

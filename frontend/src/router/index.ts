@@ -8,6 +8,8 @@ declare module 'vue-router' {
     title?: string
     module?: string
     roles?: DemoRole[]
+    navLabel?: string
+    navOrder?: number
   }
 }
 
@@ -17,10 +19,20 @@ const moduleLoaders = import.meta.glob<{ default: RouteRecordRaw[] }>('../module
 
 const moduleRoutes = Object.values(moduleLoaders).flatMap((module) => module.default)
 
+function firstAccessiblePath(role: DemoRole): string {
+  const candidates = moduleRoutes
+    .filter(
+      (route) =>
+        route.meta?.navLabel && (!route.meta.roles || route.meta.roles.includes(role)),
+    )
+    .sort((a, b) => (a.meta?.navOrder ?? 999) - (b.meta?.navOrder ?? 999))
+  return candidates[0]?.path ?? '/403'
+}
+
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
-    redirect: () => (readDemoRole() === 'GOVERNANCE_ADMIN' ? '/admin/governance/tickets' : '/feedback/new'),
+    redirect: () => firstAccessiblePath(readDemoRole()),
   },
   ...moduleRoutes,
   { path: '/403', name: 'forbidden', component: ForbiddenView, meta: { title: '无权限' } },
