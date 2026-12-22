@@ -198,9 +198,9 @@ class NoticePolicyValidityRegressionTest {
                 .andExpect(jsonPath("$.data.eligibility").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.reason").value("EXPIRED"))
                 .andExpect(jsonPath("$.data.validFrom")
-                        .value(yesterday.atTime(10, 10).atZone(CAMPUS_ZONE).toOffsetDateTime().toString()))
+                        .value(yesterday + "T10:10:00+08:00"))
                 .andExpect(jsonPath("$.data.validTo")
-                        .value(yesterday.atTime(12, 0).atZone(CAMPUS_ZONE).toOffsetDateTime().toString()));
+                        .value(yesterday + "T12:00:00+08:00"));
     }
 
     @Test
@@ -215,6 +215,16 @@ class NoticePolicyValidityRegressionTest {
         assertThat(notice.getValidFrom()).isEqualTo(date.atStartOfDay(CAMPUS_ZONE).toInstant());
         assertThat(notice.getValidTo())
                 .isEqualTo(date.plusDays(1).atStartOfDay(CAMPUS_ZONE).minusSeconds(1).toInstant());
+
+        // A/B 时间格式回归：整点/整分有效期也必须输出秒（00:00:00、23:59:59），不得省略为 00:00
+        confirm(noticeId, "IDEM-VAL-DAY-VER");
+        mockMvc.perform(get("/api/v1/resource/rooms/B2-A302/eligibility")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", date.toString())
+                        .param("slot", "S3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.validFrom").value(date + "T00:00:00+08:00"))
+                .andExpect(jsonPath("$.data.validTo").value(date + "T23:59:59+08:00"));
     }
 
     @Test

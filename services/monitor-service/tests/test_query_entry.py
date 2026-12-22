@@ -142,8 +142,18 @@ async def api(live, monkeypatch):
         yield http, reader
 
 
-async def test_current_scope_trace_and_layout(api, live):
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-12-16T10:10:00+08:00", "2026-12-16T12:00:00+08:00"),
+        ("2026-12-16T00:00+08:00", "2026-12-17T00:00+08:00"),
+        ("2026-12-16T10:30+08:00", "2026-12-16T02:30:00.001Z"),
+        ("2026-12-16T02:30Z", "2026-12-16T02:31Z"),
+    ],
+)
+async def test_current_scope_trace_and_layout(api, live, start, end):
     http, reader = api
+    live.eligibility.update(validFrom=start, validTo=end)
     req = live.headers("c")
     res = await http.get(ROOT + "/latest", headers=req)
     assert res.status_code == 404 and res.json()["code"] == 40401
@@ -164,7 +174,14 @@ async def test_current_scope_trace_and_layout(api, live):
         ({"eligibility": "UNAVAILABLE", "reason": "SOURCE_UNAVAILABLE"}, 50301),
         ({"roomId": "other"}, 50301),
         ({"validTo": NOW.isoformat()}, 40302),
+        ({"validTo": "2026-12-16T10:30+08:00"}, 40302),
+        ({"validFrom": "2026-12-16T10:31+08:00"}, 40302),
         ({"validFrom": None}, 50301),
+        ({"validFrom": "2026-12-16T10:10"}, 50301),
+        ({"validTo": "2026-12-16T12:00+08:60"}, 50301),
+        ({"validFrom": "2026-12-16T09:60+08:00"}, 50301),
+        ({"validFrom": "2026-02-30T10:10+08:00"}, 50301),
+        ({"validFrom": "2026-12-16T10:10.123+08:00"}, 50301),
     ],
 )
 async def test_unavailable_or_unverifiable(api, live, fields, expected):
@@ -172,7 +189,15 @@ async def test_unavailable_or_unverifiable(api, live, fields, expected):
     live.eligibility.update(fields)
     res = await http.get(ROOT + "/latest", headers=live.headers())
     assert res.json()["code"] == expected and res.json()["data"] is None
+    assert len(live.calls) == 1
     reader.current.assert_not_called()
+
+
+async def test_minute_precision_is_not_a_history_query_format(api, live):
+    http, reader = api
+    res = await http.get(ROOT + "/history", params={"at": "2026-12-16T02:01Z"}, headers=live.headers())
+    assert res.status_code == 400 and res.json()["code"] == 40001
+    assert not live.calls and not reader.method_calls
 
 
 async def test_denied_requests_do_not_reach_dependencies(api, live):
@@ -275,6 +300,7 @@ async def test_mysql_entry_reads_same_published_frame(live, monkeypatch):
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://b") as http,
     ):
+        live.eligibility.update(validFrom="2026-12-16T10:10+08:00", validTo="2026-12-16T11:00+08:00")
         current = await http.get(ROOT + "/latest", headers=live.headers("c"))
         assert current.status_code == 200
         frame = current.json()["data"]
