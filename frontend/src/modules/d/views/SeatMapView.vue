@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AsyncPanel from '@/components/AsyncPanel.vue'
 import SourceBadge from '@/components/SourceBadge.vue'
-import { ApiError } from '@/api/client'
+import { ApiError, createIdempotencyKey } from '@/api/client'
 import {
   fetchSeatDetail,
   issueFeedbackContext,
@@ -14,12 +14,14 @@ import {
 } from '../api'
 import {
   DISPLAY_STATE_ORDER,
-  displayStateLabel,
   displayStateMeta,
+  feedbackContextIdempotencyKey,
   formatDateTime,
   invalidTypeLabel,
   isFeedbackEligible,
+  remainingInvalidKeys,
   restrictionNote,
+  seatPresentation,
   todayInCampus,
   type SeatPoint,
 } from '../rules'
@@ -43,6 +45,7 @@ const seats = ref<SeatPoint[]>([])
 const source = ref<'SIMULATED' | 'LIVE' | null>(null)
 const latestCaptureTime = ref<string | null>(null)
 const invalid = ref<InvalidInfo | null>(null)
+const affectedInvalidKeys = ref<string[]>([])
 const pageId = ref('')
 const loading = ref(true)
 const connection = ref<ConnectionState>('connecting')
@@ -131,6 +134,11 @@ function applyDetail(data: SeatDetailData) {
   source.value = data.source
   latestCaptureTime.value = data.latestCaptureTime
   invalid.value = data.invalid
+  affectedInvalidKeys.value = data.invalid
+    ? data.seats
+        .filter((seat) => seat.displayState === 'UNCONFIRMED')
+        .map((seat) => seat.seatKey)
+    : []
   if (selectedKey.value && !seats.value.some((seat) => seat.seatKey === selectedKey.value)) {
     selectedKey.value = null
     feedbackError.value = ''
@@ -147,17 +155,21 @@ function handleStreamEvent(
       if (!detail.value || evt.data.layoutVersion !== detail.value.layoutVersion) return
       source.value = evt.data.source
       latestCaptureTime.value = evt.data.latestCaptureTime
-      invalid.value = null
       const changed = new Map(evt.data.seats.map((seat) => [seat.seatKey, seat.displayState]))
       seats.value = seats.value.map((seat) => {
         const next = changed.get(seat.seatKey)
         return next ? { ...seat, displayState: next } : seat
       })
+      if (invalid.value) {
+        affectedInvalidKeys.value = remainingInvalidKeys(affectedInvalidKeys.value, evt.data.seats)
+        if (affectedInvalidKeys.value.length === 0) invalid.value = null
+      }
       break
     }
     case 'invalid': {
       if (!detail.value || evt.data.layoutVersion !== detail.value.layoutVersion) return
       invalid.value = evt.data.invalid
+      affectedInvalidKeys.value = [...new Set([...affectedInvalidKeys.value, ...evt.data.seatKeys])]
       const affected = new Set(evt.data.seatKeys)
       seats.value = seats.value.map((seat) =>
         affected.has(seat.seatKey) ? { ...seat, displayState: 'UNCONFIRMED' } : seat,
@@ -178,6 +190,7 @@ function handleStreamEvent(
       seats.value = []
       selectedKey.value = null
       invalid.value = null
+      affectedInvalidKeys.value = []
       feedbackError.value = ''
       stop('closed')
       break
@@ -333,12 +346,17 @@ async function openFeedback() {
   feedbackBusy.value = true
   feedbackError.value = ''
   try {
+    const idempotencyKey = feedbackContextIdempotencyKey(
+      pageId.value,
+      seat.seatKey,
+      createIdempotencyKey('nonce'),
+    )
     const result = await issueFeedbackContext(
       roomId.value,
       seat.seatKey,
       detail.value.layoutVersion,
       pageId.value,
-      `feedback-context-${roomId.value}-${seat.seatKey}-${detail.value.layoutVersion}`,
+      idempotencyKey,
     )
     await router.push({
       path: '/feedback/new',
@@ -426,7 +444,7 @@ onBeforeUnmount(stopConnection)
           :closable="false"
           show-icon
           :title="`当前状态失效：${invalidTypeLabel(invalid.type)}`"
-          :description="`起始时间：${formatDateTime(invalid.since)}。受影响座位已转为“暂未确认”，恢复需等待新有效帧。`"
+          :description="`起始时间：${formatDateTime(invalid.since)}。受影响座位已转为“暂未确认”，尚有 ${affectedInvalidKeys.length} 个座位未恢复新有效帧。`"
           class="notice"
         />
         <el-alert
@@ -495,18 +513,18 @@ onBeforeUnmount(stopConnection)
               <el-tag
                 size="small"
                 :style="{
-                  color: displayStateMeta(selectedSeat.displayState).color,
-                  borderColor: displayStateMeta(selectedSeat.displayState).color,
+                  color: seatPresentation(selectedSeat).color,
+                  borderColor: seatPresentation(selectedSeat).color,
                 }"
               >
-                {{ displayStateMeta(selectedSeat.displayState).icon }}
-                {{ displayStateLabel(selectedSeat.displayState) }}
+                {{ seatPresentation(selectedSeat).icon }}
+                {{ seatPresentation(selectedSeat).label }}
               </el-tag>
               <el-tag v-if="selectedSeat.restricted === true" size="small" type="danger">
                 安全提示：暂停推荐
               </el-tag>
               <el-tag v-else-if="selectedSeat.restricted === undefined" size="small" type="warning">
-                限制信息待核
+                限制信息不可用/待核
               </el-tag>
             </div>
             <p v-if="restrictionNote(selectedSeat)" class="selected-note">
@@ -526,7 +544,7 @@ onBeforeUnmount(stopConnection)
                 反馈该座位
               </el-button>
               <span v-if="!canFeedback" class="muted">
-                当前座位不可用或状态未确认，暂不可发送反馈
+                仅空闲且已确认未受限的座位可进入反馈
               </span>
             </div>
             <el-alert

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { displayStateLabel, displayStateMeta, layoutSeats, type SeatPoint } from '../rules'
+import { layoutSeats, seatPresentation, type SeatPoint } from '../rules'
 
 const props = withDefaults(
   defineProps<{
@@ -44,14 +44,14 @@ function choose(seat: SeatPoint) {
         :class="{ selectable: interactive, selected: seat.seatKey === selectedKey }"
         :tabindex="interactive ? 0 : undefined"
         :role="interactive ? 'button' : undefined"
-        :aria-label="`${displayStateLabel(seat.displayState)}${seat.restricted === true ? '，暂停推荐' : ''}`"
+        :aria-label="seatPresentation(seat).accessibleLabel"
         :aria-pressed="interactive ? seat.seatKey === selectedKey : undefined"
         @click="choose(seat)"
         @keydown.enter.prevent="choose(seat)"
         @keydown.space.prevent="choose(seat)"
       >
         <title>
-          {{ displayStateLabel(seat.displayState) }}
+          {{ seatPresentation(seat).accessibleLabel }}
           {{ seat.restricted === true ? '（安全提示：暂停推荐）' : '' }}
         </title>
         <rect
@@ -72,9 +72,9 @@ function choose(seat: SeatPoint) {
           width="52"
           height="36"
           rx="7"
-          :fill="displayStateMeta(seat.displayState).color"
+          :fill="seatPresentation(seat).color"
           fill-opacity="0.16"
-          :stroke="displayStateMeta(seat.displayState).color"
+          :stroke="seatPresentation(seat).color"
           stroke-width="2"
         />
         <text
@@ -83,18 +83,18 @@ function choose(seat: SeatPoint) {
           text-anchor="middle"
           font-size="16"
           font-weight="700"
-          :fill="displayStateMeta(seat.displayState).color"
+          :fill="seatPresentation(seat).color"
         >
-          {{ displayStateMeta(seat.displayState).icon }}
+          {{ seatPresentation(seat).icon }}
         </text>
         <text
-          v-if="seat.restricted === true"
+          v-if="seat.restricted === true || seat.restricted === undefined"
           :x="seat.cx + 22"
           :y="seat.cy - 12"
           text-anchor="middle"
           font-size="11"
           font-weight="700"
-          fill="#b42318"
+          :fill="seat.restricted === true ? '#b42318' : '#9a6700'"
         >
           !
         </text>

@@ -29,6 +29,11 @@ export const DISPLAY_STATE_ORDER: DisplayState[] = [
   'UNCONFIRMED',
 ]
 
+export interface SeatPresentation extends DisplayStateMeta {
+  unknownRestriction: boolean
+  accessibleLabel: string
+}
+
 const INVALID_LABELS: Record<InvalidType, string> = {
   PAUSED: '监测暂停',
   STREAM_LOST: '视频断流',
@@ -48,13 +53,34 @@ export function invalidTypeLabel(type: string): string {
   return INVALID_LABELS[type as InvalidType] ?? type
 }
 
-export function isFeedbackEligible(seat: Pick<SeatPoint, 'displayState' | 'restricted'> | null | undefined): boolean {
-  return Boolean(seat) && seat?.displayState === 'FREE' && seat.restricted !== true
+export function seatPresentation(seat: SeatPoint): SeatPresentation {
+  const base = displayStateMeta(seat.displayState)
+  if (seat.restricted !== undefined) {
+    return {
+      ...base,
+      unknownRestriction: false,
+      accessibleLabel: `${base.label}${seat.restricted ? '，暂停推荐' : ''}`,
+    }
+  }
+  const label = seat.displayState === 'FREE' ? '限制信息缺失（不显示可用）' : `${base.label}·限制待核`
+  return {
+    label,
+    icon: base.icon,
+    color: seat.displayState === 'FREE' ? '#667085' : base.color,
+    unknownRestriction: true,
+    accessibleLabel: `${base.label}，限制信息不可用/待核，不推荐${seat.displayState === 'FREE' ? '，不显示可用' : ''}`,
+  }
+}
+
+export function isFeedbackEligible(
+  seat: Pick<SeatPoint, 'displayState' | 'restricted'> | null | undefined,
+): boolean {
+  return Boolean(seat) && seat?.displayState === 'FREE' && seat.restricted === false
 }
 
 export function restrictionNote(seat: Pick<SeatPoint, 'restricted'>): string {
   if (seat.restricted === true) return '安全提示：该座位暂停推荐'
-  if (seat.restricted === undefined) return '限制信息待核，不推荐该座位'
+  if (seat.restricted === undefined) return '限制信息不可用/待核，不推荐且不显示可用'
   return ''
 }
 
@@ -102,11 +128,33 @@ export function normalizeReplayAt(value: string): string | null {
   return trimmed
 }
 
+export function feedbackContextIdempotencyKey(
+  pageId: string,
+  seatKey: string,
+  nonce: string,
+): string {
+  const seed = `${pageId}|${seatKey}|${nonce}`
+  let hash = 2166136261
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `feedback-context-${(hash >>> 0).toString(16)}-${nonce}`.slice(0, 128)
+}
+
+export function remainingInvalidKeys(
+  affected: string[],
+  updates: Array<{ seatKey: string; displayState: DisplayState }>,
+): string[] {
+  const restored = new Set(
+    updates.filter((item) => item.displayState !== 'UNCONFIRMED').map((item) => item.seatKey),
+  )
+  return affected.filter((key) => !restored.has(key))
+}
+
 export interface LaidOutSeat extends SeatPoint {
   cx: number
   cy: number
-  col: number
-  row: number
 }
 
 export interface SeatLayout {
@@ -117,31 +165,40 @@ export interface SeatLayout {
   items: LaidOutSeat[]
 }
 
-const CELL_WIDTH = 72
-const CELL_HEIGHT = 54
-const PADDING = 20
+const HORIZONTAL_PADDING = 44
+const VERTICAL_PADDING = 36
 
 export function layoutSeats(seats: SeatPoint[]): SeatLayout {
   const xs = [...new Set(seats.map((seat) => seat.x))].sort((a, b) => a - b)
   const ys = [...new Set(seats.map((seat) => seat.y))].sort((a, b) => a - b)
   const cols = Math.max(1, xs.length)
   const rows = Math.max(1, ys.length)
-  const items = seats.map((seat) => {
-    const col = xs.indexOf(seat.x)
-    const row = ys.indexOf(seat.y)
-    return {
-      ...seat,
-      col,
-      row,
-      cx: PADDING + col * CELL_WIDTH + CELL_WIDTH / 2,
-      cy: PADDING + row * CELL_HEIGHT + CELL_HEIGHT / 2,
-    }
-  })
-  return {
-    cols,
-    rows,
-    width: PADDING * 2 + cols * CELL_WIDTH,
-    height: PADDING * 2 + rows * CELL_HEIGHT,
-    items,
-  }
+  const minX = xs.length ? xs[0] : 0
+  const maxX = xs.length ? xs[xs.length - 1] : 0
+  const minY = ys.length ? ys[0] : 0
+  const maxY = ys.length ? ys[ys.length - 1] : 0
+  const spanX = maxX - minX
+  const spanY = maxY - minY
+
+  const width = spanX > 0 ? 700 : 260
+  const height =
+    spanX > 0 && spanY > 0
+      ? Math.max(220, Math.min(460, Math.round((width * spanY) / spanX)))
+      : spanY > 0
+        ? 420
+        : 180
+  const usableWidth = width - HORIZONTAL_PADDING * 2
+  const usableHeight = height - VERTICAL_PADDING * 2
+  const items = seats.map((seat) => ({
+    ...seat,
+    cx:
+      spanX > 0
+        ? HORIZONTAL_PADDING + ((seat.x - minX) / spanX) * usableWidth
+        : width / 2,
+    cy:
+      spanY > 0
+        ? VERTICAL_PADDING + ((seat.y - minY) / spanY) * usableHeight
+        : height / 2,
+  }))
+  return { cols, rows, width, height, items }
 }
