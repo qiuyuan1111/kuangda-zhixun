@@ -1,5 +1,5 @@
 import { ApiError } from '@/api/client'
-import type { RoomItem, StaleState, UnavailableScope } from './api'
+import type { RoomItem, SortOption, StaleState, UnavailableScope } from './api'
 
 const STALE_LABELS: Record<StaleState, string> = {
   FRESH: '新鲜 FRESH',
@@ -55,10 +55,54 @@ export function notRecommendableReason(
   return ''
 }
 
+export interface SearchConditions {
+  date: string
+  slot: string
+  building: string
+  minFree: number
+  sort: SortOption
+  page: number
+}
+
+/** 在发起请求前冻结当次查询条件，避免后续表单修改污染在途响应与结果跳转。 */
+export function createSearchConditions(input: {
+  date: string
+  slot: string
+  building: string
+  minFree: number | null | undefined
+  sort: SortOption
+  page: number
+}): SearchConditions {
+  return {
+    date: input.date,
+    slot: input.slot,
+    building: input.building.trim(),
+    minFree: input.minFree ?? 0,
+    sort: input.sort,
+    page: input.page,
+  }
+}
+
+export function sameSearchConditions(a: SearchConditions, b: SearchConditions): boolean {
+  return (
+    a.date === b.date &&
+    a.slot === b.slot &&
+    a.building === b.building &&
+    a.minFree === b.minFree &&
+    a.sort === b.sort &&
+    a.page === b.page
+  )
+}
+
 /** 学生端跳转 D 模块座位分布页（UI-21），不在前端展示内部位置 ID。 */
 export function seatMapPath(roomId: string, date: string, slot: string): string {
   const params = new URLSearchParams({ date, slot })
   return `/rooms/${encodeURIComponent(roomId)}?${params.toString()}`
+}
+
+/** 跳转只读取结果快照中的日期与时段，禁止使用已被修改但尚未查询的表单值。 */
+export function seatMapPathForConditions(roomId: string, conditions: SearchConditions): string {
+  return seatMapPath(roomId, conditions.date, conditions.slot)
 }
 
 export function describeUnavailableScope(scope: UnavailableScope): string {

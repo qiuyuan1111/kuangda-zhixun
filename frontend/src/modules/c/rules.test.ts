@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/client'
 import {
+  createSearchConditions,
   describeSearchError,
   describeUnavailableScope,
   emptyResultText,
   freeSeatText,
   isRecommendable,
   notRecommendableReason,
+  sameSearchConditions,
   seatMapPath,
+  seatMapPathForConditions,
   staleLabel,
   validateRoomQuery,
 } from './rules'
@@ -61,6 +64,55 @@ describe('C 寻座首页规则', () => {
     )
     expect(seatMapPath('J1/305', '2026-12-22', 'S1')).toBe(
       '/rooms/J1%2F305?date=2026-12-22&slot=S1',
+    )
+  })
+
+  it('改条件未查询时旧卡片仍按结果快照跳转，不能用 S1 卡片跳到 S3', () => {
+    const resultConditions = createSearchConditions({
+      date: '2026-12-22',
+      slot: 'S1',
+      building: ' B2 ',
+      minFree: 2,
+      sort: 'FREE_DESC',
+      page: 1,
+    })
+    const changedForm = createSearchConditions({
+      date: '2026-12-22',
+      slot: 'S3',
+      building: ' B2 ',
+      minFree: 2,
+      sort: 'FREE_DESC',
+      page: 1,
+    })
+    expect(resultConditions.building).toBe('B2')
+    expect(sameSearchConditions(resultConditions, changedForm)).toBe(false)
+    const target = seatMapPathForConditions('B2-B204', resultConditions)
+    expect(target).toBe('/rooms/B2-B204?date=2026-12-22&slot=S1')
+    expect(target).not.toContain('slot=S3')
+  })
+
+  it('请求途中修改条件不影响在途请求快照与后续跳转', () => {
+    const inFlight = createSearchConditions({
+      date: '2026-12-22',
+      slot: 'S1',
+      building: '',
+      minFree: null,
+      sort: 'FREE_DESC',
+      page: 1,
+    })
+    // 模拟请求发出后用户立即把时段/日期改成 S3 与次日，但尚未点击“查询候选”
+    const laterForm = createSearchConditions({
+      date: '2026-12-23',
+      slot: 'S3',
+      building: '',
+      minFree: 0,
+      sort: 'LOCATION_ASC',
+      page: 2,
+    })
+    expect(sameSearchConditions(inFlight, laterForm)).toBe(false)
+    expect(inFlight).toMatchObject({ date: '2026-12-22', slot: 'S1', minFree: 0, page: 1 })
+    expect(seatMapPathForConditions('B2-B204', inFlight)).toBe(
+      '/rooms/B2-B204?date=2026-12-22&slot=S1',
     )
   })
 

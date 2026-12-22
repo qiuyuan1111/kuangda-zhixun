@@ -14,12 +14,15 @@ import {
   type UnavailableScope,
 } from '../api'
 import {
+  createSearchConditions,
   describeSearchError,
   describeUnavailableScope,
   emptyResultText,
   isRecommendable,
-  seatMapPath,
+  sameSearchConditions,
+  seatMapPathForConditions,
   validateRoomQuery,
+  type SearchConditions,
 } from '../rules'
 
 const route = useRoute()
@@ -55,11 +58,27 @@ const unavailableScopes = ref<UnavailableScope[]>([])
 const loading = ref(false)
 const searched = ref(false)
 const errorMessage = ref('')
+const resultConditions = ref<SearchConditions | null>(null)
 let controller: AbortController | null = null
 
 const isEmpty = computed(() => !loading.value && !errorMessage.value && items.value.length === 0)
 const emptyText = computed(() => emptyResultText(unavailableScopes.value.length))
 const hasPagination = computed(() => total.value > PAGE_SIZE)
+const formConditions = computed(() =>
+  createSearchConditions({
+    date: date.value,
+    slot: slot.value,
+    building: building.value,
+    minFree: minFree.value,
+    sort: sort.value,
+    page: page.value,
+  }),
+)
+const conditionsChanged = computed(() => {
+  const result = resultConditions.value
+  if (!searched.value || loading.value || errorMessage.value || !result) return false
+  return !sameSearchConditions(formConditions.value, result)
+})
 
 function syncQuery() {
   const query: Record<string, string> = {
@@ -85,6 +104,7 @@ async function load() {
     items.value = []
     total.value = 0
     unavailableScopes.value = []
+    resultConditions.value = null
     searched.value = true
     return
   }
@@ -95,17 +115,25 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   searched.value = true
+  const requestConditions = createSearchConditions({
+    date: date.value,
+    slot: slot.value,
+    building: building.value,
+    minFree: minFree.value,
+    sort: sort.value,
+    page: page.value,
+  })
   syncQuery()
 
   try {
     const result = await searchRooms(
       {
-        date: date.value,
-        slot: slot.value,
-        building: building.value.trim() || undefined,
-        minFree: minFree.value ?? 0,
-        sort: sort.value,
-        page: page.value,
+        date: requestConditions.date,
+        slot: requestConditions.slot,
+        building: requestConditions.building || undefined,
+        minFree: requestConditions.minFree,
+        sort: requestConditions.sort,
+        page: requestConditions.page,
         pageSize: PAGE_SIZE,
       },
       current.signal,
@@ -115,7 +143,9 @@ async function load() {
     total.value = result.data.total
     sortRule.value = result.data.sortRule
     unavailableScopes.value = result.data.unavailableScopes ?? []
-    if (result.data.page && result.data.page !== page.value) page.value = result.data.page
+    const resultPage = result.data.page || requestConditions.page
+    if (resultPage !== page.value) page.value = resultPage
+    resultConditions.value = { ...requestConditions, page: resultPage }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return
     if (current.signal.aborted) return
@@ -123,6 +153,7 @@ async function load() {
     total.value = 0
     sortRule.value = ''
     unavailableScopes.value = []
+    resultConditions.value = null
     errorMessage.value = describeSearchError(error)
   } finally {
     if (controller === current) {
@@ -154,7 +185,9 @@ function onPageChange(next: number) {
 
 function onOpenRoom(room: RoomItem) {
   if (!isRecommendable(room)) return
-  router.push(seatMapPath(room.roomId, date.value, slot.value))
+  const conditions = resultConditions.value
+  if (!conditions) return
+  router.push(seatMapPathForConditions(room.roomId, conditions))
 }
 
 onMounted(load)
@@ -256,10 +289,22 @@ onBeforeUnmount(() => {
         </el-alert>
       </section>
 
+      <el-alert
+        v-if="conditionsChanged && resultConditions"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="dirty-notice"
+        :title="`筛选条件已修改，当前仍展示 ${resultConditions.date} ${resultConditions.slot} 的上次查询结果；请点击“查询候选”更新。点击卡片只会按该结果对应的日期与时段进入座位分布。`"
+      />
+
       <div v-if="searched && !loading && !errorMessage" class="result-summary">
         <div>
           <strong>共 {{ total }} 间候选教室</strong>
-          <span class="muted">（第 {{ page }} 页 · 每页 {{ PAGE_SIZE }} 间）</span>
+          <span v-if="resultConditions" class="muted">
+            （结果条件：{{ resultConditions.date }} {{ resultConditions.slot }} · 第
+            {{ resultConditions.page }} 页 · 每页 {{ PAGE_SIZE }} 间）
+          </span>
         </div>
         <div class="muted sort-rule">排序依据：{{ sortRule }}</div>
       </div>
@@ -320,6 +365,9 @@ onBeforeUnmount(() => {
 }
 .scope-panel {
   margin-bottom: 14px;
+}
+.dirty-notice {
+  margin-bottom: 12px;
 }
 .scope-list {
   margin: 4px 0 0;
