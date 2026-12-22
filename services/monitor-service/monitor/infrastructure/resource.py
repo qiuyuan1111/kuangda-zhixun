@@ -1,5 +1,7 @@
 """用 SERVICE_B 身份调用 A 的 IF-A-01/02/03。"""
 
+import re
+from datetime import datetime
 from time import monotonic
 from urllib.parse import quote
 
@@ -7,6 +9,19 @@ import httpx
 
 from ..domain import Fault, Task
 from ..readback import Layout, ReadError, instant
+
+
+def _eligibility_instant(value: str) -> datetime:
+    """仅兼容 IF-A-02 的 OffsetDateTime 整分表示，其余格式仍由 instant 校验。"""
+    if not isinstance(value, str):
+        raise Fault(50301)
+    minute = re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        value,
+    )
+    if minute:
+        value = f"{minute[1]}:00{minute[2]}"
+    return instant(value)
 
 
 class ResourceClient:
@@ -79,7 +94,9 @@ class ResourceClient:
                 raise Fault(40302)
             if data["eligibility"] != "AVAILABLE" or data["reason"] is not None:
                 raise Fault(50301)
-            if not instant(data["validFrom"]) <= now < instant(data["validTo"]):
+            start = _eligibility_instant(data["validFrom"])
+            end = _eligibility_instant(data["validTo"])
+            if not start <= now < end:
                 raise Fault(40302)
             return self._layout(room, trace, deadline)
         except (ReadError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
