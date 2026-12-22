@@ -287,6 +287,31 @@ class TcE006AcceptanceTest {
                 otherTicket)).intValue());
     }
 
+    @Test
+    @DisplayName("X-Trace-Id 单值响应头：错误响应与未匹配路由仅返回一个值")
+    void traceIdHeaderIsSingleValueForErrorsAndUnknownRoutes() throws Exception {
+        assertErrorWithSingleTraceHeader(
+                getJson(RESTRICTIONS + "?roomId=B2-A302&layoutVersion=0", SERVICE_C_TOKEN, TRACE_1), 400, TRACE_1);
+        assertErrorWithSingleTraceHeader(
+                getJson(RESTRICTIONS + "?roomId=B2-A302&layoutVersion=1", null, TRACE_1), 401, TRACE_1);
+        assertErrorWithSingleTraceHeader(
+                getJson(TICKETS, SERVICE_C_TOKEN, TRACE_1), 403, TRACE_1);
+        assertErrorWithSingleTraceHeader(
+                getJson(RESTRICTIONS + "?roomId=B2-A302&layoutVersion=1", SERVICE_C_TOKEN, TRACE_1), 503, TRACE_1);
+        assertErrorWithSingleTraceHeader(
+                getJson("/api/v1/governance/not-exists", SERVICE_C_TOKEN, TRACE_1), 404, TRACE_1);
+    }
+
+    private void assertErrorWithSingleTraceHeader(ResultActions result, int expectedStatus, String traceId)
+            throws Exception {
+        result.andExpect(status().is(expectedStatus));
+        var traceHeaders = result.andReturn().getResponse().getHeaders("X-Trace-Id");
+        assertEquals(1, traceHeaders.size());
+        assertEquals(traceId, traceHeaders.get(0));
+        JsonNode root = responseJson(result);
+        assertEquals(traceId, root.get("traceId").asText());
+    }
+
     private int count(String table) {
         Integer value = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
         return value == null ? 0 : value;
