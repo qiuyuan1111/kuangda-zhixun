@@ -59,6 +59,15 @@ class MySQL:
                 raise Fault(50301) from exc
             raise
 
+    def check_ready(self) -> None:
+        """使用运行账号核验当前帧及任务幂等表可读，不读取业务行。"""
+        try:
+            with self.transaction() as cur:
+                cur.execute("SELECT room_id FROM seat_current_state LIMIT 0")
+                cur.execute("SELECT caller_id FROM idempotency_record LIMIT 0")
+        except (pymysql.MySQLError, OSError) as exc:
+            raise Fault(50301) from exc
+
     def replay(self, submission: Submission) -> dict | None:
         with self.transaction() as cur:
             cur.execute(_LOOKUP, (submission.caller, submission.key))

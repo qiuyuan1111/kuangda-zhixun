@@ -7,12 +7,15 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from fastapi import Request
 from jwt import PyJWKClient
 
 from .api import create_app
 from .application import Submit
 from .config import runtime_env
-from .infrastructure.access import AdminAccess
+from .domain import Fault
+from .http_response import respond
+from .infrastructure.access import AdminAccess, Catalog
 from .infrastructure.mysql import MySQL
 from .infrastructure.query_access import CAMPUS, QueryAccess, QueryPolicy
 from .infrastructure.resource import ResourceClient
@@ -64,4 +67,20 @@ def build():
 
     app = create_app(Submit(db, resources), access, env["B_ENV"], lifespan=lifespan)
     app.include_router(read_router(FrameReader(db), authorize, active, clock=clock))
+
+    @app.get("/health", include_in_schema=False)
+    def health(request: Request):
+        """仅供本机运维直连。远端服务可达性由业务冒烟单独检查。"""
+        if (
+            not request.client
+            or request.client.host not in {"127.0.0.1", "::1"}
+            or any(h in request.headers for h in ("forwarded", "x-forwarded-for", "x-real-ip"))
+        ):
+            raise Fault(40301)
+        Catalog.read(access.catalog)
+        if policy:
+            QueryPolicy.read(policy)
+        db.check_ready()
+        return respond(request, 0)
+
     return app
