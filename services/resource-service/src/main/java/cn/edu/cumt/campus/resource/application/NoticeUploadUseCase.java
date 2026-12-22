@@ -1,6 +1,7 @@
 package cn.edu.cumt.campus.resource.application;
 
 import cn.edu.cumt.campus.resource.domain.model.CollectionScope;
+import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.infrastructure.excel.AcademicExcelProcessor;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
@@ -292,7 +293,7 @@ public class NoticeUploadUseCase {
                 notice.getTotalRowCount(),
                 notice.getUnresolvedErrorCount(),
                 notice.getCapacityDiffCount(),
-                reviewDueAt.atZone(CAMPUS_ZONE).toOffsetDateTime().toString()
+                ApiTimeFormat.format(reviewDueAt)
         );
 
         idempotencyService.saveRecord(cmd.operatorId(), ENDPOINT_KEY, cmd.idempotencyKey(), requestHash, result);
