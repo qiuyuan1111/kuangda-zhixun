@@ -290,5 +290,89 @@ class SeedConflictVerificationTest(unittest.TestCase):
         self.assertEqual(1, len(layout_posts))
 
 
+class RealLayoutCalibrationTest(unittest.TestCase):
+    EXPECTED_VERIFIED_COUNTS = {
+        "B5-B105": 60,
+        "B4-C401": 70,
+        "B4-C104": 72,
+        "B4-C304": 72,
+        "B2-B204": 80,
+        "B2-A302": 80,
+        "B3-A103": 126,
+        "B4-A501": 141,
+        "B1-A301": 163,
+        "B2-C201": 211,
+    }
+
+    EXPECTED_SAMPLES = {
+        "B5-B105": "B5-B105_60_verified.json",
+        "B4-C401": "B4-C401_70_verified.json",
+        "B4-C104": "B4-C104_72_verified.json",
+        "B2-B204": "B2-B204_80_verified.json",
+        "B2-A302": "B2-A302_80_verified.json",
+        "B3-A103": "B3-A103_126_verified.json",
+        "B4-A501": "B4-A501_141_verified.json",
+        "B1-A301": "B1-A301_163_verified.json",
+        "B2-C201": "B2-C201_211_verified.json",
+        "B2-C302": "B2-C302_300.json",
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.dataset = json.loads((SCRIPTS_DIR / "cumt_nanhu_rooms.json").read_text(encoding="utf-8"))
+        cls.rooms_by_id = {r["roomId"]: r for r in cls.dataset["classrooms"]}
+
+    def test_all_tier_specs_match_declared_capacity(self) -> None:
+        for capacity, spec_rows in seed.TIER_SPECS.items():
+            self.assertEqual(capacity, seed.spec_seat_count(spec_rows), f"档位 {capacity} 座位数不一致")
+
+    def test_verified_room_specs_exact_counts_and_invariants(self) -> None:
+        self.assertEqual(set(self.EXPECTED_VERIFIED_COUNTS), set(seed.VERIFIED_ROOM_SPECS))
+        for room_id, expected_count in self.EXPECTED_VERIFIED_COUNTS.items():
+            room = self.rooms_by_id[room_id]
+            layout = seed.generate_three_zone_layout(room_id, room["academicSeatCount"])
+            self.assertEqual(expected_count, len(layout["seats"]), f"{room_id} 实测座位数不匹配")
+            self.assertEqual(seed.LAYOUT_CONTRACT_KEYS, set(layout.keys()))
+            self.assertIn("实拍逐室校准布局", layout["changeSummary"])
+            self.assertLessEqual(len(layout["changeSummary"]), 255)
+            seed.validate_layout(room_id, expected_count, layout)
+
+            # 校验门道切口排仍保留合法两列纵向过道，无座位落入过道列
+            rows = seed.expand_spec_rows(seed.VERIFIED_ROOM_SPECS[room_id]["rows"])
+            max_left = max(l for l, _, _ in rows)
+            max_center = max(c for _, c, _ in rows)
+            aisle_cols = {max_left + 1, max_left + max_center + 2}
+            for seat in layout["seats"]:
+                self.assertNotIn(seat["col"], aisle_cols, f"{room_id} 座位落入过道列: {seat}")
+
+    def test_synthetic_capacity_does_not_trigger_verified_override(self) -> None:
+        layout = seed.generate_three_zone_layout("B2-A302", 60)
+        self.assertEqual(60, len(layout["seats"]))
+        self.assertIn("实拍校准三区两过道基准布局", layout["changeSummary"])
+
+    def test_full_dataset_layouts_and_coverage(self) -> None:
+        generated = {}
+        verified_tier_rooms = 0
+        for room in self.dataset["classrooms"]:
+            if room.get("hasLayout") and room["academicSeatCount"] > 0:
+                layout = seed.generate_three_zone_layout(room["roomId"], room["academicSeatCount"])
+                generated[room["roomId"]] = layout
+                self.assertEqual(seed.LAYOUT_CONTRACT_KEYS, set(layout.keys()))
+                self.assertLessEqual(len(layout["changeSummary"]), 255)
+                if room["academicSeatCount"] in seed.CAMERA_VERIFIED_TIERS:
+                    verified_tier_rooms += 1
+        self.assertEqual(235, len(generated))
+        self.assertEqual(206, verified_tier_rooms)
+
+    def test_exported_sample_layouts_match_generator(self) -> None:
+        sample_dir = SCRIPTS_DIR / "sample_layouts"
+        actual_files = {p.name for p in sample_dir.glob("*.json")}
+        self.assertEqual(set(self.EXPECTED_SAMPLES.values()), actual_files)
+        for room_id, filename in self.EXPECTED_SAMPLES.items():
+            exported = json.loads((sample_dir / filename).read_text(encoding="utf-8"))
+            expected = {"roomId": room_id, **seed.generate_three_zone_layout(room_id, self.rooms_by_id[room_id]["academicSeatCount"])}
+            self.assertEqual(expected, exported, f"样例文件 {filename} 与当前脚本输出不一致")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

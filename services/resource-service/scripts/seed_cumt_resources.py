@@ -22,31 +22,118 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+# 实拍校准档位集合（覆盖 cumt_nanhu_rooms.json 中 206 / 235 间 = 87.7%）
+CAMERA_VERIFIED_TIERS: frozenset[int] = frozenset({60, 70, 72, 110, 140, 141, 170, 211})
+
+# 契约允许的布局顶层字段（对齐 A-API-16 additionalProperties: false）
+LAYOUT_CONTRACT_KEYS: frozenset[str] = frozenset({
+    "baseLayoutVersion",
+    "gridRows",
+    "gridCols",
+    "changeSummary",
+    "seats",
+})
+
 # 各真实教务座位数规格对应的三区两过道排布：(row_count_repeat, left_cols, center_cols, right_cols)
+# 统一按“学生面向黑板/讲台在 y=0 顶侧”视角：左=靠窗侧、中=中区、右=靠走廊/门侧。
 TIER_SPECS: dict[int, list[tuple[int, int, int, int]]] = {
-    60: [(6, 3, 4, 3)],
-    70: [(7, 3, 4, 3)],
-    72: [(6, 3, 6, 3)],
-    110: [(10, 3, 5, 3)],
-    140: [(10, 3, 8, 3)],
-    141: [(9, 3, 8, 3), (1, 4, 8, 3)],
-    144: [(12, 3, 6, 3)],
-    170: [(10, 4, 9, 4)],
+    # --- 实拍校准档位（8 档，206 / 235 间 = 87.7%）---
+    60: [(6, 2, 6, 2)],                                              # 平层，B5-B105 实测 60 座
+    70: [(7, 2, 6, 2)],                                              # 平层，B4-C401 实测 70 座
+    72: [(6, 2, 6, 2), (1, 2, 8, 2)],                                # 平层，B4-C104/B4-C304 实测 2+6+2 基底
+    110: [(1, 4, 6, 0), (7, 4, 6, 2), (1, 4, 6, 0), (1, 0, 6, 0)],   # 阶梯，沿用 B2-B204/B2-A302 4+6+2 门道切口几何（未拍室保留 110 核定额）
+    140: [(10, 3, 7, 2), (2, 3, 7, 0)],                              # 阶梯，沿用 B3-A103 3+7+2 后门切口几何（未拍室保留 140 核定额）
+    141: [(1, 3, 6, 2), (8, 4, 6, 3), (2, 4, 6, 0), (1, 0, 6, 0)],   # 阶梯，B4-A501 实测精确 141 座
+    170: [(1, 3, 8, 2), (9, 4, 8, 2), (2, 4, 8, 0), (1, 0, 7, 0)],   # 阶梯，沿用 B1-A301 4+8+2 门道切口几何（未拍室保留 170 核定额）
+    211: [(4, 5, 8, 3), (7, 5, 9, 3), (2, 5, 9, 0)],                 # 大阶梯，B2-C201 实测 211 座
+    # --- 未拍摄推断档位（6 档，29 / 235 间 = 12.3%，待实地/录播补充后升版）---
+    144: [(12, 3, 7, 2)],                                            # 参考邻近 140 档 3+7+2 几何
     209: [(11, 4, 11, 4)],
-    211: [(10, 4, 11, 4), (1, 5, 11, 5)],
     230: [(1, 4, 12, 4), (10, 5, 11, 5)],
     233: [(10, 5, 11, 5), (1, 5, 13, 5)],
     300: [(15, 5, 10, 5)],
     333: [(12, 5, 12, 5), (3, 5, 13, 5)],
 }
 
+# 基于矿大课堂实录全景帧人工逐排点数的 10 间代表教室精确覆盖表
+VERIFIED_ROOM_SPECS: dict[str, dict[str, Any]] = {
+    "B5-B105": {
+        "registrarCapacity": 60,
+        "floorType": "FLAT",
+        "rows": [(6, 2, 6, 2)],
+        "note": "平层实测60座",
+    },
+    "B4-C401": {
+        "registrarCapacity": 70,
+        "floorType": "FLAT",
+        "rows": [(7, 2, 6, 2)],
+        "note": "平层实测70座",
+    },
+    "B4-C104": {
+        "registrarCapacity": 72,
+        "floorType": "FLAT",
+        "rows": [(6, 2, 6, 2), (1, 2, 8, 2)],
+        "note": "平层实测2+6+2基底72座",
+    },
+    "B4-C304": {
+        "registrarCapacity": 72,
+        "floorType": "FLAT",
+        "rows": [(6, 2, 6, 2), (1, 2, 8, 2)],
+        "note": "平层实测2+6+2基底72座",
+    },
+    "B2-B204": {
+        "registrarCapacity": 110,
+        "floorType": "STEPPED",
+        "rows": [(1, 4, 6, 0), (5, 4, 6, 2), (1, 4, 6, 0)],
+        "note": "阶梯实测80座（前/后门切口，教务旧账110座）",
+    },
+    "B2-A302": {
+        "registrarCapacity": 110,
+        "floorType": "STEPPED",
+        "rows": [(1, 4, 6, 0), (5, 4, 6, 2), (1, 4, 6, 0)],
+        "note": "阶梯实测80座（前/后门切口，教务旧账110座）",
+    },
+    "B3-A103": {
+        "registrarCapacity": 140,
+        "floorType": "STEPPED",
+        "rows": [(8, 3, 7, 2), (3, 3, 7, 0)],
+        "note": "阶梯实测126座（后门切口，教务旧账140座）",
+    },
+    "B4-A501": {
+        "registrarCapacity": 141,
+        "floorType": "STEPPED",
+        "rows": [(1, 3, 6, 2), (8, 4, 6, 3), (2, 4, 6, 0), (1, 0, 6, 0)],
+        "note": "阶梯实测141座",
+    },
+    "B1-A301": {
+        "registrarCapacity": 170,
+        "floorType": "STEPPED",
+        "rows": [(1, 3, 8, 2), (9, 4, 8, 2), (2, 4, 8, 0)],
+        "note": "阶梯实测163座（后门切口，教务旧账170座）",
+    },
+    "B2-C201": {
+        "registrarCapacity": 211,
+        "floorType": "STEPPED",
+        "rows": [(4, 5, 8, 3), (7, 5, 9, 3), (2, 5, 9, 0)],
+        "note": "大阶梯实测211座",
+    },
+}
+
+
+def expand_spec_rows(spec_rows: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int]]:
+    rows: list[tuple[int, int, int]] = []
+    for repeat, l_cnt, c_cnt, r_cnt in spec_rows:
+        rows.extend([(l_cnt, c_cnt, r_cnt)] * repeat)
+    return rows
+
+
+def spec_seat_count(spec_rows: list[tuple[int, int, int, int]]) -> int:
+    return sum(repeat * (l_cnt + c_cnt + r_cnt) for repeat, l_cnt, c_cnt, r_cnt in spec_rows)
+
 
 def expand_row_zones(capacity: int) -> list[tuple[int, int, int]]:
     if capacity in TIER_SPECS:
-        rows: list[tuple[int, int, int]] = []
-        for repeat, l_cnt, c_cnt, r_cnt in TIER_SPECS[capacity]:
-            rows.extend([(l_cnt, c_cnt, r_cnt)] * repeat)
-        return rows
+        return expand_spec_rows(TIER_SPECS[capacity])
 
     # 通用三区两过道回退算法（适用于自定义扩展教室）
     row_count = max(4, min(20, round((capacity / 1.4) ** 0.5)))
@@ -65,9 +152,25 @@ def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
     if capacity <= 0:
         raise ValueError(f"{room_id} 座位数必须 > 0")
 
-    row_zones = expand_row_zones(capacity)
-    assert sum(l + c + r for l, c, r in row_zones) == capacity, (
-        f"排布总座位数与 {capacity} 不一致"
+    verified_spec = VERIFIED_ROOM_SPECS.get(room_id)
+    if verified_spec is not None:
+        physical_capacity = spec_seat_count(verified_spec["rows"])
+        use_verified = capacity in (verified_spec["registrarCapacity"], physical_capacity)
+    else:
+        physical_capacity = 0
+        use_verified = False
+
+    if use_verified and verified_spec is not None:
+        row_zones = expand_spec_rows(verified_spec["rows"])
+        expected_capacity = physical_capacity
+        source_mode = "VERIFIED_ROOM"
+    else:
+        row_zones = expand_row_zones(capacity)
+        expected_capacity = capacity
+        source_mode = "VERIFIED_TIER" if capacity in CAMERA_VERIFIED_TIERS else "INFERRED"
+
+    assert sum(l + c + r for l, c, r in row_zones) == expected_capacity, (
+        f"排布总座位数与 {expected_capacity} 不一致"
     )
 
     max_left = max(l for l, _, _ in row_zones)
@@ -113,18 +216,30 @@ def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
                 "prevPosId": None,
             })
 
+    if source_mode == "VERIFIED_ROOM" and verified_spec is not None:
+        change_summary = f"实拍逐室校准布局（{verified_spec['note']}，{grid_rows}排{grid_cols}列）"
+    elif source_mode == "VERIFIED_TIER":
+        change_summary = f"实拍校准三区两过道基准布局（教务核定 {capacity} 座，{grid_rows} 排）"
+    else:
+        change_summary = f"三区两过道推断基准布局（教务核定 {capacity} 座，{grid_rows} 排，待实地核验）"
+
     layout = {
         "baseLayoutVersion": None,
         "gridRows": grid_rows,
         "gridCols": grid_cols,
-        "changeSummary": f"初始化三区两过道基准布局（教务核定 {capacity} 座，{grid_rows} 排）",
+        "changeSummary": change_summary,
         "seats": seats,
     }
-    validate_layout(room_id, capacity, layout)
+    validate_layout(room_id, expected_capacity, layout)
     return layout
 
 
 def validate_layout(room_id: str, expected_capacity: int, layout: dict[str, Any]) -> None:
+    if set(layout.keys()) != LAYOUT_CONTRACT_KEYS:
+        raise ValueError(f"{room_id} 布局顶层字段不符合契约: {sorted(layout.keys())}")
+    summary = layout["changeSummary"]
+    if not isinstance(summary, str) or not (1 <= len(summary.strip()) <= 255):
+        raise ValueError(f"{room_id} changeSummary 长度非法: {summary!r}")
     grid_rows = layout["gridRows"]
     grid_cols = layout["gridCols"]
     seats = layout["seats"]
@@ -406,25 +521,52 @@ def main() -> int:
 
     generated: dict[str, dict[str, Any]] = {}
     tier_counter: Counter[int] = Counter()
+    verified_room_count = 0
+    verified_tier_room_count = 0
+    inferred_room_count = 0
     for room in classrooms:
         rid = room["roomId"]
         if target_rooms is not None and rid not in target_rooms:
             continue
         if room.get("hasLayout", False) and room["academicSeatCount"] > 0:
-            layout = generate_three_zone_layout(rid, room["academicSeatCount"])
+            cap = room["academicSeatCount"]
+            layout = generate_three_zone_layout(rid, cap)
             generated[rid] = layout
-            tier_counter[room["academicSeatCount"]] += 1
+            tier_counter[cap] += 1
+            if rid in VERIFIED_ROOM_SPECS and cap in (
+                VERIFIED_ROOM_SPECS[rid]["registrarCapacity"],
+                spec_seat_count(VERIFIED_ROOM_SPECS[rid]["rows"]),
+            ):
+                verified_room_count += 1
+                verified_tier_room_count += 1
+            elif cap in CAMERA_VERIFIED_TIERS:
+                verified_tier_room_count += 1
+            else:
+                inferred_room_count += 1
 
-    print(f"楼栋总数: {len(buildings)} | 实体教室总数: {len(classrooms)} | 已生成并通过自检的布局数: {len(generated)}")
-    print("座位数规格分布:", dict(sorted(tier_counter.items())))
+    total_gen = len(generated)
+    coverage_pct = (verified_tier_room_count * 100.0 / total_gen) if total_gen else 0.0
+    print(f"楼栋总数: {len(buildings)} | 实体教室总数: {len(classrooms)} | 已生成并通过自检的布局数: {total_gen}")
+    print(
+        f"实拍覆盖统计: 逐室实测 {verified_room_count} 间 | "
+        f"实拍校准档位覆盖 {verified_tier_room_count}/{total_gen} 间（{coverage_pct:.1f}%） | "
+        f"未拍摄推断 {inferred_room_count} 间"
+    )
+    print("教务座位数规格分布:", dict(sorted(tier_counter.items())))
 
     if args.export_samples:
         sample_dir = Path(args.export_samples)
         sample_dir.mkdir(parents=True, exist_ok=True)
         samples = [
-            ("B5-B101", "B5-B101_60.json"),
-            ("B2-A302", "B2-A302_110.json"),
-            ("B1-A203", "B1-A203_170.json"),
+            ("B5-B105", "B5-B105_60_verified.json"),
+            ("B4-C401", "B4-C401_70_verified.json"),
+            ("B4-C104", "B4-C104_72_verified.json"),
+            ("B2-B204", "B2-B204_80_verified.json"),
+            ("B2-A302", "B2-A302_80_verified.json"),
+            ("B3-A103", "B3-A103_126_verified.json"),
+            ("B4-A501", "B4-A501_141_verified.json"),
+            ("B1-A301", "B1-A301_163_verified.json"),
+            ("B2-C201", "B2-C201_211_verified.json"),
             ("B2-C302", "B2-C302_300.json"),
         ]
         for rid, filename in samples:
