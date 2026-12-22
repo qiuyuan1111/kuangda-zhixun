@@ -225,5 +225,7 @@ export const PROBLEM_TYPE_OPTIONS: Array<{ value: ProblemType; label: string }> 
 
 export const ROLE_LABELS: Record<DemoRole, string> = {
   STUDENT: '学生',
+  RESOURCE_ADMIN: '资源管理员',
+  MONITOR_ADMIN: '监测管理员',
   GOVERNANCE_ADMIN: '治理管理员',
 }
