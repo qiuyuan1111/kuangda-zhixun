@@ -50,7 +50,6 @@ public class GlobalExceptionHandler {
         log.error("event=request_failed route={} traceId={} status=500 code={} outcome=FAILED errorClass={}",
                 request.getRequestURI(), traceId, ErrorCode.INTERNAL_ERROR.code(), exception.getClass().getName());
         return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.httpStatus())
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(
                         ErrorCode.INTERNAL_ERROR.code(), ErrorCode.INTERNAL_ERROR.message(), traceId, null));
     }
@@ -60,7 +59,6 @@ public class GlobalExceptionHandler {
         log.warn("event=request_failed route={} traceId={} status={} code={} outcome=FAILED",
                 request.getRequestURI(), traceId, errorCode.httpStatus(), errorCode.code());
         return ResponseEntity.status(errorCode.httpStatus())
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(errorCode.code(), errorCode.message(), traceId, null));
     }
 }

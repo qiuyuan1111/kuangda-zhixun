@@ -251,7 +251,6 @@ public class TicketWorkflowController {
             TicketTransitionResult result
     ) {
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 
@@ -260,19 +259,16 @@ public class TicketWorkflowController {
             VerifyTransitionResult result
     ) {
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 
     private ResponseEntity<ApiResponse<AdminTicketPage>> ok(String traceId, AdminTicketPage result) {
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 
     private ResponseEntity<ApiResponse<TicketDetailView>> ok(String traceId, TicketDetailView result) {
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 }

@@ -37,7 +37,6 @@ public class FeedbackController {
                 : new FeedbackSubmissionCommand(request.ctx(), request.type(), request.description());
         FeedbackSubmissionResult result = feedbackService.submit(authorization, idempotencyKey, traceId, command);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 }

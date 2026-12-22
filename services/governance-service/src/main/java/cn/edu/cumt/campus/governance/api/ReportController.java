@@ -45,7 +45,6 @@ public class ReportController {
                 authorization, idempotencyKey, request.from(), request.to(),
                 request.roomId(), request.prompt(), traceId);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 
@@ -58,7 +57,6 @@ public class ReportController {
         String traceId = TraceIdSupport.resolve(servletRequest);
         ReportView result = reportService.getReport(authorization, reportId, traceId);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 }

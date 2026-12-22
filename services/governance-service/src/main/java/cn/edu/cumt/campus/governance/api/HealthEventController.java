@@ -34,7 +34,6 @@ public class HealthEventController {
         HealthEventPage result = healthDiagnosisService.listEvents(
                 authorization, page, pageSize, roomId, status, traceId);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 
@@ -47,7 +46,6 @@ public class HealthEventController {
         String traceId = TraceIdSupport.resolve(servletRequest);
         HealthEventDetailView result = healthDiagnosisService.getEvent(authorization, eventId, traceId);
         return ResponseEntity.ok()
-                .header(TraceIdSupport.HEADER, traceId)
                 .body(new ApiResponse<>(0, "ok", traceId, result));
     }
 }
