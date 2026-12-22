@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.resource.application;
 
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
+import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.AcademicCalendarEntity;
@@ -690,6 +691,6 @@ public class GovernanceAndRulesUseCase {
     }
 
     private static String toIso(Instant instant) {
-        return instant == null ? null : instant.atZone(CAMPUS_ZONE).toOffsetDateTime().toString();
+        return ApiTimeFormat.format(instant);
     }
 }

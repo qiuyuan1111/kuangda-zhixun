@@ -1,6 +1,8 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -67,7 +69,7 @@ public class NoticeEntity {
     @Column(name = "capacity_diff_count", nullable = false)
     private int capacityDiffCount = 0;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "diff_summary_json")
     private String diffSummaryJson;
 
@@ -97,6 +99,7 @@ public class NoticeEntity {
     @Column(name = "review_remark", length = 512)
     private String reviewRemark;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(name = "content_sha256", nullable = false, length = 64)
     private String contentSha256;
 
