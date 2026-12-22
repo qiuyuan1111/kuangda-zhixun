@@ -1,6 +1,11 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
 import jakarta.persistence.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedTinyIntJdbcType;
+import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 
 @Entity
@@ -23,21 +28,23 @@ public class OpeningRuleEntity {
     @Column(name = "is_current", nullable = false)
     private boolean current = false;
 
+    @JdbcType(UnsignedSmallIntJdbcType.class)
     @Column(name = "review_timeout_minutes", nullable = false)
     private int reviewTimeoutMinutes = 60;
 
+    @JdbcType(UnsignedTinyIntJdbcType.class)
     @Column(name = "prefetch_hour_local", nullable = false)
     private int prefetchHourLocal = 21;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "slot_mapping_json", nullable = false)
     private String slotMappingJson;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "validity_policy_json", nullable = false)
     private String validityPolicyJson;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "disable_policy_json", nullable = false)
     private String disablePolicyJson;
 
