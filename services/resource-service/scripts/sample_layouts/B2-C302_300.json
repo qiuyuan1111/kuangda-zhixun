@@ -3,7 +3,7 @@
   "baseLayoutVersion": null,
   "gridRows": 15,
   "gridCols": 22,
-  "changeSummary": "初始化三区两过道基准布局（教务核定 300 座，15 排）",
+  "changeSummary": "三区两过道推断基准布局（教务核定 300 座，15 排，待实地核验）",
   "seats": [
     {
       "posId": "P-B2C302-V1-0101",

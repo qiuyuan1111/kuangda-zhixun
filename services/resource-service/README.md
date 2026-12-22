@@ -37,6 +37,7 @@
 ## 矿大南湖校区基线数据与布局模板
 
 - 依据 `DB-STD §5`，Flyway 迁移不包含演示/业务初始化数据；联调初始化脚本位于 [`scripts/seed_cumt_resources.py`](./scripts/seed_cumt_resources.py)，包含矿大教务实采的博 1~博 5 共 236 间实体教室（[cumt_nanhu_rooms.json](./scripts/cumt_nanhu_rooms.json)）及三区两过道基准布局生成与自检，详见 [LAYOUT_TEMPLATES.md](./scripts/LAYOUT_TEMPLATES.md)。
+- 真实布局校准（2026-12-22）：已基于矿大课堂实录全景帧完成 14 档中 **8 档（206 / 235 间，87.7%）** 布局模板校准与跨博 1~博 5 共 **10 间代表教室**（含 M2 演示教室 `B2-B204` 实测 80 座）逐排人工建模；其余 6 档（29 / 235 间，12.3%）明确标注为未拍摄推断模板。仓库仅保留抽象坐标 JSON、脚本与文档，不含任何含人脸的视频截图。
 
 ## 非功能验收记录
 
