@@ -672,7 +672,7 @@ def main() -> int:
     coverage_pct = (verified_tier_room_count * 100.0 / total_gen) if total_gen else 0.0
     print(f"楼栋总数: {len(buildings)} | 实体教室总数: {len(classrooms)} | 已生成并通过自检的布局数: {total_gen}")
     print(
-        f"实拍覆盖统计: 逐室实测 {verified_room_count} 间 | "
+        f"实拍覆盖统计: 逐室校准 {verified_room_count} 间（其中 B3-B102 待独立复核） | "
         f"实拍校准档位覆盖 {verified_tier_room_count}/{total_gen} 间（{coverage_pct:.1f}%） | "
         f"未拍摄推断 {inferred_room_count} 间"
     )
