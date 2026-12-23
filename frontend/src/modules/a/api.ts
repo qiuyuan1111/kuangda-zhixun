@@ -117,6 +117,7 @@ export const SLOT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'S10', label: 'S10（第 9-10 节）' },
 ]
 
+/** 返回校园当地时区（Asia/Shanghai）的当日 YYYY-MM-DD 日期字符串。 */
 export function todayInCampus(): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
@@ -126,6 +127,7 @@ export function todayInCampus(): string {
   }).format(new Date())
 }
 
+/** IF-A-12：获取楼栋名称与类型清单。 */
 export function listBuildings(includeDisabled = true, signal?: AbortSignal) {
   const query = new URLSearchParams({ includeDisabled: String(includeDisabled) })
   return apiGet<BuildingListResult>(`/api/v1/resource/buildings?${query.toString()}`, {
@@ -134,6 +136,7 @@ export function listBuildings(includeDisabled = true, signal?: AbortSignal) {
   })
 }
 
+/** IF-A-01：按日期、节次与可选楼栋分页查询开放资格清单。 */
 export function listRooms(
   params: {
     date: string
@@ -157,6 +160,7 @@ export function listRooms(
   })
 }
 
+/** IF-A-02：校验单间教室指定日期与节次的自习资格。 */
 export function getRoomEligibility(
   roomId: string,
   date: string,
@@ -170,6 +174,7 @@ export function getRoomEligibility(
   )
 }
 
+/** IF-A-03：获取指定或最新已发布版本的无编号座位布局（仅管理端可见 posId）。 */
 export function getRoomLayout(
   roomId: string,
   version?: number,
@@ -182,6 +187,7 @@ export function getRoomLayout(
   )
 }
 
+/** A-API-15：查询教室座位布局版本历史。 */
 export function listRoomLayouts(roomId: string, signal?: AbortSignal) {
   return apiGet<RoomLayoutHistoryResult>(
     `/api/v1/resource/rooms/${encodeURIComponent(roomId)}/layouts`,
@@ -189,6 +195,7 @@ export function listRoomLayouts(roomId: string, signal?: AbortSignal) {
   )
 }
 
+/** IF-A-09：提交教室启停或临时关闭/恢复变更（携带乐观锁 version 与幂等键）。 */
 export function patchRoomStatus(
   roomId: string,
   body: PatchRoomStatusRequest,

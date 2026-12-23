@@ -20,18 +20,16 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeR
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,10 +37,16 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * 开放规则、校历映射、审计追溯与公告错误移交处置用例（IF-A-11a/b、A-API-20~24）。
+ */
 @Service
 public class GovernanceAndRulesUseCase {
 
-    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int MIN_PAGE = 1;
+    private static final int MAX_PAGE = 10000;
+    private static final int MIN_PAGE_SIZE = 1;
+    private static final int MAX_PAGE_SIZE = 100;
     private static final Set<String> RULE_READ_ROLES = Set.of(
             "RESOURCE_ADMIN", "SERVICE_C", "SERVICE_D", "SERVICE_E"
     );
@@ -126,7 +130,7 @@ public class GovernanceAndRulesUseCase {
     /**
      * IF-A-11b：更新开放规则并发布新版本（只增留痕 + baseVersion 乐观锁 + Outbox）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> putOpeningRules(Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireAdmin();
@@ -219,7 +223,7 @@ public class GovernanceAndRulesUseCase {
     /**
      * A-API-21：维护单日校历映射。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> upsertCalendarDate(LocalDate calendarDate,
                                                   Map<String, Object> body,
@@ -284,7 +288,7 @@ public class GovernanceAndRulesUseCase {
                                              String traceId, Instant from, Instant to,
                                              int page, int pageSize) {
         requireAdmin();
-        if (page < 1 || page > 10000 || pageSize < 1 || pageSize > 100) {
+        if (page < MIN_PAGE || page > MAX_PAGE || pageSize < MIN_PAGE_SIZE || pageSize > MAX_PAGE_SIZE) {
             throw new BizException(ErrorCode.BAD_REQUEST, "分页参数不合法（page 1..10000, pageSize 1..100）");
         }
 
@@ -329,7 +333,7 @@ public class GovernanceAndRulesUseCase {
     /**
      * A-API-23：登记模块 E 核实公告错误移交线索（仅 SERVICE_E，含 R08 expectedTicketVersion，按 ticketNo 幂等）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> receiveNoticeHandover(Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireRole(Set.of("SERVICE_E"), "仅 SERVICE_E 可登记公告错误移交线索");
@@ -374,7 +378,8 @@ public class GovernanceAndRulesUseCase {
                 old.setUpdatedAt(Instant.now());
                 old = handoverRepository.saveAndFlush(old);
                 Map<String, Object> updated = buildHandoverReceipt(old);
-                writeAudit("HANDOVER", "UPDATE_HANDOVER_TICKET_VERSION", "HANDOVER", ticketNo, ticketNo, before, updated, principal);
+                writeAudit("HANDOVER", "UPDATE_HANDOVER_TICKET_VERSION", "HANDOVER",
+                        ticketNo, ticketNo, before, updated, principal);
                 idempotencyStore.saveRecord(principal.operatorId(), endpoint, idempotencyKey, requestHash, updated);
                 return updated;
             }
@@ -410,7 +415,7 @@ public class GovernanceAndRulesUseCase {
     /**
      * A-API-24：公告错误线索签收处置与回执登记（仅 RESOURCE_ADMIN）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> resolveNoticeHandover(String ticketNo,
                                                      Map<String, Object> body,
@@ -480,7 +485,8 @@ public class GovernanceAndRulesUseCase {
         return response;
     }
 
-    private String verifyCorrectedNoticeMatchesHandover(String correctedNoticeVersion, NoticeErrorHandoverEntity ticket) {
+    private String verifyCorrectedNoticeMatchesHandover(String correctedNoticeVersion,
+                                                        NoticeErrorHandoverEntity ticket) {
         String trimmedVersion = correctedNoticeVersion.trim();
         // 版本列在 MySQL 中为 utf8mb4_0900_ai_ci（不区分大小写）；按忽略大小写解析到公告记录，
         // 再按记录主键判断是否为同一条公告，避免仅改变大小写绕过“拒绝原版本”的校验。
@@ -670,7 +676,7 @@ public class GovernanceAndRulesUseCase {
     private String writeJson(Object obj) {
         try {
             return objectMapper.writeValueAsString(obj);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("序列化 JSON 失败", e);
         }
     }
@@ -681,7 +687,7 @@ public class GovernanceAndRulesUseCase {
         }
         try {
             return objectMapper.readValue(json, new TypeReference<>() {});
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             return Map.of("raw", json);
         }
     }

@@ -1,9 +1,17 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import java.time.Instant;
 import java.time.LocalDate;
 
+/**
+ * 教室双节段已发布开放资格物化实体（表 {@code room_slot_eligibility}）。
+ */
 @Entity
 @Table(name = "room_slot_eligibility")
 public class RoomSlotEligibilityEntity {

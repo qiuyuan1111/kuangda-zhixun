@@ -1,8 +1,11 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.type;
 
+import org.hibernate.type.descriptor.ValueBinder;
+import org.hibernate.type.descriptor.ValueExtractor;
 import org.hibernate.type.descriptor.WrapperOptions;
 import org.hibernate.type.descriptor.java.JavaType;
 import org.hibernate.type.descriptor.jdbc.SmallIntJdbcType;
+import org.hibernate.type.spi.TypeConfiguration;
 
 import java.sql.CallableStatement;
 import java.sql.PreparedStatement;
@@ -23,8 +26,9 @@ public class UnsignedSmallIntJdbcType extends SmallIntJdbcType {
 
     @Override
     @SuppressWarnings("unchecked")
-    public <T> JavaType<T> getJdbcRecommendedJavaTypeMapping(Integer length, Integer scale,
-                                                             org.hibernate.type.spi.TypeConfiguration typeConfiguration) {
+    public <T> JavaType<T> getJdbcRecommendedJavaTypeMapping(Integer length,
+                                                             Integer scale,
+                                                             TypeConfiguration typeConfiguration) {
         return (JavaType<T>) typeConfiguration.getJavaTypeRegistry().getDescriptor(Integer.class);
     }
 
@@ -34,8 +38,8 @@ public class UnsignedSmallIntJdbcType extends SmallIntJdbcType {
     }
 
     @Override
-    public <X> org.hibernate.type.descriptor.ValueBinder<X> getBinder(JavaType<X> javaType) {
-        return new org.hibernate.type.descriptor.ValueBinder<>() {
+    public <X> ValueBinder<X> getBinder(JavaType<X> javaType) {
+        return new ValueBinder<>() {
             @Override
             public void bind(PreparedStatement st, X value, int index, WrapperOptions options) throws SQLException {
                 if (value == null) {
@@ -57,8 +61,8 @@ public class UnsignedSmallIntJdbcType extends SmallIntJdbcType {
     }
 
     @Override
-    public <X> org.hibernate.type.descriptor.ValueExtractor<X> getExtractor(JavaType<X> javaType) {
-        return new org.hibernate.type.descriptor.ValueExtractor<>() {
+    public <X> ValueExtractor<X> getExtractor(JavaType<X> javaType) {
+        return new ValueExtractor<>() {
             @Override
             @SuppressWarnings("unchecked")
             public X extract(ResultSet rs, int index, WrapperOptions options) throws SQLException {

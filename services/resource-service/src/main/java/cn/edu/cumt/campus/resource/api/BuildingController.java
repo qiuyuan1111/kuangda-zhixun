@@ -15,6 +15,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
 
+/**
+ * 楼栋台账管理接口（IF-A-12 / A-API-13 / IF-A-08）。
+ */
 @RestController
 @RequestMapping("/api/v1/resource/buildings")
 public class BuildingController {

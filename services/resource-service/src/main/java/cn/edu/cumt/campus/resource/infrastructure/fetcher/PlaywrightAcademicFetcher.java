@@ -5,16 +5,27 @@ import cn.edu.cumt.campus.resource.domain.port.AcademicFetcher;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.microsoft.playwright.*;
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.BrowserType;
+import com.microsoft.playwright.Download;
+import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.Response;
 import com.microsoft.playwright.options.AriaRole;
+import com.microsoft.playwright.options.SelectOption;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
+import java.util.function.Supplier;
 
 /**
  * 正方教务系统（jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html）Playwright 自动化采集适配器。
@@ -31,10 +42,22 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
 
     private final ResourceProperties properties;
     private final ObjectMapper objectMapper;
+    private final Supplier<String> interactiveLoginSupplier;
+    private final Object loginLock = new Object();
+    private volatile long refreshSeq = 0L;
 
+    @Autowired
     public PlaywrightAcademicFetcher(ResourceProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.interactiveLoginSupplier = this::launchInteractiveLogin;
+    }
+
+    PlaywrightAcademicFetcher(ResourceProperties properties, ObjectMapper objectMapper,
+                              Supplier<String> interactiveLoginSupplier) {
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+        this.interactiveLoginSupplier = interactiveLoginSupplier;
     }
 
     @Override
@@ -43,14 +66,49 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
     }
 
     @Override
+    public void prepareSessionForRound() {
+        ResourceProperties.Collector collector = properties.getCollector();
+        Path authState = Paths.get(collector.getPlaywright().getStorageStatePath());
+        if (collector.isPromptLoginBeforeRound()) {
+            refreshSessionInteractively(refreshSeq, true);
+        } else if (collector.isInteractiveLoginOnExpired() && !Files.exists(authState)) {
+            refreshSessionInteractively(refreshSeq, false);
+        }
+    }
+
+    @Override
     public FetchResult fetch(FetchRequest request) {
-        ResourceProperties.PlaywrightConfig cfg = properties.getCollector().getPlaywright();
+        ResourceProperties.Collector collector = properties.getCollector();
+        ResourceProperties.PlaywrightConfig cfg = collector.getPlaywright();
+        URI validatedBaseUri = JwxtEndpointGuard.validateEndpoint(
+                cfg.getBaseUrl(), collector.getAllowedHosts(), collector.isAllowInsecureHttp());
         Path authState = Paths.get(cfg.getStorageStatePath());
+        long seenSeq = refreshSeq;
         if (!Files.exists(authState)) {
-            throw new IllegalStateException("未找到已授权教务会话文件: " + authState.toAbsolutePath()
-                    + "（请先通过校方授权账号完成登录并导出 storageState）");
+            if (collector.isInteractiveLoginOnExpired()) {
+                refreshSessionInteractively(seenSeq, false);
+                seenSeq = refreshSeq;
+            } else {
+                throw new IllegalStateException("未找到已授权教务会话文件: " + authState.toAbsolutePath()
+                        + "（请先通过校方授权账号完成登录并导出 storageState）");
+            }
         }
 
+        try {
+            return fetchWithState(request, cfg, validatedBaseUri, authState);
+        } catch (SessionExpiredException ex) {
+            if (!collector.isInteractiveLoginOnExpired()) {
+                throw ex;
+            }
+            log.warn("Playwright 检测到教务会话失效，触发交互式重登并重试一次 taskId={} reason={}",
+                    request.taskId(), ex.getMessage());
+            refreshSessionInteractively(seenSeq, false);
+            return fetchWithState(request, cfg, validatedBaseUri, authState);
+        }
+    }
+
+    private FetchResult fetchWithState(FetchRequest request, ResourceProperties.PlaywrightConfig cfg,
+                                       URI validatedBaseUri, Path authState) {
         CollectionScope scope = request.scope();
         try (Playwright playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(
@@ -61,12 +119,12 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
                              .setAcceptDownloads(true))) {
 
             Page page = context.newPage();
-            page.navigate(cfg.getBaseUrl());
+            page.navigate(validatedBaseUri.toString());
             page.waitForLoadState();
 
             // 1. 核对未跳回统一身份认证登录页
             if (!page.url().contains("cdjy_cxKxcdlb")) {
-                throw new IllegalStateException("教务会话已失效，当前重定向地址: " + page.url());
+                throw new SessionExpiredException("教务会话已失效，当前重定向地址: " + page.url());
             }
 
             // 2. 设置筛选条件（下拉框 + 清空后点选周次/星期/双节段）
@@ -120,9 +178,37 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
             log.info("Playwright 采集完成 taskId={} expectedRowCount={} rawFile={}",
                     request.taskId(), expectedRowCount, request.targetRawFilePath());
             return new FetchResult(request.targetRawFilePath(), expectedRowCount, capturedAt);
+        } catch (SessionExpiredException ex) {
+            throw ex;
         } catch (Exception ex) {
             throw new IllegalStateException("Playwright 教务采集失败: " + ex.getMessage(), ex);
         }
+    }
+
+    void refreshSessionInteractively(long seenSeq, boolean force) {
+        synchronized (loginLock) {
+            if (!force && refreshSeq != seenSeq) {
+                return;
+            }
+            String freshCookie = interactiveLoginSupplier.get();
+            if (freshCookie == null || freshCookie.isBlank()) {
+                throw new IllegalStateException("交互式教务登录未返回有效会话");
+            }
+            refreshSeq++;
+        }
+    }
+
+    long currentRefreshSeq() {
+        return refreshSeq;
+    }
+
+    private String launchInteractiveLogin() {
+        ResourceProperties.Collector collector = properties.getCollector();
+        String targetUrl = collector.getPlaywright().getBaseUrl();
+        Path statePath = Paths.get(collector.getPlaywright().getStorageStatePath());
+        Path cookiePath = Paths.get(collector.getHttp().getCookieFilePath());
+        return JwxtInteractiveLoginMain.interactiveLogin(
+                targetUrl, statePath, cookiePath, 180_000L, collector.isAllowInsecureHttp());
     }
 
     private void selectOptionByLabel(Page page, String selector, String value) {
@@ -135,7 +221,13 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
     private void selectOptionByText(Page page, String selector, String label) {
         Locator loc = page.locator(selector).first();
         if (loc.count() > 0) {
-            loc.selectOption(new com.microsoft.playwright.options.SelectOption().setLabel(label));
+            loc.selectOption(new SelectOption().setLabel(label));
+        }
+    }
+
+    static class SessionExpiredException extends IllegalStateException {
+        SessionExpiredException(String message) {
+            super(message);
         }
     }
 }

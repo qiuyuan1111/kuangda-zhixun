@@ -7,9 +7,28 @@ import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
+import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.CollectionTaskEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeDetailEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScopeStateEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.SourceFileEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.CollectionTaskRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeDetailRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeScopeStateRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SeatLayoutRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SourceFileRepository;
 import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdapter;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -20,8 +39,23 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
-import java.time.*;
-import java.util.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * IF-A-07a 采集原件/副本上传、交叉校验、自动解析录入与待审清单生成服务。
@@ -122,7 +156,7 @@ public class NoticeUploadUseCase {
     ) {
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public UploadResult uploadAndIngest(UploadCommand cmd) {
         // 1. 角色权限与 sourceType 校验（TC-A-004）
         if (!"ACADEMIC_EXCEL".equals(cmd.sourceType()) && !"WECHAT_IMAGE".equals(cmd.sourceType())) {
@@ -158,8 +192,10 @@ public class NoticeUploadUseCase {
         if ("WECHAT_IMAGE".equals(cmd.sourceType())) {
             String ct = cmd.originalContentType() != null ? cmd.originalContentType().toLowerCase(Locale.ROOT) : "";
             String fn = cmd.originalFilename() != null ? cmd.originalFilename().toLowerCase(Locale.ROOT) : "";
-            boolean validMime = ct.startsWith("image/png") || ct.startsWith("image/jpeg") || ct.startsWith("image/webp");
-            boolean validExt = fn.endsWith(".png") || fn.endsWith(".jpg") || fn.endsWith(".jpeg") || fn.endsWith(".webp");
+            boolean validMime = ct.startsWith("image/png") || ct.startsWith("image/jpeg")
+                    || ct.startsWith("image/webp");
+            boolean validExt = fn.endsWith(".png") || fn.endsWith(".jpg")
+                    || fn.endsWith(".jpeg") || fn.endsWith(".webp");
             if ((!validMime && !validExt) || !hasValidImageMagicBytes(cmd.originalFileBytes())) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "公众号原图必须为合法的 PNG/JPG/WEBP 图片（魔数校验未通过）");
             }
@@ -196,7 +232,8 @@ public class NoticeUploadUseCase {
         Instant capturedInstant = cmd.capturedAt().toInstant();
         Instant reviewDueAt = task.getScheduledAt().plus(Duration.ofMinutes(activeRule.getReviewTimeoutMinutes()));
         ZonedDateTime dayStart = cmd.targetDate().atStartOfDay(CAMPUS_ZONE);
-        ValidityWindow validityWindow = resolveValidityWindow(activeRule, cmd.targetDate(), periodPair, dayStart);
+        ValidityWindow validityWindow = resolveValidityWindow(
+                activeRule, cmd.targetDate(), periodPair, dayStart, capturedInstant);
         Instant validFrom = validityWindow.validFrom();
         Instant validTo = validityWindow.validTo();
 
@@ -413,7 +450,8 @@ public class NoticeUploadUseCase {
             }
             d.setRowStatus("ERROR");
             d.setErrorField("VENUE_NAME");
-            d.setErrorReason("在范围(" + scope.buildingId() + "/" + scope.venueCategory() + ")内无法匹配教室: " + row.rawVenueName());
+            d.setErrorReason("在范围(" + scope.buildingId() + "/" + scope.venueCategory() + ")内无法匹配教室: "
+                    + row.rawVenueName());
             return d;
         }
         ClassroomEntity room = matchedOpt.get();
@@ -466,7 +504,7 @@ public class NoticeUploadUseCase {
         String safeExt = extractSafeExtension(filename);
         String key = String.format("notices/%s/%s/%s%s", noticeId, fileRole.toLowerCase(Locale.ROOT),
                 UUID.randomUUID(), safeExt);
-        cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
+        ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
         // 仅在确定事务回滚时补偿删除已落盘对象；状态未知时留待后续对账，避免误删可能已提交的对象
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             String uploadedKey = stored.objectKey();
@@ -497,7 +535,8 @@ public class NoticeUploadUseCase {
         if (queryInfoMeta != null) {
             try {
                 sf.setQueryInfoMeta(objectMapper.writeValueAsString(queryInfoMeta));
-            } catch (Exception ignored) {
+            } catch (JsonProcessingException ex) {
+                log.warn("序列化 queryInfoMeta 失败 taskId={} noticeId={}", taskId, noticeId, ex);
             }
         }
         sf.setUploadedBy(uploadedBy);
@@ -567,11 +606,15 @@ public class NoticeUploadUseCase {
 
     /**
      * 公告有效期计算：读取开放规则 slotMapping.doubleSlots.{periodPair}.start/end 与
-     * validityPolicy.expireAtSlotEnd。expireAtSlotEnd=true 时有效期为 [时段开始, 时段结束]；
-     * false 时整日有效 [当日 00:00:00, 当日 23:59:59]；规则缺失时段时回落默认时段或整日。
+     * validityPolicy.expireAtSlotEnd。expireAtSlotEnd=true 时 validTo 为时段结束，
+     * validFrom 为 min(max(capturedAt, 目标日-1天 00:00:00), 时段开始)，既确保预采的当日后续
+     * 时段与次日预取公告发布后立即可查，也防止异常回溯的 capturedAt 将生效时间过度提前，
+     * 且严格在时段结束时过期；false 时整日有效 [当日 00:00:00, 当日 23:59:59]；
+     * 规则缺失时段时回落整日有效期。
      */
     private ValidityWindow resolveValidityWindow(OpeningRuleEntity activeRule, LocalDate targetDate,
-                                                 String periodPair, ZonedDateTime dayStart) {
+                                                 String periodPair, ZonedDateTime dayStart,
+                                                 Instant capturedInstant) {
         Instant dayStartInstant = dayStart.toInstant();
         Instant dayEndInstant = dayStart.plusDays(1).minusSeconds(1).toInstant();
         boolean expireAtSlotEnd = parseExpireAtSlotEnd(
@@ -587,9 +630,13 @@ public class NoticeUploadUseCase {
         try {
             LocalTime start = LocalTime.parse(times[0].trim());
             LocalTime end = LocalTime.parse(times[1].trim());
-            return new ValidityWindow(
-                    targetDate.atTime(start).atZone(CAMPUS_ZONE).toInstant(),
-                    targetDate.atTime(end).atZone(CAMPUS_ZONE).toInstant());
+            Instant slotStart = targetDate.atTime(start).atZone(CAMPUS_ZONE).toInstant();
+            Instant slotEnd = targetDate.atTime(end).atZone(CAMPUS_ZONE).toInstant();
+            Instant earliestAllowed = dayStart.minusDays(1).toInstant();
+            Instant effectiveCaptured = capturedInstant.isBefore(earliestAllowed)
+                    ? earliestAllowed : capturedInstant;
+            Instant validFrom = effectiveCaptured.isBefore(slotStart) ? effectiveCaptured : slotStart;
+            return new ValidityWindow(validFrom, slotEnd);
         } catch (Exception e) {
             log.warn("开放规则时段起止时间格式非法，回落整日有效期 periodPair={} times={}",
                     periodPair, Arrays.toString(times), e);
