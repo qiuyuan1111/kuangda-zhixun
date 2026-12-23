@@ -202,6 +202,20 @@ class NoticePolicyValidityRegressionTest {
     }
 
     @Test
+    void shouldClampBackdatedCapturedAtToPreviousDayStart() throws Exception {
+        LocalDate target = LocalDate.now(CAMPUS_ZONE).plusDays(1);
+        OffsetDateTime backdatedCapturedAt = target.minusDays(5).atTime(12, 0)
+                .atZone(CAMPUS_ZONE).toOffsetDateTime();
+        String noticeId = upload("IDEM-VAL-BACKDATED", target, backdatedCapturedAt, List.of(3, 4),
+                "B2", "博2", List.of(new SampleRoomRow("博2-A302", "110", "40", 3)));
+
+        NoticeEntity notice = noticeRepository.findByNoticeId(noticeId).orElseThrow();
+        Instant expectedMinValidFrom = target.minusDays(1).atStartOfDay(CAMPUS_ZONE).toInstant();
+        assertThat(notice.getValidFrom()).isEqualTo(expectedMinValidFrom);
+        assertThat(notice.getValidTo()).isEqualTo(target.atTime(12, 0).atZone(CAMPUS_ZONE).toInstant());
+    }
+
+    @Test
     void shouldExpireImmediatelyAfterSlotEndInsteadOfEndOfDay() throws Exception {
         LocalDate yesterday = LocalDate.now(CAMPUS_ZONE).minusDays(1);
         OffsetDateTime midSlotCapturedAt = yesterday.atTime(10, 30).atZone(CAMPUS_ZONE).toOffsetDateTime();

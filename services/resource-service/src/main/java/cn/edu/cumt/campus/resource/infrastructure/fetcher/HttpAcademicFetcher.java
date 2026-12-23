@@ -168,6 +168,15 @@ public class HttpAcademicFetcher implements AcademicFetcher {
 
     private FetchResult fetchWithCookie(FetchRequest request, ResourceProperties.HttpConfig cfg,
                                         String activeCookie) {
+        ResourceProperties.Collector collector = properties.getCollector();
+        URI queryUri = JwxtEndpointGuard.validateEndpoint(
+                cfg.getQueryUrl(), collector.getAllowedHosts(), collector.isAllowInsecureHttp());
+        URI exportUri = JwxtEndpointGuard.validateEndpoint(
+                cfg.getExportUrl(), collector.getAllowedHosts(), collector.isAllowInsecureHttp());
+        JwxtEndpointGuard.validateSameOrigin(queryUri, exportUri);
+        URI refererUri = JwxtEndpointGuard.validateEndpoint(
+                cfg.getRefererUrl(), collector.getAllowedHosts(), collector.isAllowInsecureHttp());
+
         Duration timeout = Duration.ofMillis(cfg.getTimeoutMs());
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(timeout)
@@ -185,10 +194,10 @@ public class HttpAcademicFetcher implements AcademicFetcher {
                     Map.entry("queryModel.sortOrder", "asc")
             ));
 
-            HttpRequest queryReq = HttpRequest.newBuilder(URI.create(cfg.getQueryUrl()))
+            HttpRequest queryReq = HttpRequest.newBuilder(queryUri)
                     .timeout(timeout)
                     .header("Cookie", activeCookie)
-                    .header("Referer", cfg.getRefererUrl())
+                    .header("Referer", refererUri.toString())
                     .header("X-Requested-With", "XMLHttpRequest")
                     .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                     .header("User-Agent", "Mozilla/5.0")
@@ -223,10 +232,10 @@ public class HttpAcademicFetcher implements AcademicFetcher {
             }
             String exportBody = buildFormBody(buildBaseFilterParams(request, cfg), exportExtra);
 
-            HttpRequest exportReq = HttpRequest.newBuilder(URI.create(cfg.getExportUrl()))
+            HttpRequest exportReq = HttpRequest.newBuilder(exportUri)
                     .timeout(timeout)
                     .header("Cookie", activeCookie)
-                    .header("Referer", cfg.getRefererUrl())
+                    .header("Referer", refererUri.toString())
                     .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                     .header("User-Agent", "Mozilla/5.0")
                     .POST(HttpRequest.BodyPublishers.ofString(exportBody))
@@ -287,7 +296,8 @@ public class HttpAcademicFetcher implements AcademicFetcher {
         String targetUrl = collector.getHttp().getRefererUrl();
         Path statePath = Paths.get(collector.getPlaywright().getStorageStatePath());
         Path cookiePath = Paths.get(collector.getHttp().getCookieFilePath());
-        return JwxtInteractiveLoginMain.interactiveLogin(targetUrl, statePath, cookiePath);
+        return JwxtInteractiveLoginMain.interactiveLogin(
+                targetUrl, statePath, cookiePath, 180_000L, collector.isAllowInsecureHttp());
     }
 
     private boolean isSessionExpiredStatus(int statusCode) {

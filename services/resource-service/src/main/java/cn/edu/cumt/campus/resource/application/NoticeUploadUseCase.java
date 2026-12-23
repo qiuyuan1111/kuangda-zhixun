@@ -607,8 +607,9 @@ public class NoticeUploadUseCase {
     /**
      * 公告有效期计算：读取开放规则 slotMapping.doubleSlots.{periodPair}.start/end 与
      * validityPolicy.expireAtSlotEnd。expireAtSlotEnd=true 时 validTo 为时段结束，
-     * validFrom 为 min(capturedAt, 时段开始)，确保预采的当日后续时段与次日预取公告发布后
-     * 立即可查且严格在时段结束时过期；false 时整日有效 [当日 00:00:00, 当日 23:59:59]；
+     * validFrom 为 min(max(capturedAt, 目标日-1天 00:00:00), 时段开始)，既确保预采的当日后续
+     * 时段与次日预取公告发布后立即可查，也防止异常回溯的 capturedAt 将生效时间过度提前，
+     * 且严格在时段结束时过期；false 时整日有效 [当日 00:00:00, 当日 23:59:59]；
      * 规则缺失时段时回落整日有效期。
      */
     private ValidityWindow resolveValidityWindow(OpeningRuleEntity activeRule, LocalDate targetDate,
@@ -631,7 +632,10 @@ public class NoticeUploadUseCase {
             LocalTime end = LocalTime.parse(times[1].trim());
             Instant slotStart = targetDate.atTime(start).atZone(CAMPUS_ZONE).toInstant();
             Instant slotEnd = targetDate.atTime(end).atZone(CAMPUS_ZONE).toInstant();
-            Instant validFrom = capturedInstant.isBefore(slotStart) ? capturedInstant : slotStart;
+            Instant earliestAllowed = dayStart.minusDays(1).toInstant();
+            Instant effectiveCaptured = capturedInstant.isBefore(earliestAllowed)
+                    ? earliestAllowed : capturedInstant;
+            Instant validFrom = effectiveCaptured.isBefore(slotStart) ? effectiveCaptured : slotStart;
             return new ValidityWindow(validFrom, slotEnd);
         } catch (Exception e) {
             log.warn("开放规则时段起止时间格式非法，回落整日有效期 periodPair={} times={}",

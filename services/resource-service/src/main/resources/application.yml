@@ -68,6 +68,10 @@ campus:
       work-dir: ${COLLECTOR_WORK_DIR:./data/collector}
       interactive-login-on-expired: ${JWXT_INTERACTIVE_LOGIN_ON_EXPIRED:false}
       prompt-login-before-round: ${JWXT_PROMPT_LOGIN_BEFORE_ROUND:false}
+      # 安全默认仅允许 HTTPS；如校内教务站点仅开放 HTTP（如 443 超时），仅限本机/受信网络显式设为 true
+      allow-insecure-http: ${JWXT_ALLOW_INSECURE_HTTP:false}
+      allowed-hosts:
+        - jwxt.cumt.edu.cn
       campus: 南湖校区
       venue-category: 公用多媒体
       building-ids:
@@ -83,9 +87,9 @@ campus:
         - 7-8
         - 9-10
       http:
-        query-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155
-        export-url: ${JWXT_EXPORT_URL:http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxDcKxcdlb.html?gnmkdm=N2155}
-        referer-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default
+        query-url: ${JWXT_QUERY_URL:https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155}
+        export-url: ${JWXT_EXPORT_URL:https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxDcKxcdlb.html?gnmkdm=N2155}
+        referer-url: ${JWXT_REFERER_URL:https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default}
         dcclbh: JW_N2155_CXKXJS
         campus-id: "2"
         venue-category-id: "021"
@@ -93,7 +97,7 @@ campus:
         cookie-file-path: ${JWXT_COOKIE_FILE:./data/collector/jwxt_cookie.txt}
         timeout-ms: 20000
       playwright:
-        base-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default
+        base-url: ${JWXT_BASE_URL:https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default}
         storage-state-path: ${JWXT_STORAGE_STATE:./data/collector/jwxt_auth_state.json}
         headless: true
         query-timeout-ms: 15000
