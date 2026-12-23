@@ -71,7 +71,12 @@ python services/resource-service/scripts/seed_cumt_resources.py --apply --rooms 
 
 # 3. 回归与真实布局校准单元测试（标准库 unittest + 本地 mock HTTP，不访问真实服务）
 python -m unittest discover -s services/resource-service/scripts -p "test_*.py" -v
+
+# 4. 隔离测试库回放布局模式（仅限本机回环地址，不修改原台账与实拍统计）
+python services/resource-service/scripts/seed_cumt_resources.py --replay-layouts <replay_zones.json> --dry-run --export-samples <out_dir>
 ```
+
+- **隔离回放布局（`--replay-layouts`）**：传入逐室三区排布 JSON（格式 `{"B2-B204": [[1, 0, 6, 0], [6, 4, 6, 4], [2, 4, 6, 0]]}`，每段为 `[连续排数, 窗侧, 中区, 门侧]`）；`--dry-run --export-samples` 会导出 `{roomId}_replay_layout.json` 与 `{roomId}_replay_positions.json`（分区独立计排映射），且不计入实拍校准统计；`--apply` 强制校验 `--base-url` 为本机回环根地址（`127.0.0.1` / `localhost` / `::1`），并使用独立幂等键 `seed-replay-layout-{rid}-v1` 发布首版布局；显式 `--rooms` 中未出现在回放文件内的教室仍沿用标准布局与 `seed-layout-{rid}-v1`。
 
 - **409 回读核验语义**：`--apply` 对 HTTP 409 不做无条件成功处理，而是回读 `IF-A-12`、`IF-A-01` 或 `IF-A-03` + `A-API-15` 核对全部提交字段。楼栋的 `campus`/`academicBuildingCode`、教室的 `academicVenueName` 当前无读接口可核实，返回 409 时会明确提示缺失字段并以非零状态退出。`--rooms` 同时限制楼栋写入范围。
 - **既有环境手工升版 v2 步骤**：本脚本 `--apply` 固定使用幂等键 `seed-layout-{rid}-v1` 面向空库/新教室发布首版 `v1`。若共享/测试环境已用旧版脚本写入过同键不同内容的 `v1` 布局，重跑 `--apply` 会触发 `409` 并在回读核验不一致后安全退出（不会覆盖旧版或误升版）。此时请人工通过 `A-API-16`（`POST /api/v1/resource/rooms/{roomId}/layouts`）单间提交新版布局：`baseLayoutVersion` 填当前版本号（如 `1`）、使用新幂等键（如 `upgrade-layout-{rid}-v2`），并**仅在能够确认新旧物理座位一一对应时填写 `prevPosId`**（不确定则填 `null`，避免按数组下标强配）。发布后请将新 `layoutVersion` 与 `posId` 映射回传模块 B 重绑机位。

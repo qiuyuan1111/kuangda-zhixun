@@ -180,7 +180,11 @@ class _MockHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         posts = STATE["posts"]
         if isinstance(posts, list):
-            posts.append({"path": path, "payload": payload})
+            posts.append({
+                "path": path,
+                "payload": payload,
+                "idempotencyKey": self.headers.get("Idempotency-Key"),
+            })
 
         scenario = str(STATE["scenario"])
         status = 200
@@ -425,6 +429,176 @@ class RealLayoutCalibrationTest(unittest.TestCase):
             seat_count = self.rooms_by_id[room_id]["academicSeatCount"]
             expected = {"roomId": room_id, **seed.generate_three_zone_layout(room_id, seat_count)}
             self.assertEqual(expected, exported, f"样例文件 {filename} 与当前脚本输出不一致")
+
+
+class ReplayLayoutPortTest(unittest.TestCase):
+    """--replay-layouts 移植回归测试：分区解析、位置映射、导出、本机限制与幂等键。"""
+
+    server: ThreadingHTTPServer
+    thread: threading.Thread
+    base_url: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self) -> None:
+        STATE["scenario"] = ""
+        STATE["posts"] = []
+
+    def _run_cli(
+        self, args: list[str]
+    ) -> tuple[int, str, str, list[dict[str, object]]]:
+        STATE["posts"] = []
+        old_argv = sys.argv
+        sys.argv = ["seed_cumt_resources.py", *args]
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = seed.main()
+        finally:
+            sys.argv = old_argv
+        posts = STATE["posts"]
+        return code, out.getvalue(), err.getvalue(), list(posts) if isinstance(posts, list) else []
+
+    def test_load_generate_and_position_map(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_file = Path(tmp) / "replay.json"
+            replay_file.write_text(
+                json.dumps({"B2-B204": [[1, 0, 6, 0], [6, 4, 6, 4], [2, 4, 6, 0]]}),
+                encoding="utf-8",
+            )
+            loaded = seed.load_replay_layouts(replay_file)
+            self.assertEqual(9, len(loaded["B2-B204"]))
+            layout = seed.generate_three_zone_layout("B2-B204", 110, replay_rows=loaded["B2-B204"])
+            self.assertEqual(9, layout["gridRows"])
+            self.assertEqual(16, layout["gridCols"])
+            self.assertEqual(110, len(layout["seats"]))
+            self.assertIn("隔离回放布局（110 座，9 排，教务台账不变）", layout["changeSummary"])
+            positions = seed.replay_position_map(layout)
+            self.assertEqual(110, len(positions))
+            self.assertEqual("M01-01", positions["P-B2B204-V1-0111"])
+            self.assertEqual("M01-06", positions["P-B2B204-V1-0106"])
+            self.assertEqual("R01-01", positions["P-B2B204-V1-0204"])
+            self.assertEqual("W01-01", positions["P-B2B204-V1-0216"])
+
+    def test_load_replay_layouts_rejects_invalid_inputs(self) -> None:
+        invalid_payloads = [
+            "{}",
+            '{"B2-B204": [[1, 2, 3, 4]], "B2-B204": [[1, 2, 3, 4]]}',
+            '{" ": [[1, 2, 3, 4]]}',
+            '{"B2-B204": []}',
+            '{"B2-B204": [[1, 2, 3]]}',
+            '{"B2-B204": [[true, 2, 3, 4]]}',
+            '{"B2-B204": [[2, 0, 0, 0]]}',
+            '{"B2-B204": [[2, 0, 6, 4]]}',
+            '{"B2-B204": [[100, 1, 1, 1]]}',
+            '{"B2-B204": [[1, 30, 40, 30]]}',
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, raw in enumerate(invalid_payloads):
+                path = Path(tmp) / f"bad_{idx}.json"
+                path.write_text(raw, encoding="utf-8")
+                with self.assertRaises(ValueError, msg=raw):
+                    seed.load_replay_layouts(path)
+
+    def test_cli_dry_run_export_and_mixed_rooms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_file = Path(tmp) / "replay.json"
+            export_dir = Path(tmp) / "out"
+            replay_file.write_text(
+                json.dumps({"B2-B204": [[1, 0, 6, 0], [6, 4, 6, 4], [2, 4, 6, 0]]}),
+                encoding="utf-8",
+            )
+            code, out, err, _ = self._run_cli([
+                "--dry-run",
+                "--replay-layouts",
+                str(replay_file),
+                "--rooms",
+                "B2-B204,B5-B105",
+                "--export-samples",
+                str(export_dir),
+            ])
+            self.assertEqual(0, code, err)
+            self.assertIn("回放布局 1 间，未计入实拍校准数量", out)
+            self.assertIn("逐室校准 1 间", out)
+            self.assertTrue((export_dir / "B2-B204_replay_layout.json").exists())
+            self.assertTrue((export_dir / "B2-B204_replay_positions.json").exists())
+            self.assertTrue((export_dir / "B5-B105_60_verified.json").exists())
+            self.assertFalse((export_dir / "B2-B204_110_verified.json").exists())
+
+    def test_cli_rejects_bad_scope_and_non_local_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            zero_file = Path(tmp) / "zero.json"
+            zero_file.write_text(json.dumps({"B1-A701": [[1, 2, 2, 2]]}), encoding="utf-8")
+            code, _, err, _ = self._run_cli(["--dry-run", "--replay-layouts", str(zero_file)])
+            self.assertEqual(2, code)
+            self.assertIn("台账外或没有布局", err)
+
+            valid_file = Path(tmp) / "valid.json"
+            valid_file.write_text(json.dumps({"B2-B204": [[1, 2, 2, 2]]}), encoding="utf-8")
+            code2, _, err2, _ = self._run_cli([
+                "--dry-run",
+                "--replay-layouts",
+                str(valid_file),
+                "--rooms",
+                "B5-B105",
+            ])
+            self.assertEqual(2, code2)
+            self.assertIn("未选中任何回放教室", err2)
+
+            os.environ["RESOURCE_ADMIN_TOKEN"] = "test-token"
+            for bad_url in ("http://10.0.0.5:8081", "http://127.0.0.1:8081/prefix"):
+                code3, _, err3, _ = self._run_cli([
+                    "--apply",
+                    "--replay-layouts",
+                    str(valid_file),
+                    "--base-url",
+                    bad_url,
+                ])
+                self.assertEqual(2, code3, bad_url)
+                self.assertIn("仅允许向本机隔离测试服务初始化", err3)
+
+    def test_cli_apply_uses_distinct_replay_idempotency_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_path = Path(tmp) / "data.json"
+            replay_file = Path(tmp) / "replay.json"
+            data_path.write_text(json.dumps(BASE_DATASET, ensure_ascii=False), encoding="utf-8")
+            replay_file.write_text(json.dumps({"B2-A302": [[6, 2, 6, 2]]}), encoding="utf-8")
+            os.environ["RESOURCE_ADMIN_TOKEN"] = "test-token"
+            code, _, err, posts = self._run_cli([
+                "--apply",
+                "--data",
+                str(data_path),
+                "--replay-layouts",
+                str(replay_file),
+                "--rooms",
+                "B2-A302,B3-A101",
+                "--base-url",
+                self.base_url,
+            ])
+            self.assertEqual(0, code, err)
+            layout_keys = {
+                str(p["path"]): str(p["idempotencyKey"])
+                for p in posts
+                if str(p["path"]).endswith("/layouts")
+            }
+            self.assertEqual(
+                "seed-replay-layout-B2-A302-v1",
+                layout_keys["/api/v1/resource/rooms/B2-A302/layouts"],
+            )
+            self.assertEqual(
+                "seed-layout-B3-A101-v1",
+                layout_keys["/api/v1/resource/rooms/B3-A101/layouts"],
+            )
 
 
 if __name__ == "__main__":

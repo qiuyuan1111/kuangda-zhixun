@@ -6,6 +6,7 @@
 1. --dry-run（默认安全检查）：读取 cumt_nanhu_rooms.json，为全部有效教室生成三区两过道无编号布局并做严格契约自检；
 2. --export-samples <dir>：导出典型规格样例布局 JSON（60 / 110 / 170 / 300 座等），供 B/D 模块对账；
 3. --apply：通过环境变量 RESOURCE_ADMIN_TOKEN 调用本服务 A-API-13 / A-API-14 / A-API-16 幂等写入库（严禁硬编码凭据）。
+4. --replay-layouts <file>：独立测试库按外部标定生成首版布局，导出布局和对应的位置映射，不修改原台账。
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 # 实拍校准档位集合（覆盖 cumt_nanhu_rooms.json 中 212 / 242 间 = 87.6%）
 CAMERA_VERIFIED_TIERS: frozenset[int] = frozenset({60, 70, 72, 110, 140, 141, 170, 211})
@@ -182,12 +183,120 @@ def expand_row_zones(capacity: int) -> list[tuple[int, int, int]]:
     return rows
 
 
-def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
+def load_replay_layouts(path: Path) -> dict[str, list[tuple[int, int, int]]]:
+    """读取独立回放环境的逐室分区排布 JSON。
+
+    仅含教室及各排座区宽度，切勿使用图像坐标作为平面坐标。
+
+    Args:
+        path: 回放分区排布 JSON 文件路径。
+
+    Returns:
+        roomId 到逐排 (左, 中, 右) 座位数列表的映射。
+
+    Raises:
+        ValueError: JSON 结构、教室重复键、座区宽度或两位行列编号范围非法。
+    """
+
+    def unique_rooms(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        rooms = dict(items)
+        if len(rooms) != len(items):
+            raise ValueError("回放布局中有重复的教室编号")
+        return rooms
+
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_rooms)
+    if not isinstance(data, dict) or not data:
+        raise ValueError("回放布局必须是非空的教室字典")
+    layouts: dict[str, list[tuple[int, int, int]]] = {}
+    for room_id, blocks in data.items():
+        if not isinstance(room_id, str) or not room_id.strip():
+            raise ValueError("教室编号或排布为空")
+        if not isinstance(blocks, list) or not blocks:
+            raise ValueError("教室编号或排布为空")
+        spec_blocks: list[tuple[int, int, int, int]] = []
+        # 每段为 [连续排数, 窗侧, 中区, 门侧]。允许分区缺口，过道由生成器统一留出。
+        for block in blocks:
+            if (
+                not isinstance(block, list)
+                or len(block) != 4
+                or not all(type(n) is int and n >= 0 for n in block)
+                or not block[0]
+                or not sum(block[1:])
+            ):
+                raise ValueError(f"{room_id} 回放分区规格非法")
+            spec_blocks.append((block[0], block[1], block[2], block[3]))
+        widths = [max(b[i] for b in spec_blocks) for i in (1, 2, 3)]
+        if not all(widths):
+            raise ValueError(f"{room_id} 回放布局需要三个座区，允许个别排缺区")
+        # posId 的末四位按两位排号、两位列号生成，过道也占列。
+        if sum(b[0] for b in spec_blocks) > 99 or sum(widths) + 2 > 99:
+            raise ValueError(f"{room_id} 回放布局超出两位行列编号范围")
+        layouts[room_id] = expand_spec_rows(spec_blocks)
+    return layouts
+
+
+def replay_position_map(layout: dict[str, Any]) -> dict[str, str]:
+    """生成回放布局 posId 到分区排座编码的对照映射。
+
+    A 图上从左至右为窗、中、门；B 画面从左至右为门、中、窗，分区内独立计排。
+
+    Args:
+        layout: 已通过契约校验的三区两过道布局字典。
+
+    Returns:
+        posId 到 `{zone}{row:02d}-{seat:02d}` 的映射字典。
+
+    Raises:
+        ValueError: 布局不包含恰好两列纵向过道。
+    """
+    occupied = {s["col"] for s in layout["seats"]}
+    aisles = sorted(set(range(1, layout["gridCols"] + 1)) - occupied)
+    if len(aisles) != 2:
+        raise ValueError("回放位置对照需要三个座区和两列过道")
+    counters: Counter[str] = Counter()
+    positions: dict[str, str] = {}
+    by_row: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for seat in layout["seats"]:
+        col = seat["col"]
+        zone = "R" if col < aisles[0] else "M" if col < aisles[1] else "W"
+        by_row.setdefault((seat["row"], zone), []).append(seat)
+    for (_, zone), seats in sorted(by_row.items()):
+        counters[zone] += 1
+        for index, seat in enumerate(sorted(seats, key=lambda s: -s["col"]), start=1):
+            positions[seat["posId"]] = f"{zone}{counters[zone]:02d}-{index:02d}"
+    return positions
+
+
+def _is_local_replay_endpoint(base_url: str) -> bool:
+    """检查回放模式 --apply 的目标地址是否严格为本机回环根地址。"""
+    try:
+        endpoint = urlsplit(base_url)
+        return (
+            endpoint.scheme in {"http", "https"}
+            and endpoint.hostname in {"127.0.0.1", "::1", "localhost"}
+            and endpoint.username is None
+            and endpoint.password is None
+            and endpoint.port != 0
+            and endpoint.path in {"", "/"}
+            and not endpoint.query
+            and not endpoint.fragment
+        )
+    except ValueError:
+        return False
+
+
+def generate_three_zone_layout(
+    room_id: str,
+    capacity: int,
+    *,
+    replay_rows: list[tuple[int, int, int]] | None = None,
+) -> dict[str, Any]:
     """为指定教室生成符合 A-API-16 契约的三区两过道无编号座位布局。
 
     Args:
         room_id: 教室唯一业务标识（如 B2-B204）。
         capacity: 教务核定座位数或实测座位数。
+        replay_rows: 可选的隔离回放逐排三区列数覆盖。
 
     Returns:
         符合 A-API-16 请求体格式的布局字典。
@@ -206,7 +315,11 @@ def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
         physical_capacity = 0
         use_verified = False
 
-    if use_verified and verified_spec is not None:
+    if replay_rows is not None:
+        row_zones = replay_rows
+        expected_capacity = sum(sum(row) for row in row_zones)
+        source_mode = "REPLAY"
+    elif use_verified and verified_spec is not None:
         row_zones = expand_spec_rows(verified_spec["rows"])
         expected_capacity = physical_capacity
         source_mode = "VERIFIED_ROOM"
@@ -262,7 +375,9 @@ def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
                 "prevPosId": None,
             })
 
-    if source_mode == "VERIFIED_ROOM" and verified_spec is not None:
+    if source_mode == "REPLAY":
+        change_summary = f"隔离回放布局（{expected_capacity} 座，{grid_rows} 排，教务台账不变）"
+    elif source_mode == "VERIFIED_ROOM" and verified_spec is not None:
         change_summary = f"实拍逐室校准布局（{verified_spec['note']}，{grid_rows}排{grid_cols}列）"
     elif source_mode == "VERIFIED_TIER":
         if capacity in SUPPLEMENT_ROW_TIERS:
@@ -621,7 +736,20 @@ def main() -> int:
         default="",
         help="仅初始化指定 roomId 列表（逗号分隔），默认全部；同时仅写入这些教室所属楼栋",
     )
+    parser.add_argument(
+        "--replay-layouts",
+        type=Path,
+        help="独立回放库的逐室分区 JSON，默认处理文件内教室；显式 --rooms 中的其他教室沿用原布局",
+    )
     args = parser.parse_args()
+    try:
+        replay = load_replay_layouts(args.replay_layouts) if args.replay_layouts else {}
+    except (OSError, ValueError) as exc:
+        print(f"回放布局读取失败: {exc}", file=sys.stderr)
+        return 2
+    if replay and args.apply and not args.dry_run and not _is_local_replay_endpoint(args.base_url):
+        print("回放布局仅允许向本机隔离测试服务初始化", file=sys.stderr)
+        return 2
 
     with open(args.data, "r", encoding="utf-8") as f:
         dataset = json.load(f)
@@ -629,6 +757,18 @@ def main() -> int:
     buildings = dataset["buildings"]
     classrooms = dataset["classrooms"]
     target_rooms = {r.strip() for r in args.rooms.split(",") if r.strip()} if args.rooms else None
+    if replay:
+        eligible = {
+            r["roomId"] for r in classrooms if r.get("hasLayout") and r["academicSeatCount"] > 0
+        }
+        if not replay.keys() <= eligible:
+            print("回放布局包含台账外或没有布局的教室", file=sys.stderr)
+            return 2
+        if target_rooms is None:
+            target_rooms = set(replay)
+        elif not (target_rooms & replay.keys()):
+            print("--rooms 未选中任何回放教室", file=sys.stderr)
+            return 2
     if target_rooms is not None:
         known_room_ids = {room["roomId"] for room in classrooms}
         unknown_rooms = sorted(target_rooms - known_room_ids)
@@ -654,9 +794,11 @@ def main() -> int:
             continue
         if room.get("hasLayout", False) and room["academicSeatCount"] > 0:
             cap = room["academicSeatCount"]
-            layout = generate_three_zone_layout(rid, cap)
+            layout = generate_three_zone_layout(rid, cap, replay_rows=replay.get(rid))
             generated[rid] = layout
             tier_counter[cap] += 1
+            if rid in replay:
+                continue
             if rid in VERIFIED_ROOM_SPECS and cap in (
                 VERIFIED_ROOM_SPECS[rid]["registrarCapacity"],
                 spec_seat_count(VERIFIED_ROOM_SPECS[rid]["rows"]),
@@ -669,6 +811,8 @@ def main() -> int:
                 inferred_room_count += 1
 
     total_gen = len(generated)
+    if replay:
+        print(f"回放布局 {len(replay.keys() & generated.keys())} 间，未计入实拍校准数量")
     coverage_pct = (verified_tier_room_count * 100.0 / total_gen) if total_gen else 0.0
     print(f"楼栋总数: {len(buildings)} | 实体教室总数: {len(classrooms)} | 已生成并通过自检的布局数: {total_gen}")
     print(
@@ -694,8 +838,17 @@ def main() -> int:
             ("B2-C201", "B2-C201_211_verified.json"),
             ("B2-C302", "B2-C302_300.json"),
         ]
+        for rid in sorted(generated.keys() & replay.keys()):
+            item = generated[rid]
+            name = quote(rid, safe="")
+            for suffix, payload in (("layout", item), ("positions", replay_position_map(item))):
+                out_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+                (sample_dir / f"{name}_replay_{suffix}.json").write_text(
+                    out_text, encoding="utf-8"
+                )
+            print(f"导出回放布局和位置对照: {rid}，{len(item['seats'])} 座")
         for rid, filename in samples:
-            if rid in generated:
+            if rid in generated and rid not in replay:
                 out_path = sample_dir / filename
                 payload = {"roomId": rid, **generated[rid]}
                 out_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
@@ -779,7 +932,7 @@ def main() -> int:
                     args.base_url,
                     f"/api/v1/resource/rooms/{rid}/layouts",
                     token,
-                    f"seed-layout-{rid}-v1",
+                    f"seed-replay-layout-{rid}-v1" if rid in replay else f"seed-layout-{rid}-v1",
                     generated[rid],
                 )
                 if l_status == 409:
