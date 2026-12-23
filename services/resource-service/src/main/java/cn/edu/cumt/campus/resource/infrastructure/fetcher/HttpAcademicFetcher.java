@@ -7,8 +7,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -16,12 +18,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.function.Supplier;
 
 /**
  * 正方教务系统（jwxt.cumt.edu.cn）纯 HTTP 直调采集适配器（JDK 21 原生 HttpClient）。
@@ -32,6 +39,11 @@ import java.util.StringJoiner;
 public class HttpAcademicFetcher implements AcademicFetcher {
 
     private static final Logger log = LoggerFactory.getLogger(HttpAcademicFetcher.class);
+    private static final int HTTP_OK = 200;
+    private static final int HTTP_FOUND = 302;
+    private static final int HTTP_UNAUTHORIZED = 401;
+    private static final int HTTP_FORBIDDEN = 403;
+    private static final int HTTP_JWXT_SESSION_EXPIRED = 901;
 
     private static final List<String> DEFAULT_EXPORT_COLS = List.of(
             "cdbh@场地编号",
@@ -50,18 +62,38 @@ public class HttpAcademicFetcher implements AcademicFetcher {
 
     private final ResourceProperties properties;
     private final ObjectMapper objectMapper;
+    private final Supplier<String> interactiveLoginSupplier;
+    private final Object loginLock = new Object();
     /** 运行期热更新的教务会话 Cookie（优先于配置文件/环境变量，开发阶段无需重启服务） */
     private volatile String runtimeCookieOverride;
 
+    /**
+     * Spring 装配构造器，默认通过可见浏览器窗口执行交互式教务重登。
+     */
+    @Autowired
     public HttpAcademicFetcher(ResourceProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.interactiveLoginSupplier = this::launchInteractiveLogin;
     }
 
+    HttpAcademicFetcher(ResourceProperties properties, ObjectMapper objectMapper,
+                        Supplier<String> interactiveLoginSupplier) {
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+        this.interactiveLoginSupplier = interactiveLoginSupplier;
+    }
+
+    /**
+     * 运行期热更新教务会话 Cookie（不打印 Cookie 内容）。
+     */
     public void updateRuntimeCookie(String cookie) {
         this.runtimeCookieOverride = (cookie == null) ? null : cookie.trim();
     }
 
+    /**
+     * 判断当前是否已持有非空教务会话 Cookie（内存热更新 -> 环境变量 -> Cookie 文件）。
+     */
     public boolean hasActiveCookie() {
         String c = resolveCookie();
         return c != null && !c.isBlank();
@@ -71,7 +103,24 @@ public class HttpAcademicFetcher implements AcademicFetcher {
         if (runtimeCookieOverride != null && !runtimeCookieOverride.isBlank()) {
             return runtimeCookieOverride;
         }
-        return properties.getCollector().getHttp().getCookie();
+        ResourceProperties.HttpConfig cfg = properties.getCollector().getHttp();
+        if (cfg.getCookie() != null && !cfg.getCookie().isBlank()) {
+            return cfg.getCookie().trim();
+        }
+        String cookieFilePath = cfg.getCookieFilePath();
+        if (cookieFilePath == null || cookieFilePath.isBlank()) {
+            return "";
+        }
+        Path path = Paths.get(cookieFilePath);
+        if (!Files.exists(path) || !Files.isRegularFile(path)) {
+            return "";
+        }
+        try {
+            return Files.readString(path, StandardCharsets.UTF_8).trim();
+        } catch (IOException ex) {
+            log.warn("读取教务 Cookie 文件失败 path={} reason={}", path, ex.getMessage());
+            return "";
+        }
     }
 
     @Override
@@ -80,13 +129,45 @@ public class HttpAcademicFetcher implements AcademicFetcher {
     }
 
     @Override
+    public void prepareSessionForRound() {
+        ResourceProperties.Collector collector = properties.getCollector();
+        if (collector.isPromptLoginBeforeRound()) {
+            refreshSessionInteractively(resolveCookie(), true);
+        } else if (collector.isInteractiveLoginOnExpired() && !hasActiveCookie()) {
+            refreshSessionInteractively(null, false);
+        }
+    }
+
+    @Override
     public FetchResult fetch(FetchRequest request) {
-        ResourceProperties.HttpConfig cfg = properties.getCollector().getHttp();
+        ResourceProperties.Collector collector = properties.getCollector();
+        ResourceProperties.HttpConfig cfg = collector.getHttp();
         String activeCookie = resolveCookie();
         if (activeCookie == null || activeCookie.isBlank()) {
-            throw new IllegalStateException("未配置教务授权会话 Cookie（请通过环境变量 JWXT_COOKIE 或管理员接口更新）");
+            if (collector.isInteractiveLoginOnExpired()) {
+                activeCookie = refreshSessionInteractively(null, false);
+            } else {
+                throw new IllegalStateException(
+                        "未配置教务授权会话 Cookie（请设置 JWXT_COOKIE、写入 JWXT_COOKIE_FILE，"
+                                + "或开启 JWXT_INTERACTIVE_LOGIN_ON_EXPIRED=true）");
+            }
         }
 
+        try {
+            return fetchWithCookie(request, cfg, activeCookie);
+        } catch (SessionExpiredException ex) {
+            if (!collector.isInteractiveLoginOnExpired()) {
+                throw ex;
+            }
+            log.warn("检测到教务会话失效，准备触发交互式重登并重试一次 taskId={} reason={}",
+                    request.taskId(), ex.getMessage());
+            String freshCookie = refreshSessionInteractively(activeCookie, false);
+            return fetchWithCookie(request, cfg, freshCookie);
+        }
+    }
+
+    private FetchResult fetchWithCookie(FetchRequest request, ResourceProperties.HttpConfig cfg,
+                                        String activeCookie) {
         Duration timeout = Duration.ofMillis(cfg.getTimeoutMs());
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(timeout)
@@ -114,22 +195,26 @@ public class HttpAcademicFetcher implements AcademicFetcher {
                     .POST(HttpRequest.BodyPublishers.ofString(queryBody))
                     .build();
 
-            HttpResponse<String> queryResp = client.send(queryReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (queryResp.statusCode() != 200) {
-                throw new IllegalStateException("教务查询失败 HTTP=" + queryResp.statusCode()
-                        + "（可能登录态 Cookie 已过期，需重新登录）");
+            HttpResponse<String> queryResp = client.send(
+                    queryReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (isSessionExpiredStatus(queryResp.statusCode())) {
+                throw new SessionExpiredException("教务查询返回登录态失效状态 HTTP=" + queryResp.statusCode());
+            }
+            if (queryResp.statusCode() != HTTP_OK) {
+                throw new IllegalStateException("教务查询失败 HTTP=" + queryResp.statusCode());
             }
             String respText = queryResp.body();
-            if (!respText.trim().startsWith("{")) {
-                throw new IllegalStateException("教务查询未返回 JSON（疑似登录态失效被重定向），前 120 字符: "
-                        + respText.substring(0, Math.min(120, respText.length())));
+            if (respText == null || !respText.trim().startsWith("{")) {
+                String safeText = respText == null ? "" : respText;
+                throw new SessionExpiredException("教务查询未返回 JSON（疑似登录态失效被重定向），前 120 字符: "
+                        + safeText.substring(0, Math.min(120, safeText.length())));
             }
             JsonNode json = objectMapper.readTree(respText);
             int expectedRowCount = json.path("totalResult").asInt(0);
             Instant capturedAt = Instant.now();
 
             // 2. 再调用导出接口下载官方 .xlsx 原件
-            List<Map.Entry<String, String>> exportExtra = new java.util.ArrayList<>();
+            List<Map.Entry<String, String>> exportExtra = new ArrayList<>();
             exportExtra.add(Map.entry("dcclbh", cfg.getDcclbh()));
             exportExtra.add(Map.entry("exportModel.exportWjgs", "xlsx"));
             exportExtra.add(Map.entry("exportModel.dcclbh", cfg.getDcclbh()));
@@ -149,8 +234,15 @@ public class HttpAcademicFetcher implements AcademicFetcher {
 
             HttpResponse<byte[]> exportResp = client.send(exportReq, HttpResponse.BodyHandlers.ofByteArray());
             byte[] excelBytes = exportResp.body();
-            if (exportResp.statusCode() != 200 || !isZipXlsx(excelBytes)) {
-                String preview = new String(excelBytes, 0, Math.min(800, excelBytes.length), StandardCharsets.UTF_8);
+            if (isSessionExpiredStatus(exportResp.statusCode())) {
+                throw new SessionExpiredException("教务导出返回登录态失效状态 HTTP=" + exportResp.statusCode());
+            }
+            if (exportResp.statusCode() != HTTP_OK || !isZipXlsx(excelBytes)) {
+                String preview = new String(
+                        excelBytes, 0, Math.min(800, excelBytes.length), StandardCharsets.UTF_8);
+                if (looksLikeLoginRedirect(preview)) {
+                    throw new SessionExpiredException("教务导出被重定向至登录页 HTTP=" + exportResp.statusCode());
+                }
                 throw new IllegalStateException("教务导出未返回有效 .xlsx 文件 HTTP=" + exportResp.statusCode()
                         + " url=" + cfg.getExportUrl() + " bodyPreview=" + preview);
             }
@@ -162,8 +254,61 @@ public class HttpAcademicFetcher implements AcademicFetcher {
                     request.taskId(), request.academicBuildingCode(), request.scope().toPeriodPair(),
                     expectedRowCount, excelBytes.length);
             return new FetchResult(request.targetRawFilePath(), expectedRowCount, capturedAt);
+        } catch (SessionExpiredException ex) {
+            throw ex;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("HTTP 教务采集被中断: " + ex.getMessage(), ex);
         } catch (Exception ex) {
             throw new IllegalStateException("HTTP 教务采集失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    private String refreshSessionInteractively(String expiredCookie, boolean force) {
+        synchronized (loginLock) {
+            if (!force) {
+                String current = resolveCookie();
+                if (current != null && !current.isBlank() && !current.equals(expiredCookie)) {
+                    return current;
+                }
+            }
+            String freshCookie = interactiveLoginSupplier.get();
+            if (freshCookie == null || freshCookie.isBlank()) {
+                throw new IllegalStateException("交互式教务登录未返回有效 Cookie");
+            }
+            String trimmed = freshCookie.trim();
+            this.runtimeCookieOverride = trimmed;
+            return trimmed;
+        }
+    }
+
+    private String launchInteractiveLogin() {
+        ResourceProperties.Collector collector = properties.getCollector();
+        String targetUrl = collector.getHttp().getRefererUrl();
+        Path statePath = Paths.get(collector.getPlaywright().getStorageStatePath());
+        Path cookiePath = Paths.get(collector.getHttp().getCookieFilePath());
+        return JwxtInteractiveLoginMain.interactiveLogin(targetUrl, statePath, cookiePath);
+    }
+
+    private boolean isSessionExpiredStatus(int statusCode) {
+        return statusCode == HTTP_JWXT_SESSION_EXPIRED
+                || statusCode == HTTP_FOUND
+                || statusCode == HTTP_UNAUTHORIZED
+                || statusCode == HTTP_FORBIDDEN;
+    }
+
+    private boolean looksLikeLoginRedirect(String preview) {
+        if (preview == null || preview.isBlank()) {
+            return false;
+        }
+        String trimmed = preview.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return trimmed.startsWith("<") || lower.contains("login") || trimmed.contains("统一身份认证");
+    }
+
+    static class SessionExpiredException extends IllegalStateException {
+        SessionExpiredException(String message) {
+            super(message);
         }
     }
 

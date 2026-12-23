@@ -2,6 +2,9 @@ package cn.edu.cumt.campus.resource.infrastructure.security;
 
 import java.util.Set;
 
+/**
+ * 请求线程安全上下文，保存已认证主体、角色集合、全链路 traceId 与客户端 IP。
+ */
 public final class AuthContext {
 
     public record Principal(String operatorId, String role, Set<String> roles, String traceId, String clientIp) {

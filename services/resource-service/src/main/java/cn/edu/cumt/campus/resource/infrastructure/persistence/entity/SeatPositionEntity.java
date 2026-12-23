@@ -1,11 +1,19 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
 import org.hibernate.annotations.JdbcType;
 import java.math.BigDecimal;
 import java.time.Instant;
 
+/**
+ * 无编号座位坐标明细实体（表 {@code seat_position}），存储内部 {@code posId} 与归一化坐标。
+ */
 @Entity
 @Table(name = "seat_position")
 public class SeatPositionEntity {

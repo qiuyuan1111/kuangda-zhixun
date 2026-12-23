@@ -6,6 +6,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 模块 A 外部化配置属性（prefix: {@code campus.resource}），集中管理存储、认证与教务采集参数。
+ */
 @ConfigurationProperties(prefix = "campus.resource")
 public class ResourceProperties {
 
@@ -92,11 +95,15 @@ public class ResourceProperties {
         public long getJwksMaxStaleSeconds() { return jwksMaxStaleSeconds; }
         public void setJwksMaxStaleSeconds(long jwksMaxStaleSeconds) { this.jwksMaxStaleSeconds = jwksMaxStaleSeconds; }
         public long getJwksFailureBackoffSeconds() { return jwksFailureBackoffSeconds; }
-        public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) { this.jwksFailureBackoffSeconds = jwksFailureBackoffSeconds; }
+        public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) {
+            this.jwksFailureBackoffSeconds = jwksFailureBackoffSeconds;
+        }
         public Map<String, String> getRoleAliases() { return roleAliases; }
         public void setRoleAliases(Map<String, String> roleAliases) { this.roleAliases = roleAliases; }
         public Map<String, String> getServiceClientRoles() { return serviceClientRoles; }
-        public void setServiceClientRoles(Map<String, String> serviceClientRoles) { this.serviceClientRoles = serviceClientRoles; }
+        public void setServiceClientRoles(Map<String, String> serviceClientRoles) {
+            this.serviceClientRoles = serviceClientRoles;
+        }
         public Map<String, TokenPrincipal> getTokens() { return tokens; }
         public void setTokens(Map<String, TokenPrincipal> tokens) { this.tokens = tokens; }
     }
@@ -134,6 +141,8 @@ public class ResourceProperties {
         private HttpConfig http = new HttpConfig();
         private String selfUploadBaseUrl = "http://127.0.0.1:8081";
         private String selfUploadToken = "collector-token";
+        private boolean interactiveLoginOnExpired = false;
+        private boolean promptLoginBeforeRound = false;
 
         public boolean isEnabled() {
             return enabled;
@@ -222,6 +231,22 @@ public class ResourceProperties {
         public void setSelfUploadToken(String selfUploadToken) {
             this.selfUploadToken = selfUploadToken;
         }
+
+        public boolean isInteractiveLoginOnExpired() {
+            return interactiveLoginOnExpired;
+        }
+
+        public void setInteractiveLoginOnExpired(boolean interactiveLoginOnExpired) {
+            this.interactiveLoginOnExpired = interactiveLoginOnExpired;
+        }
+
+        public boolean isPromptLoginBeforeRound() {
+            return promptLoginBeforeRound;
+        }
+
+        public void setPromptLoginBeforeRound(boolean promptLoginBeforeRound) {
+            this.promptLoginBeforeRound = promptLoginBeforeRound;
+        }
     }
 
     public static class PlaywrightConfig {
@@ -280,6 +305,7 @@ public class ResourceProperties {
         private String campusId = "2";
         private String venueCategoryId = "021";
         private String cookie = "";
+        private String cookieFilePath = "./data/collector/jwxt_cookie.txt";
         private int timeoutMs = 20000;
 
         public String getQueryUrl() { return queryUrl; }
@@ -296,6 +322,8 @@ public class ResourceProperties {
         public void setVenueCategoryId(String venueCategoryId) { this.venueCategoryId = venueCategoryId; }
         public String getCookie() { return cookie; }
         public void setCookie(String cookie) { this.cookie = cookie; }
+        public String getCookieFilePath() { return cookieFilePath; }
+        public void setCookieFilePath(String cookieFilePath) { this.cookieFilePath = cookieFilePath; }
         public int getTimeoutMs() { return timeoutMs; }
         public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
     }

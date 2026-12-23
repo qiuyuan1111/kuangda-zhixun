@@ -25,27 +25,33 @@ const LAYOUT_STATUS_LABELS: Record<string, string> = {
   ARCHIVED: '已归档',
 }
 
+/** 将二态资格枚举转换为中文展示文本。 */
 export function eligibilityLabel(eligibility: string): string {
   return ELIGIBILITY_LABELS[eligibility] ?? eligibility
 }
 
+/** 将不可用原因码转换为中文展示文本；空值表示正常开放。 */
 export function eligibilityReasonLabel(reason: string | null | undefined): string {
   if (!reason) return '正常开放'
   return REASON_LABELS[reason] ?? reason
 }
 
+/** 将楼栋类型枚举转换为中文标签。 */
 export function buildingTypeLabel(type: string): string {
   return BUILDING_TYPE_LABELS[type] ?? type
 }
 
+/** 将布局版本状态枚举转换为中文标签。 */
 export function layoutStatusLabel(status: string): string {
   return LAYOUT_STATUS_LABELS[status] ?? status
 }
 
+/** 规范化教室编号输入（去首尾空白并转大写）。 */
 export function normalizeRoomIdInput(raw: string): string {
   return raw.trim().toUpperCase()
 }
 
+/** 按关键词在当前页教室列表中匹配 roomId、roomNo、buildingId 或 buildingName。 */
 export function filterRoomsByKeyword(
   items: RoomEligibilityItem[],
   keyword: string,
@@ -61,6 +67,7 @@ export function filterRoomsByKeyword(
   )
 }
 
+/** 将 [0, 1] 归一化座位坐标钳制并转换为百分比数值。 */
 export function seatPointPercent(coord: number | string): number {
   const value = typeof coord === 'number' ? coord : Number(coord)
   if (!Number.isFinite(value)) return 0
@@ -68,6 +75,7 @@ export function seatPointPercent(coord: number | string): number {
   return Number((clamped * 100).toFixed(2))
 }
 
+/** 将 ISO 时间字符串格式化为校园当地时区（Asia/Shanghai）可读时间。 */
 export function formatCampusTime(iso: string | null | undefined): string {
   if (!iso) return '—'
   const date = new Date(iso)
@@ -84,6 +92,7 @@ export function formatCampusTime(iso: string | null | undefined): string {
   }).format(date)
 }
 
+/** 校验 IF-A-09 状态变更表单参数，返回错误提示或 null。 */
 export function validatePatchRoomForm(input: {
   version: number
   enabled?: boolean
@@ -104,6 +113,7 @@ export function validatePatchRoomForm(input: {
   return null
 }
 
+/** 从 40901 乐观锁冲突消息中提取服务端当前版本号。 */
 export function extractConflictVersion(message: string | null | undefined): number | null {
   if (!message) return null
   const match = message.match(/当前\s*version\s*=\s*(\d+)/i)

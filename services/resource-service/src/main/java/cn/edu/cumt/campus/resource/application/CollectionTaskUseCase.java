@@ -7,8 +7,12 @@ import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.CollectionTaskEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScopeStateEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.CollectionTaskRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeScopeStateRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -18,8 +22,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.util.*;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * 采集任务台账与双阶段状态推进服务（对齐 A-API-17 / A-API-18 / A-API-19 与 BR-A-014/017/020）。
@@ -27,7 +34,9 @@ import java.util.*;
 @Service
 public class CollectionTaskUseCase {
 
-    public static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int MIN_PAGE = 1;
+    private static final int MIN_PAGE_SIZE = 1;
+    private static final int MAX_PAGE_SIZE = 100;
     private static final Set<String> TRIGGER_MODES = Set.of("SCHEDULED", "MANUAL_TRIGGER", "MANUAL_UPLOAD");
     private static final Set<String> SOURCE_TYPES = Set.of("ACADEMIC_EXCEL", "WECHAT_IMAGE");
     private static final Set<String> STAGES = Set.of(
@@ -89,16 +98,20 @@ public class CollectionTaskUseCase {
     ) {
     }
 
-    @Transactional
-    public CreateTaskResponse registerTask(CreateTaskRequest req, String operatorId, String operatorRole, String traceId) {
+    @Transactional(rollbackFor = Exception.class)
+    public CreateTaskResponse registerTask(CreateTaskRequest req,
+                                           String operatorId,
+                                           String operatorRole,
+                                           String traceId) {
         String internalKey = "INTERNAL-REG-" + (req != null && req.taskId() != null ? req.taskId() : UUID.randomUUID());
         return registerTask(req, internalKey, operatorId, operatorRole, traceId);
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public CreateTaskResponse registerTask(CreateTaskRequest req, String idempotencyKey,
                                            String operatorId, String operatorRole, String traceId) {
-        if (req == null || req.taskId() == null || req.taskId().isBlank() || req.scope() == null || req.targetDate() == null) {
+        if (req == null || req.taskId() == null || req.taskId().isBlank()
+                || req.scope() == null || req.targetDate() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少必需的采集任务参数");
         }
         String taskId = req.taskId().trim();
@@ -171,7 +184,7 @@ public class CollectionTaskUseCase {
         return resp;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public ReportStageResponse reportStage(String taskId, ReportStageRequest req,
                                            String operatorId, String operatorRole, String traceId) {
         String internalKey = "INTERNAL-STG-" + taskId + "-" + (req != null ? req.stage() : "UNKNOWN")
@@ -182,7 +195,7 @@ public class CollectionTaskUseCase {
     /**
      * A-API-18：上报采集阶段推进、取数失败幂等兜底与续传状态。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public ReportStageResponse reportStage(String taskId, ReportStageRequest req, String idempotencyKey,
                                            String operatorId, String operatorRole, String traceId) {
         if (req == null || req.stage() == null || req.stage().isBlank()) {
@@ -191,7 +204,8 @@ public class CollectionTaskUseCase {
         String stage = req.stage().trim();
         if (!STAGES.contains(stage)) {
             throw new BizException(ErrorCode.BAD_REQUEST,
-                    "stage 必须为 REGISTERED/FETCHING/FETCH_RETRYING/FETCH_FAILED/UPLOADING/UPLOAD_FAILED/UPLOADED/PARSED");
+                    "stage 必须为 REGISTERED/FETCHING/FETCH_RETRYING/FETCH_FAILED/"
+                            + "UPLOADING/UPLOAD_FAILED/UPLOADED/PARSED");
         }
         if (req.fetchAttemptCount() != null && req.fetchAttemptCount() < 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "fetchAttemptCount 不能为负数");
@@ -364,8 +378,8 @@ public class CollectionTaskUseCase {
     }
 
     public Page<CollectionTaskEntity> listTasks(String roundId, LocalDate date, String stage, int page, int pageSize) {
-        int safePage = Math.max(page, 1) - 1;
-        int safeSize = Math.min(Math.max(pageSize, 1), 100);
+        int safePage = Math.max(page, MIN_PAGE) - 1;
+        int safeSize = Math.min(Math.max(pageSize, MIN_PAGE_SIZE), MAX_PAGE_SIZE);
         PageRequest pageable = PageRequest.of(safePage, safeSize);
         if (roundId != null && !roundId.isBlank()) {
             return taskRepository.findByRoundId(roundId, pageable);

@@ -2,14 +2,23 @@ package cn.edu.cumt.campus.resource.infrastructure.excel;
 
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
-import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 教务 Excel (.xlsx) 校验、解析与带“查询信息”工作表副本生成器。
@@ -158,7 +167,10 @@ public class AcademicExcelProcessor {
                     new String[]{"venueCategory", safe(meta.venueCategory())},
                     new String[]{"periodPair", safe(meta.periodPair())},
                     new String[]{"capturedAt", safe(meta.capturedAt())},
-                    new String[]{"expectedRowCount", meta.expectedRowCount() == null ? "" : String.valueOf(meta.expectedRowCount())}
+                    new String[]{
+                            "expectedRowCount",
+                            meta.expectedRowCount() == null ? "" : String.valueOf(meta.expectedRowCount())
+                    }
             );
             for (int i = 0; i < kv.size(); i++) {
                 Row row = infoSheet.createRow(i);

@@ -24,9 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -40,14 +40,19 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
+/**
+ * 教室开放资格查询用例：实现 IF-A-01 资格清单分页查询与 IF-A-02 单室实时资格判定。
+ */
 @Service
 public class EligibilityQueryUseCase {
 
     private static final Logger log = LoggerFactory.getLogger(EligibilityQueryUseCase.class);
-    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter SNAPSHOT_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final String DEFAULT_RULE_VERSION = "RULE-2026-V1.0";
+    private static final int MIN_PAGE = 1;
     private static final int MAX_PAGE = 10000;
+    private static final int MIN_PAGE_SIZE = 1;
+    private static final int MAX_PAGE_SIZE = 100;
     private static final Set<String> ELIGIBILITY_ALLOWED_ROLES = Set.of(
             "SERVICE_B", "SERVICE_C", "SERVICE_D", "SERVICE_E", "RESOURCE_ADMIN"
     );
@@ -86,11 +91,12 @@ public class EligibilityQueryUseCase {
         if (date == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "date 参数不能为空");
         }
-        if (page < 1 || page > MAX_PAGE) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "page 必须在 1 到 " + MAX_PAGE + " 之间");
+        if (page < MIN_PAGE || page > MAX_PAGE) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "page 必须在 " + MIN_PAGE + " 到 " + MAX_PAGE + " 之间");
         }
-        if (pageSize < 1 || pageSize > 100) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "pageSize 必须在 1 到 100 之间");
+        if (pageSize < MIN_PAGE_SIZE || pageSize > MAX_PAGE_SIZE) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "pageSize 必须在 " + MIN_PAGE_SIZE + " 到 " + MAX_PAGE_SIZE + " 之间");
         }
 
         OpeningRuleEntity activeRule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElse(null);
@@ -146,7 +152,8 @@ public class EligibilityQueryUseCase {
             NoticeScopeStateEntity scopeState = scopeStateMap.get(sKey);
             if (scopeState != null) {
                 snapshotFingerprints.putIfAbsent("scope:" + sKey,
-                        scopeState.getVersion() + ":" + scopeState.getSourceStatus() + ":" + scopeState.getActiveNoticeVersion());
+                        scopeState.getVersion() + ":" + scopeState.getSourceStatus() + ":"
+                                + scopeState.getActiveNoticeVersion());
             }
             if (building != null) {
                 snapshotFingerprints.putIfAbsent("bldg:" + building.getBuildingId(),
@@ -371,7 +378,7 @@ public class EligibilityQueryUseCase {
                     SNAPSHOT_DATE_FMT.format(date),
                     periodPair.replace("-", ""),
                     digest.substring(0, 12).toUpperCase(Locale.ROOT));
-        } catch (Exception e) {
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("计算 snapshotVersion 失败", e);
         }
     }

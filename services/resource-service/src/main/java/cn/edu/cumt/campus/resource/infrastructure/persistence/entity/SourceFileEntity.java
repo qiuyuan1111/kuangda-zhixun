@@ -1,10 +1,18 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 
+/**
+ * 归档原件与副本元数据实体（表 {@code source_file}），仅保存对象键与校验摘要。
+ */
 @Entity
 @Table(name = "source_file")
 public class SourceFileEntity {

@@ -66,6 +66,8 @@ campus:
       # 可选：mock | http | playwright
       fetcher-mode: ${COLLECTOR_FETCHER_MODE:mock}
       work-dir: ${COLLECTOR_WORK_DIR:./data/collector}
+      interactive-login-on-expired: ${JWXT_INTERACTIVE_LOGIN_ON_EXPIRED:false}
+      prompt-login-before-round: ${JWXT_PROMPT_LOGIN_BEFORE_ROUND:false}
       campus: 南湖校区
       venue-category: 公用多媒体
       building-ids:
@@ -88,6 +90,7 @@ campus:
         campus-id: "2"
         venue-category-id: "021"
         cookie: ${JWXT_COOKIE:}
+        cookie-file-path: ${JWXT_COOKIE_FILE:./data/collector/jwxt_cookie.txt}
         timeout-ms: 20000
       playwright:
         base-url: http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default

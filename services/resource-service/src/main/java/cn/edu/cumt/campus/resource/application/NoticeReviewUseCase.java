@@ -7,8 +7,25 @@ import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.CollectionTaskEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeDetailEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScopeStateEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.RoomSlotEligibilityEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.SourceFileEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.CollectionTaskRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeDetailRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeScopeStateRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.RoomSlotEligibilityRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SeatLayoutRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SourceFileRepository;
 import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdapter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,9 +35,17 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -30,7 +55,9 @@ import java.util.stream.Collectors;
 @Service
 public class NoticeReviewUseCase {
 
-    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int MIN_PAGE = 1;
+    private static final int MIN_PAGE_SIZE = 1;
+    private static final int MAX_PAGE_SIZE = 100;
     private static final DateTimeFormatter VER_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private final NoticeRepository noticeRepository;
@@ -153,7 +180,7 @@ public class NoticeReviewUseCase {
     /** IF-A-10a：按轮次/状态/日期/楼栋分页查询待审或历史公告清单及差异摘要 */
     public Map<String, Object> listNotices(String status, String roundId, LocalDate date,
                                            String buildingId, int page, int pageSize) {
-        if (pageSize > 100 || pageSize < 1 || page < 1) {
+        if (pageSize > MAX_PAGE_SIZE || pageSize < MIN_PAGE_SIZE || page < MIN_PAGE) {
             throw new BizException(ErrorCode.BAD_REQUEST, "分页参数非法（page>=1, 1<=pageSize<=100）");
         }
         List<NoticeEntity> filtered = noticeRepository.findAll().stream()
@@ -271,7 +298,7 @@ public class NoticeReviewUseCase {
     }
 
     /** IF-A-10d：手工修正待审明细行并重新校验（原值只读，递增 reviewVersion，冲突返 40901，支持 Idempotency-Key 幂等） */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public PatchRowResponse patchNoticeRow(String noticeId, String rowId, PatchRowRequest req,
                                            String idempotencyKey,
                                            String operatorId, String operatorRole, String traceId) {
@@ -419,10 +446,12 @@ public class NoticeReviewUseCase {
         NoticeEntity savedNotice = noticeRepository.saveAndFlush(notice);
 
         writeAudit("NOTICE_REVIEW", "NOTICE_ROW_PATCH", "NOTICE", noticeId, noticeId, savedNotice.getTaskId(),
-                operatorId, operatorRole, traceId, Map.of("rowId", rowId, "reviewVersion", savedNotice.getReviewVersion(),
+                operatorId, operatorRole, traceId,
+                Map.of("rowId", rowId, "reviewVersion", savedNotice.getReviewVersion(),
                         "rowStatus", row.getRowStatus(), "reason", req.correctionReason()));
 
-        PatchRowResponse resp = new PatchRowResponse(noticeId, rowId, savedNotice.getReviewVersion(), toRowItem(row), unresolved);
+        PatchRowResponse resp = new PatchRowResponse(
+                noticeId, rowId, savedNotice.getReviewVersion(), toRowItem(row), unresolved);
         idempotencyService.saveRecord(operatorId, endpointKey, idempotencyKey, reqHash, resp);
         return resp;
     }
@@ -431,7 +460,7 @@ public class NoticeReviewUseCase {
      * IF-A-07b：人工核验确认发布（CONFIRM）或整份驳回（REJECT）。
      * 覆盖 TC-A-006 / TC-A-013 / TC-A-017 / TC-A-019 / TC-A-025 / TC-A-027 / TC-A-028。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public VerifyResponse verifyNotice(String noticeId, JsonNode body, String idempotencyKey,
                                        String operatorId, String operatorRole, String traceId) {
         if (!"RESOURCE_ADMIN".equals(operatorRole)) {
@@ -481,7 +510,8 @@ public class NoticeReviewUseCase {
             noticeRepository.save(notice);
 
             writeAudit("NOTICE_REVIEW", "NOTICE_REJECT", "NOTICE", noticeId, noticeId, notice.getTaskId(),
-                    operatorId, operatorRole, traceId, Map.of("status", "REJECTED", "remark", remark == null ? "" : remark));
+                    operatorId, operatorRole, traceId,
+                    Map.of("status", "REJECTED", "remark", remark == null ? "" : remark));
 
             response = new VerifyResponse(noticeId, "REJECTED", null, notice.getReviewVersion(), null, toIso(now));
         } else {
@@ -554,7 +584,8 @@ public class NoticeReviewUseCase {
             if (scopeState.getActiveNoticeId() != null
                     && scopeState.getActiveCapturedAt() != null
                     && scopeState.getActiveCapturedAt().equals(notice.getCapturedAt())) {
-                NoticeEntity activeNotice = noticeRepository.findByNoticeId(scopeState.getActiveNoticeId()).orElse(null);
+                NoticeEntity activeNotice = noticeRepository.findByNoticeId(scopeState.getActiveNoticeId())
+                        .orElse(null);
                 if (activeNotice != null && activeNotice.getContentSha256().equals(notice.getContentSha256())) {
                     // 同范围、同时间、同内容：复用当前版本并记录审计
                     notice.setStatus("ARCHIVED");
@@ -562,7 +593,8 @@ public class NoticeReviewUseCase {
                     notice.setReviewedAt(now);
                     notice.setReviewRemark("同时间同内容复用现行版 " + activeNotice.getNoticeVersion());
                     NoticeEntity archived = noticeRepository.saveAndFlush(notice);
-                    writeAudit("NOTICE_REVIEW", "NOTICE_REUSE_ARCHIVE", "NOTICE", noticeId, noticeId, notice.getTaskId(),
+                    writeAudit("NOTICE_REVIEW", "NOTICE_REUSE_ARCHIVE", "NOTICE", noticeId, noticeId,
+                            notice.getTaskId(),
                             operatorId, operatorRole, traceId,
                             Map.of("status", "ARCHIVED", "reusedNoticeVersion", activeNotice.getNoticeVersion()));
                     response = new VerifyResponse(noticeId, "PUBLISHED", activeNotice.getNoticeVersion(),
@@ -619,7 +651,8 @@ public class NoticeReviewUseCase {
                     .collect(Collectors.toMap(RoomSlotEligibilityEntity::getRoomId, e -> e));
 
             for (ClassroomEntity room : scopeRooms) {
-                RoomSlotEligibilityEntity rse = existingMap.getOrDefault(room.getRoomId(), new RoomSlotEligibilityEntity());
+                RoomSlotEligibilityEntity rse = existingMap.getOrDefault(
+                        room.getRoomId(), new RoomSlotEligibilityEntity());
                 rse.setRoomId(room.getRoomId());
                 rse.setTargetDate(notice.getTargetDate());
                 rse.setPeriodPair(notice.getPeriodPair());
@@ -728,7 +761,8 @@ public class NoticeReviewUseCase {
         );
     }
 
-    private void enqueueEligibilityChanged(NoticeEntity notice, String newVersion, Long scopeVersion, Instant now, String traceId) {
+    private void enqueueEligibilityChanged(NoticeEntity notice, String newVersion,
+                                           Long scopeVersion, Instant now, String traceId) {
         long monotonicVersion = (scopeVersion != null && scopeVersion >= 1L) ? scopeVersion : 1L;
         eventPublisher.publishRoomEligibilityChanged(
                 "NOTICE", notice.getBuildingId(), null, notice.getCampus(), notice.getVenueCategory(),

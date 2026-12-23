@@ -16,6 +16,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -33,6 +34,9 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
     private static final Logger log = LoggerFactory.getLogger(S3ObsObjectStorageAdapter.class);
     private static final DateTimeFormatter AMZ_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'");
     private static final DateTimeFormatter DATE_STAMP_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final int CONNECT_TIMEOUT_SECONDS = 10;
+    private static final int REQUEST_TIMEOUT_SECONDS = 30;
+    private static final int MAX_OBJECT_KEY_LENGTH = 512;
 
     private final ResourceProperties properties;
     private final HttpClient httpClient;
@@ -40,7 +44,7 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
     public S3ObsObjectStorageAdapter(ResourceProperties properties) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
+                .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
                 .build();
     }
 
@@ -151,7 +155,7 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
                 + ", Signature=" + signature;
 
         return HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(30))
+                .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
                 .header("x-amz-date", amzDate)
                 .header("x-amz-content-sha256", payloadSha256)
                 .header("Authorization", authHeader)
@@ -160,7 +164,8 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
     }
 
     private static String normalizeKey(String key) {
-        if (key == null || key.isBlank() || key.length() > 512 || key.contains("..") || key.contains("//")) {
+        if (key == null || key.isBlank() || key.length() > MAX_OBJECT_KEY_LENGTH
+                || key.contains("..") || key.contains("//")) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法对象存储路径");
         }
         String normalized = key.startsWith("/") ? key.substring(1) : key;
@@ -183,7 +188,7 @@ public class S3ObsObjectStorageAdapter implements ObjectStoragePort {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
             return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
+        } catch (GeneralSecurityException e) {
             throw new IllegalStateException("HmacSHA256 计算失败", e);
         }
     }
