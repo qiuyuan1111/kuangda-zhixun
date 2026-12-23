@@ -30,8 +30,10 @@
 | `OBS_ENDPOINT` / `OBS_BUCKET` / `OBS_REGION` | 空 / `campus-resource-obs` / `cn-east-3` | `obs` 模式 S3/OBS 接入点、桶名与区域 |
 | `OBS_ACCESS_KEY` / `OBS_SECRET_KEY` | 空 | `obs` 模式 AK/SK（仅通过环境变量注入） |
 | `COLLECTOR_ENABLED` / `COLLECTOR_FETCHER_MODE` | `true` / `mock` | 教务采集调度开关与模式（`mock` / `http` / `playwright`） |
-| `JWXT_COOKIE` / `JWXT_COOKIE_FILE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_cookie.txt` / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库；`JWXT_COOKIE` 为空时自动读取 `JWXT_COOKIE_FILE`） |
-| `JWXT_INTERACTIVE_LOGIN_ON_EXPIRED` | `false` | 教务 Cookie 缺失或返回 `901`/重定向时，是否自动弹出可见浏览器供用户手动输入账号密码/验证码重登并重试一次（默认 `false` 保持无头 CI/服务端快速失败） |
+| `JWXT_QUERY_URL` / `JWXT_EXPORT_URL` / `JWXT_REFERER_URL` / `JWXT_BASE_URL` | `https://jwxt.cumt.edu.cn/...` | 教务采集目标地址（默认强制 HTTPS，且 `query-url` 与 `export-url` 必须同源并命中主机白名单） |
+| `JWXT_ALLOW_INSECURE_HTTP` | `false` | 显式 HTTP opt-in 开关（默认 `false` 拒绝明文 HTTP）。2026-12-23 实测 `jwxt.cumt.edu.cn:443` TCP 超时、HTTP 返回 302 至 `http://.../login_slogin.html`；**仅限本机或受信校园网络调试时显式设为 `true` 并配合 `http://` 地址使用，存在明文传输风险，禁止用于公网/生产环境** |
+| `JWXT_COOKIE` / `JWXT_COOKIE_FILE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_cookie.txt` / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库；`JWXT_COOKIE` 为空时自动读取 `JWXT_COOKIE_FILE`；落盘时自动尝试收敛为仅当前用户可读写权限 POSIX `0600`，调试完毕请及时删除） |
+| `JWXT_INTERACTIVE_LOGIN_ON_EXPIRED` | `false` | 教务 Cookie 缺失或返回 `901/302/401/403`/非 JSON 重定向时，是否自动弹出可见浏览器供用户手动输入账号密码/验证码重登并重试一次（默认 `false` 保持无头 CI/服务端快速失败） |
 | `JWXT_PROMPT_LOGIN_BEFORE_ROUND` | `false` | 每轮采集开始前是否先弹出一次可见浏览器供用户手动登录教务系统（适合本机交互式全量采集） |
 
 > 角色映射说明：默认通过 `campus.resource.auth.role-aliases` 将认证库种子角色 `COLLECTOR` 映射为 `COLLECTOR_SVC`，并通过 `campus.resource.auth.service-client-roles` 将 `/api/v1/auth/service-token` 的 `clientId`/`sub`（`monitor-service` / `recommendation-service` / `student-query-service` / `governance-service` / `collector-service`）映射为 `SERVICE_B~E` / `COLLECTOR_SVC`，可在部署配置中按统一认证最终约定的 `clientId` 覆盖。

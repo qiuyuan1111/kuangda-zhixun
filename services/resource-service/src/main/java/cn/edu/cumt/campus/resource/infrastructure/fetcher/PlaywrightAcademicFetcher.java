@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -43,6 +44,7 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
     private final ObjectMapper objectMapper;
     private final Supplier<String> interactiveLoginSupplier;
     private final Object loginLock = new Object();
+    private volatile long refreshSeq = 0L;
 
     @Autowired
     public PlaywrightAcademicFetcher(ResourceProperties properties, ObjectMapper objectMapper) {
@@ -67,9 +69,10 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
     public void prepareSessionForRound() {
         ResourceProperties.Collector collector = properties.getCollector();
         Path authState = Paths.get(collector.getPlaywright().getStorageStatePath());
-        if (collector.isPromptLoginBeforeRound()
-                || (collector.isInteractiveLoginOnExpired() && !Files.exists(authState))) {
-            refreshSessionInteractively();
+        if (collector.isPromptLoginBeforeRound()) {
+            refreshSessionInteractively(refreshSeq, true);
+        } else if (collector.isInteractiveLoginOnExpired() && !Files.exists(authState)) {
+            refreshSessionInteractively(refreshSeq, false);
         }
     }
 
@@ -77,10 +80,14 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
     public FetchResult fetch(FetchRequest request) {
         ResourceProperties.Collector collector = properties.getCollector();
         ResourceProperties.PlaywrightConfig cfg = collector.getPlaywright();
+        URI validatedBaseUri = JwxtEndpointGuard.validateEndpoint(
+                cfg.getBaseUrl(), collector.getAllowedHosts(), collector.isAllowInsecureHttp());
         Path authState = Paths.get(cfg.getStorageStatePath());
+        long seenSeq = refreshSeq;
         if (!Files.exists(authState)) {
             if (collector.isInteractiveLoginOnExpired()) {
-                refreshSessionInteractively();
+                refreshSessionInteractively(seenSeq, false);
+                seenSeq = refreshSeq;
             } else {
                 throw new IllegalStateException("未找到已授权教务会话文件: " + authState.toAbsolutePath()
                         + "（请先通过校方授权账号完成登录并导出 storageState）");
@@ -88,20 +95,20 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
         }
 
         try {
-            return fetchWithState(request, cfg, authState);
+            return fetchWithState(request, cfg, validatedBaseUri, authState);
         } catch (SessionExpiredException ex) {
             if (!collector.isInteractiveLoginOnExpired()) {
                 throw ex;
             }
             log.warn("Playwright 检测到教务会话失效，触发交互式重登并重试一次 taskId={} reason={}",
                     request.taskId(), ex.getMessage());
-            refreshSessionInteractively();
-            return fetchWithState(request, cfg, authState);
+            refreshSessionInteractively(seenSeq, false);
+            return fetchWithState(request, cfg, validatedBaseUri, authState);
         }
     }
 
     private FetchResult fetchWithState(FetchRequest request, ResourceProperties.PlaywrightConfig cfg,
-                                       Path authState) {
+                                       URI validatedBaseUri, Path authState) {
         CollectionScope scope = request.scope();
         try (Playwright playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(
@@ -112,7 +119,7 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
                              .setAcceptDownloads(true))) {
 
             Page page = context.newPage();
-            page.navigate(cfg.getBaseUrl());
+            page.navigate(validatedBaseUri.toString());
             page.waitForLoadState();
 
             // 1. 核对未跳回统一身份认证登录页
@@ -178,13 +185,21 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
         }
     }
 
-    private void refreshSessionInteractively() {
+    void refreshSessionInteractively(long seenSeq, boolean force) {
         synchronized (loginLock) {
+            if (!force && refreshSeq != seenSeq) {
+                return;
+            }
             String freshCookie = interactiveLoginSupplier.get();
             if (freshCookie == null || freshCookie.isBlank()) {
                 throw new IllegalStateException("交互式教务登录未返回有效会话");
             }
+            refreshSeq++;
         }
+    }
+
+    long currentRefreshSeq() {
+        return refreshSeq;
     }
 
     private String launchInteractiveLogin() {
@@ -192,7 +207,8 @@ public class PlaywrightAcademicFetcher implements AcademicFetcher {
         String targetUrl = collector.getPlaywright().getBaseUrl();
         Path statePath = Paths.get(collector.getPlaywright().getStorageStatePath());
         Path cookiePath = Paths.get(collector.getHttp().getCookieFilePath());
-        return JwxtInteractiveLoginMain.interactiveLogin(targetUrl, statePath, cookiePath);
+        return JwxtInteractiveLoginMain.interactiveLogin(
+                targetUrl, statePath, cookiePath, 180_000L, collector.isAllowInsecureHttp());
     }
 
     private void selectOptionByLabel(Page page, String selector, String value) {

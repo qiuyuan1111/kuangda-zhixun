@@ -143,6 +143,8 @@ public class ResourceProperties {
         private String selfUploadToken = "collector-token";
         private boolean interactiveLoginOnExpired = false;
         private boolean promptLoginBeforeRound = false;
+        private boolean allowInsecureHttp = false;
+        private List<String> allowedHosts = List.of("jwxt.cumt.edu.cn");
 
         public boolean isEnabled() {
             return enabled;
@@ -247,10 +249,27 @@ public class ResourceProperties {
         public void setPromptLoginBeforeRound(boolean promptLoginBeforeRound) {
             this.promptLoginBeforeRound = promptLoginBeforeRound;
         }
+
+        public boolean isAllowInsecureHttp() {
+            return allowInsecureHttp;
+        }
+
+        public void setAllowInsecureHttp(boolean allowInsecureHttp) {
+            this.allowInsecureHttp = allowInsecureHttp;
+        }
+
+        public List<String> getAllowedHosts() {
+            return allowedHosts;
+        }
+
+        public void setAllowedHosts(List<String> allowedHosts) {
+            this.allowedHosts = allowedHosts;
+        }
     }
 
     public static class PlaywrightConfig {
-        private String baseUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
+        private String baseUrl =
+                "https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
         private String storageStatePath = "./data/collector/jwxt_auth_state.json";
         private boolean headless = true;
         private int queryTimeoutMs = 15000;
@@ -298,9 +317,12 @@ public class ResourceProperties {
     }
 
     public static class HttpConfig {
-        private String queryUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155";
-        private String exportUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxDcKxcdlb.html?gnmkdm=N2155";
-        private String refererUrl = "http://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
+        private String queryUrl =
+                "https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155";
+        private String exportUrl =
+                "https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxDcKxcdlb.html?gnmkdm=N2155";
+        private String refererUrl =
+                "https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
         private String dcclbh = "JW_N2155_CXKXJS";
         private String campusId = "2";
         private String venueCategoryId = "021";
