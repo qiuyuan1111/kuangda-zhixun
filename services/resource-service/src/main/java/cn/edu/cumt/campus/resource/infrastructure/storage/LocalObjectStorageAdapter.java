@@ -4,6 +4,8 @@ import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -21,6 +23,8 @@ import java.util.HexFormat;
 @Service
 @ConditionalOnProperty(prefix = "campus.resource.storage", name = "type", havingValue = "local", matchIfMissing = true)
 public class LocalObjectStorageAdapter implements ObjectStoragePort {
+
+    private static final Logger log = LoggerFactory.getLogger(LocalObjectStorageAdapter.class);
 
     private final ResourceProperties properties;
 
@@ -78,8 +82,8 @@ public class LocalObjectStorageAdapter implements ObjectStoragePort {
             if (target.startsWith(root)) {
                 Files.deleteIfExists(target);
             }
-        } catch (IOException ignored) {
-            // best-effort rollback cleanup
+        } catch (IOException ex) {
+            log.warn("回滚清理本地归档文件失败 objectKey={}", objectKey, ex);
         }
     }
 

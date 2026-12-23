@@ -1,11 +1,19 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedTinyIntJdbcType;
 import org.hibernate.annotations.JdbcType;
 import java.time.Instant;
 import java.time.LocalDate;
 
+/**
+ * 校历映射持久化实体（表 {@code academic_calendar}），支撑教学周与采集开关解析。
+ */
 @Entity
 @Table(name = "academic_calendar")
 public class AcademicCalendarEntity {

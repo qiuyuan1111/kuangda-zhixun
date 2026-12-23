@@ -760,9 +760,30 @@ onBeforeUnmount(() => {
                   role="img"
                   :aria-label="`${layoutDetail.roomId} 第 ${layoutDetail.layoutVersion} 版无编号座位俯视图`"
                 >
-                  <rect x="8" y="8" width="624" height="344" rx="10" fill="#f8fafc" stroke="#cbd5e1" />
-                  <rect x="190" y="20" width="260" height="24" rx="6" fill="#245b91" opacity="0.14" stroke="#245b91" />
-                  <text x="320" y="36" text-anchor="middle" font-size="12" fill="#245b91" font-weight="600">
+                  <rect
+                    x="8"
+                    y="8"
+                    width="624"
+                    height="344"
+                    rx="10"
+                    class="svg-canvas"
+                  />
+                  <rect
+                    x="190"
+                    y="20"
+                    width="260"
+                    height="24"
+                    rx="6"
+                    class="svg-podium"
+                  />
+                  <text
+                    x="320"
+                    y="36"
+                    text-anchor="middle"
+                    font-size="12"
+                    font-weight="600"
+                    class="svg-podium-text"
+                  >
                     讲台方向（俯视基准坐标 · 无编号）
                   </text>
                   <g v-for="seat in seatPoints" :key="seat.posId">
@@ -772,8 +793,7 @@ onBeforeUnmount(() => {
                       width="28"
                       height="22"
                       rx="5"
-                      fill="#e6f4ea"
-                      stroke="#18794e"
+                      class="svg-seat"
                       stroke-width="1.5"
                     />
                     <text
@@ -781,8 +801,8 @@ onBeforeUnmount(() => {
                       :y="seat.py + 4"
                       text-anchor="middle"
                       font-size="9"
-                      fill="#18794e"
                       font-weight="600"
+                      class="svg-seat-text"
                     >
                       {{ seat.row }}-{{ seat.col }}
                     </text>
@@ -823,6 +843,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.rooms-page {
+  --a-surface-subtle: color-mix(in srgb, var(--c-bg) 70%, var(--c-surface));
+  --a-surface-chip: color-mix(in srgb, var(--c-bg) 88%, var(--c-border));
+  --a-primary-tint: color-mix(in srgb, var(--c-primary) 14%, var(--c-surface));
+  --a-free-tint: color-mix(in srgb, var(--c-free) 12%, var(--c-surface));
+  --a-free-border: color-mix(in srgb, var(--c-free) 35%, var(--c-surface));
+}
 .rooms-header {
   display: flex;
   justify-content: space-between;
@@ -839,13 +866,13 @@ onBeforeUnmount(() => {
   font-size: 13px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: #f1f5f9;
+  background: var(--a-surface-chip);
   color: var(--c-text);
   border: 1px solid var(--c-border);
 }
 .stat-chip-ok {
-  background: #ecfdf3;
-  border-color: #abefc6;
+  background: var(--a-free-tint);
+  border-color: var(--a-free-border);
   color: var(--c-free);
 }
 .filter-bar {
@@ -855,7 +882,7 @@ onBeforeUnmount(() => {
   align-items: flex-end;
   padding: 12px 14px;
   margin-bottom: 12px;
-  background: #f8fafc;
+  background: var(--a-surface-subtle);
   border: 1px solid var(--c-border);
   border-radius: 6px;
 }
@@ -881,7 +908,7 @@ onBeforeUnmount(() => {
 }
 .meta-strip code {
   color: var(--c-text);
-  background: #f1f5f9;
+  background: var(--a-surface-chip);
   padding: 1px 4px;
   border-radius: 4px;
 }
@@ -942,7 +969,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  background: #f8fafc;
+  background: var(--a-surface-subtle);
   border: 1px solid var(--c-border);
   border-radius: 6px;
 }
@@ -978,5 +1005,23 @@ onBeforeUnmount(() => {
   width: 100%;
   height: auto;
   display: block;
+}
+.svg-canvas {
+  fill: var(--a-surface-subtle);
+  stroke: var(--c-border);
+}
+.svg-podium {
+  fill: var(--a-primary-tint);
+  stroke: var(--c-primary);
+}
+.svg-podium-text {
+  fill: var(--c-primary);
+}
+.svg-seat {
+  fill: var(--a-free-tint);
+  stroke: var(--c-free);
+}
+.svg-seat-text {
+  fill: var(--c-free);
 }
 </style>

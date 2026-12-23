@@ -30,14 +30,18 @@
 | `OBS_ENDPOINT` / `OBS_BUCKET` / `OBS_REGION` | 空 / `campus-resource-obs` / `cn-east-3` | `obs` 模式 S3/OBS 接入点、桶名与区域 |
 | `OBS_ACCESS_KEY` / `OBS_SECRET_KEY` | 空 | `obs` 模式 AK/SK（仅通过环境变量注入） |
 | `COLLECTOR_ENABLED` / `COLLECTOR_FETCHER_MODE` | `true` / `mock` | 教务采集调度开关与模式（`mock` / `http` / `playwright`） |
-| `JWXT_COOKIE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库） |
+| `JWXT_QUERY_URL` / `JWXT_EXPORT_URL` / `JWXT_REFERER_URL` / `JWXT_BASE_URL` | `https://jwxt.cumt.edu.cn/...` | 教务采集目标地址（默认强制 HTTPS，且 `query-url` 与 `export-url` 必须同源并命中主机白名单） |
+| `JWXT_ALLOW_INSECURE_HTTP` | `false` | 显式 HTTP opt-in 开关（默认 `false` 拒绝明文 HTTP）。2026-12-23 实测 `jwxt.cumt.edu.cn:443` TCP 超时、HTTP 返回 302 至 `http://.../login_slogin.html`；**仅限本机或受信校园网络调试时显式设为 `true` 并配合 `http://` 地址使用，存在明文传输风险，禁止用于公网/生产环境** |
+| `JWXT_COOKIE` / `JWXT_COOKIE_FILE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_cookie.txt` / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库；`JWXT_COOKIE` 为空时自动读取 `JWXT_COOKIE_FILE`；落盘时自动尝试收敛为仅当前用户可读写权限 POSIX `0600`，调试完毕请及时删除） |
+| `JWXT_INTERACTIVE_LOGIN_ON_EXPIRED` | `false` | 教务 Cookie 缺失或返回 `901/302/401/403`/非 JSON 重定向时，是否自动弹出可见浏览器供用户手动输入账号密码/验证码重登并重试一次（默认 `false` 保持无头 CI/服务端快速失败） |
+| `JWXT_PROMPT_LOGIN_BEFORE_ROUND` | `false` | 每轮采集开始前是否先弹出一次可见浏览器供用户手动登录教务系统（适合本机交互式全量采集） |
 
 > 角色映射说明：默认通过 `campus.resource.auth.role-aliases` 将认证库种子角色 `COLLECTOR` 映射为 `COLLECTOR_SVC`，并通过 `campus.resource.auth.service-client-roles` 将 `/api/v1/auth/service-token` 的 `clientId`/`sub`（`monitor-service` / `recommendation-service` / `student-query-service` / `governance-service` / `collector-service`）映射为 `SERVICE_B~E` / `COLLECTOR_SVC`，可在部署配置中按统一认证最终约定的 `clientId` 覆盖。
 
 ## 矿大南湖校区基线数据与布局模板
 
-- 依据 `DB-STD §5`，Flyway 迁移不包含演示/业务初始化数据；联调初始化脚本位于 [`scripts/seed_cumt_resources.py`](./scripts/seed_cumt_resources.py)，包含矿大教务实采的博 1~博 5 共 236 间实体教室（[cumt_nanhu_rooms.json](./scripts/cumt_nanhu_rooms.json)）及三区两过道基准布局生成与自检，详见 [LAYOUT_TEMPLATES.md](./scripts/LAYOUT_TEMPLATES.md)。
-- 真实布局校准（2026-12-22）：已基于矿大课堂实录全景帧完成 14 档中 **8 档（206 / 235 间，87.7%）** 布局模板校准与跨博 1~博 5 共 **10 间代表教室**（含 M2 演示教室 `B2-B204` 实测 80 座）逐排人工建模；其余 6 档（29 / 235 间，12.3%）明确标注为未拍摄推断模板。仓库仅保留抽象坐标 JSON、脚本与文档，不含任何含人脸的视频截图。
+- 依据 `DB-STD §5`，Flyway 迁移不包含演示/业务初始化数据；联调初始化脚本位于 [`scripts/seed_cumt_resources.py`](./scripts/seed_cumt_resources.py)，包含矿大教务实采的博 1~博 5 共 243 间实体教室（[cumt_nanhu_rooms.json](./scripts/cumt_nanhu_rooms.json)）及三区两过道基准布局生成与自检，详见 [LAYOUT_TEMPLATES.md](./scripts/LAYOUT_TEMPLATES.md)。
+- 真实布局校准（2026-12-22）：已统一俯视图为**讲台朝上、左墙（W）/ 中区（M）/ 右窗（R）**（与模块 B 机位一致），基于矿大课堂实录全景与模块 B 四间教室标定核对完成 14 档中 **8 档（212 / 242 间，87.6%）** 模板校准与跨博 1~博 5 共 **11 间代表教室** 逐排建模（含联调四室 `B2-B204` 110 座、`B3-A103`/`B3-B102` 137 座、`B4-C104` 70 座及 `B1-A301` 170 座）；其余 6 档（30 / 242 间，12.4%）明确标注为未拍摄推断模板。仓库仅保留抽象坐标 JSON、脚本与文档，不含任何含人脸的视频截图。
 
 ## 非功能验收记录
 

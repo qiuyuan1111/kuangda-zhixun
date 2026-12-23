@@ -1,9 +1,18 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.time.LocalDate;
 
+/**
+ * 公告错误人工移交与签收回执实体（表 {@code notice_error_handover}）。
+ */
 @Entity
 @Table(name = "notice_error_handover")
 public class NoticeErrorHandoverEntity {
@@ -84,7 +93,9 @@ public class NoticeErrorHandoverEntity {
     public String getOrigNoticeVersion() { return origNoticeVersion; }
     public void setOrigNoticeVersion(String origNoticeVersion) { this.origNoticeVersion = origNoticeVersion; }
     public Long getExpectedTicketVersion() { return expectedTicketVersion; }
-    public void setExpectedTicketVersion(Long expectedTicketVersion) { this.expectedTicketVersion = expectedTicketVersion; }
+    public void setExpectedTicketVersion(Long expectedTicketVersion) {
+        this.expectedTicketVersion = expectedTicketVersion;
+    }
     public String getEvidenceSummary() { return evidenceSummary; }
     public void setEvidenceSummary(String evidenceSummary) { this.evidenceSummary = evidenceSummary; }
     public String getHandedOverBy() { return handedOverBy; }
@@ -98,9 +109,13 @@ public class NoticeErrorHandoverEntity {
     public Instant getReceivedAt() { return receivedAt; }
     public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
     public String getCorrectedNoticeVersion() { return correctedNoticeVersion; }
-    public void setCorrectedNoticeVersion(String correctedNoticeVersion) { this.correctedNoticeVersion = correctedNoticeVersion; }
+    public void setCorrectedNoticeVersion(String correctedNoticeVersion) {
+        this.correctedNoticeVersion = correctedNoticeVersion;
+    }
     public String getResolutionConclusion() { return resolutionConclusion; }
-    public void setResolutionConclusion(String resolutionConclusion) { this.resolutionConclusion = resolutionConclusion; }
+    public void setResolutionConclusion(String resolutionConclusion) {
+        this.resolutionConclusion = resolutionConclusion;
+    }
     public Instant getResolvedAt() { return resolvedAt; }
     public void setResolvedAt(Instant resolvedAt) { this.resolvedAt = resolvedAt; }
     public Long getVersion() { return version; }

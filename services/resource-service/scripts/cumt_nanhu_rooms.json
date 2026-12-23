@@ -103,6 +103,16 @@
   ],
   "classrooms": [
     {
+      "roomId": "B1-A101",
+      "buildingId": "B1",
+      "floor": 1,
+      "roomNo": "A101",
+      "academicVenueName": "博1-A101",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 170,
+      "hasLayout": true
+    },
+    {
       "roomId": "B1-A102",
       "buildingId": "B1",
       "floor": 1,
@@ -304,6 +314,16 @@
       "hasLayout": true
     },
     {
+      "roomId": "B1-B201",
+      "buildingId": "B1",
+      "floor": 2,
+      "roomNo": "B201",
+      "academicVenueName": "博1-B201",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
       "roomId": "B1-B203",
       "buildingId": "B1",
       "floor": 2,
@@ -379,6 +399,26 @@
       "floor": 5,
       "roomNo": "B501",
       "academicVenueName": "博1-B501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B502",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "B502",
+      "academicVenueName": "博1-B502",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 110,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-B503",
+      "buildingId": "B1",
+      "floor": 5,
+      "roomNo": "B503",
+      "academicVenueName": "博1-B503",
       "venueCategory": "公用多媒体",
       "academicSeatCount": 110,
       "hasLayout": true
@@ -469,6 +509,16 @@
       "floor": 3,
       "roomNo": "C301",
       "academicVenueName": "博1-C301",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 144,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B1-C302",
+      "buildingId": "B1",
+      "floor": 3,
+      "roomNo": "C302",
+      "academicVenueName": "博1-C302",
       "venueCategory": "公用多媒体",
       "academicSeatCount": 144,
       "hasLayout": true
@@ -1254,6 +1304,16 @@
       "hasLayout": true
     },
     {
+      "roomId": "B4-A203",
+      "buildingId": "B4",
+      "floor": 2,
+      "roomNo": "A203",
+      "academicVenueName": "博4-A203",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
       "roomId": "B4-A301",
       "buildingId": "B4",
       "floor": 3,
@@ -1319,6 +1379,16 @@
       "floor": 5,
       "roomNo": "A501",
       "academicVenueName": "博4-A501",
+      "venueCategory": "公用多媒体",
+      "academicSeatCount": 141,
+      "hasLayout": true
+    },
+    {
+      "roomId": "B4-A502",
+      "buildingId": "B4",
+      "floor": 5,
+      "roomNo": "A502",
+      "academicVenueName": "博4-A502",
       "venueCategory": "公用多媒体",
       "academicSeatCount": 141,
       "hasLayout": true
