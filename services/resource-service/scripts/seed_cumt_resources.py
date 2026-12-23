@@ -25,6 +25,9 @@ from urllib.parse import quote
 # 实拍校准档位集合（覆盖 cumt_nanhu_rooms.json 中 206 / 235 间 = 87.7%）
 CAMERA_VERIFIED_TIERS: frozenset[int] = frozenset({60, 70, 72, 110, 140, 141, 170, 211})
 
+# 需通过补足座/补足排对齐教务核定额的未拍教室档位（changeSummary 显式区分）
+SUPPLEMENT_ROW_TIERS: frozenset[int] = frozenset({72, 140})
+
 # 契约允许的布局顶层字段（对齐 A-API-16 additionalProperties: false）
 LAYOUT_CONTRACT_KEYS: frozenset[str] = frozenset({
     "baseLayoutVersion",
@@ -35,19 +38,19 @@ LAYOUT_CONTRACT_KEYS: frozenset[str] = frozenset({
 })
 
 # 各真实教务座位数规格对应的三区两过道排布：(row_count_repeat, left_cols, center_cols, right_cols)
-# 统一按“学生面向黑板/讲台在 y=0 顶侧”视角：左=靠窗侧、中=中区、右=靠走廊/门侧。
+# 统一俯视图视角：讲台朝上（y=0 顶侧），左 = 靠走廊墙（W）、中 = 中区（M）、右 = 靠窗侧（R），与模块 B 机位一致。
 TIER_SPECS: dict[int, list[tuple[int, int, int, int]]] = {
     # --- 实拍校准档位（8 档，206 / 235 间 = 87.7%）---
     60: [(6, 2, 6, 2)],                                              # 平层，B5-B105 实测 60 座
-    70: [(7, 2, 6, 2)],                                              # 平层，B4-C401 实测 70 座
-    72: [(6, 2, 6, 2), (1, 2, 8, 2)],                                # 平层，B4-C104/B4-C304 实测 2+6+2 基底
-    110: [(1, 4, 6, 0), (7, 4, 6, 2), (1, 4, 6, 0), (1, 0, 6, 0)],   # 阶梯，沿用 B2-B204/B2-A302 4+6+2 门道切口几何（未拍室保留 110 核定额）
-    140: [(10, 3, 7, 2), (2, 3, 7, 0)],                              # 阶梯，沿用 B3-A103 3+7+2 后门切口几何（未拍室保留 140 核定额）
-    141: [(1, 3, 6, 2), (8, 4, 6, 3), (2, 4, 6, 0), (1, 0, 6, 0)],   # 阶梯，B4-A501 实测精确 141 座
-    170: [(1, 3, 8, 2), (9, 4, 8, 2), (2, 4, 8, 0), (1, 0, 7, 0)],   # 阶梯，沿用 B1-A301 4+8+2 门道切口几何（未拍室保留 170 核定额）
-    211: [(4, 5, 8, 3), (7, 5, 9, 3), (2, 5, 9, 0)],                 # 大阶梯，B2-C201 实测 211 座
+    70: [(7, 2, 6, 2)],                                              # 平层，B4-C401 / B4-C104 实测 70 座
+    72: [(6, 2, 6, 2), (1, 2, 8, 2)],                                # 平层，未拍室补足 2 座对齐教务 72 核定额
+    110: [(1, 0, 6, 0), (6, 4, 6, 4), (2, 0, 6, 4)],                 # 阶梯，B2-B204 / B2-A302 对齐 B 标定 110 座（零补足排）
+    140: [(9, 3, 7, 3), (2, 0, 7, 3), (1, 0, 3, 0)],                 # 阶梯，未拍室按 B3-A103/B3-B102 137 座几何补足 3 座对齐 140
+    141: [(1, 2, 6, 3), (8, 3, 6, 4), (2, 0, 6, 4), (1, 0, 6, 0)],   # 阶梯，B4-A501 实测精确 141 座
+    170: [(1, 3, 8, 3), (9, 4, 8, 4), (1, 0, 8, 4)],                 # 阶梯，B1-A301 空室放大复核精确 170 座（零补足排）
+    211: [(4, 3, 8, 5), (7, 3, 9, 5), (2, 0, 9, 5)],                 # 大阶梯，B2-C201 实测 211 座
     # --- 未拍摄推断档位（6 档，29 / 235 间 = 12.3%，待实地/录播补充后升版）---
-    144: [(12, 3, 7, 2)],                                            # 参考邻近 140 档 3+7+2 几何
+    144: [(12, 3, 6, 3)],
     209: [(11, 4, 11, 4)],
     230: [(1, 4, 12, 4), (10, 5, 11, 5)],
     233: [(10, 5, 11, 5), (1, 5, 13, 5)],
@@ -55,7 +58,8 @@ TIER_SPECS: dict[int, list[tuple[int, int, int, int]]] = {
     333: [(12, 5, 12, 5), (3, 5, 13, 5)],
 }
 
-# 基于矿大课堂实录全景帧人工逐排点数的 10 间代表教室精确覆盖表
+# 实拍全景人工复核与模块 B 机位标定联合确认的 11 间代表教室精确覆盖表
+# 统一视角：讲台朝上，左=靠走廊墙(W)、中=中区(M)、右=靠窗侧(R)
 VERIFIED_ROOM_SPECS: dict[str, dict[str, Any]] = {
     "B5-B105": {
         "registrarCapacity": 60,
@@ -72,49 +76,55 @@ VERIFIED_ROOM_SPECS: dict[str, dict[str, Any]] = {
     "B4-C104": {
         "registrarCapacity": 72,
         "floorType": "FLAT",
-        "rows": [(6, 2, 6, 2), (1, 2, 8, 2)],
-        "note": "平层实测2+6+2基底72座",
+        "rows": [(7, 2, 6, 2)],
+        "note": "平层实测70座（对齐B标定C104-v0.2，教务旧账72座）",
     },
     "B4-C304": {
         "registrarCapacity": 72,
         "floorType": "FLAT",
-        "rows": [(6, 2, 6, 2), (1, 2, 8, 2)],
-        "note": "平层实测2+6+2基底72座",
+        "rows": [(7, 2, 6, 2)],
+        "note": "平层实测70座（与B4-C104同构，教务旧账72座）",
     },
     "B2-B204": {
         "registrarCapacity": 110,
         "floorType": "STEPPED",
-        "rows": [(1, 4, 6, 0), (5, 4, 6, 2), (1, 4, 6, 0)],
-        "note": "阶梯实测80座（前/后门切口，教务旧账110座）",
+        "rows": [(1, 0, 6, 0), (6, 4, 6, 4), (2, 0, 6, 4)],
+        "note": "阶梯实测110座（对齐B标定B204-2-v0.1，首排后移）",
     },
     "B2-A302": {
         "registrarCapacity": 110,
         "floorType": "STEPPED",
-        "rows": [(1, 4, 6, 0), (5, 4, 6, 2), (1, 4, 6, 0)],
-        "note": "阶梯实测80座（前/后门切口，教务旧账110座）",
+        "rows": [(1, 0, 6, 0), (6, 4, 6, 4), (2, 0, 6, 4)],
+        "note": "阶梯实测110座（与B2-B204同构，首排后移）",
     },
     "B3-A103": {
         "registrarCapacity": 140,
         "floorType": "STEPPED",
-        "rows": [(8, 3, 7, 2), (3, 3, 7, 0)],
-        "note": "阶梯实测126座（后门切口，教务旧账140座）",
+        "rows": [(9, 3, 7, 3), (2, 0, 7, 3)],
+        "note": "阶梯实测137座（对齐B标定A103-2-v0.1，教务旧账140座）",
+    },
+    "B3-B102": {
+        "registrarCapacity": 140,
+        "floorType": "STEPPED",
+        "rows": [(9, 3, 7, 3), (2, 0, 7, 3)],
+        "note": "阶梯校准137座（对齐B标定B102-2-v0.2及同楼B3-A103，教务旧账140座）",
     },
     "B4-A501": {
         "registrarCapacity": 141,
         "floorType": "STEPPED",
-        "rows": [(1, 3, 6, 2), (8, 4, 6, 3), (2, 4, 6, 0), (1, 0, 6, 0)],
+        "rows": [(1, 2, 6, 3), (8, 3, 6, 4), (2, 0, 6, 4), (1, 0, 6, 0)],
         "note": "阶梯实测141座",
     },
     "B1-A301": {
         "registrarCapacity": 170,
         "floorType": "STEPPED",
-        "rows": [(1, 3, 8, 2), (9, 4, 8, 2), (2, 4, 8, 0)],
-        "note": "阶梯实测163座（后门切口，教务旧账170座）",
+        "rows": [(1, 3, 8, 3), (9, 4, 8, 4), (1, 0, 8, 4)],
+        "note": "阶梯实测170座（空室核点与教务一致）",
     },
     "B2-C201": {
         "registrarCapacity": 211,
         "floorType": "STEPPED",
-        "rows": [(4, 5, 8, 3), (7, 5, 9, 3), (2, 5, 9, 0)],
+        "rows": [(4, 3, 8, 5), (7, 3, 9, 5), (2, 0, 9, 5)],
         "note": "大阶梯实测211座",
     },
 }
@@ -219,7 +229,10 @@ def generate_three_zone_layout(room_id: str, capacity: int) -> dict[str, Any]:
     if source_mode == "VERIFIED_ROOM" and verified_spec is not None:
         change_summary = f"实拍逐室校准布局（{verified_spec['note']}，{grid_rows}排{grid_cols}列）"
     elif source_mode == "VERIFIED_TIER":
-        change_summary = f"实拍校准三区两过道基准布局（教务核定 {capacity} 座，{grid_rows} 排）"
+        if capacity in SUPPLEMENT_ROW_TIERS:
+            change_summary = f"实拍校准档位模板（含补足座对齐教务 {capacity} 座，{grid_rows} 排）"
+        else:
+            change_summary = f"实拍校准三区两过道基准布局（教务核定 {capacity} 座，{grid_rows} 排）"
     else:
         change_summary = f"三区两过道推断基准布局（教务核定 {capacity} 座，{grid_rows} 排，待实地核验）"
 
@@ -560,12 +573,13 @@ def main() -> int:
         samples = [
             ("B5-B105", "B5-B105_60_verified.json"),
             ("B4-C401", "B4-C401_70_verified.json"),
-            ("B4-C104", "B4-C104_72_verified.json"),
-            ("B2-B204", "B2-B204_80_verified.json"),
-            ("B2-A302", "B2-A302_80_verified.json"),
-            ("B3-A103", "B3-A103_126_verified.json"),
+            ("B4-C104", "B4-C104_70_verified.json"),
+            ("B2-B204", "B2-B204_110_verified.json"),
+            ("B2-A302", "B2-A302_110_verified.json"),
+            ("B3-A103", "B3-A103_137_verified.json"),
+            ("B3-B102", "B3-B102_137_verified.json"),
             ("B4-A501", "B4-A501_141_verified.json"),
-            ("B1-A301", "B1-A301_163_verified.json"),
+            ("B1-A301", "B1-A301_170_verified.json"),
             ("B2-C201", "B2-C201_211_verified.json"),
             ("B2-C302", "B2-C302_300.json"),
         ]
