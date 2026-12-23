@@ -9,6 +9,9 @@ import org.springframework.data.repository.query.Param;
 import java.time.Instant;
 import java.util.List;
 
+/**
+ * 事务性发件箱表（{@code outbox_event}）数据访问接口。
+ */
 public interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, Long> {
     List<OutboxEventEntity> findByEventType(String eventType);
 

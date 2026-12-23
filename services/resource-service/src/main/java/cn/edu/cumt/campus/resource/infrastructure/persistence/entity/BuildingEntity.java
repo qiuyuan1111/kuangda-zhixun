@@ -1,8 +1,17 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 
+/**
+ * 楼栋基础台账持久化实体（表 {@code building}），维护编号、名称、类型与启停状态。
+ */
 @Entity
 @Table(name = "building")
 public class BuildingEntity {
@@ -48,7 +57,9 @@ public class BuildingEntity {
     public String getBuildingName() { return buildingName; }
     public void setBuildingName(String buildingName) { this.buildingName = buildingName; }
     public String getAcademicBuildingCode() { return academicBuildingCode; }
-    public void setAcademicBuildingCode(String academicBuildingCode) { this.academicBuildingCode = academicBuildingCode; }
+    public void setAcademicBuildingCode(String academicBuildingCode) {
+        this.academicBuildingCode = academicBuildingCode;
+    }
     public String getBuildingType() { return buildingType; }
     public void setBuildingType(String buildingType) { this.buildingType = buildingType; }
     public String getCampus() { return campus; }

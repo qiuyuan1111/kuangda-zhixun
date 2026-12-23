@@ -114,7 +114,8 @@ public class HttpAcademicFetcher implements AcademicFetcher {
                     .POST(HttpRequest.BodyPublishers.ofString(queryBody))
                     .build();
 
-            HttpResponse<String> queryResp = client.send(queryReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> queryResp = client.send(
+                    queryReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (queryResp.statusCode() != 200) {
                 throw new IllegalStateException("教务查询失败 HTTP=" + queryResp.statusCode()
                         + "（可能登录态 Cookie 已过期，需重新登录）");

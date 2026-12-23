@@ -6,6 +6,9 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * 教室台账表（{@code classroom}）数据访问接口。
+ */
 public interface ClassroomRepository extends JpaRepository<ClassroomEntity, Long> {
     List<ClassroomEntity> findByBuildingId(String buildingId);
     Optional<ClassroomEntity> findByRoomId(String roomId);

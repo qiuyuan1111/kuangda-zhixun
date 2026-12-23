@@ -6,6 +6,8 @@ import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.Cookie;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +23,7 @@ import java.util.stream.Collectors;
  */
 public final class JwxtInteractiveLoginMain {
 
+    private static final Logger log = LoggerFactory.getLogger(JwxtInteractiveLoginMain.class);
     private static final String EXPECTED_HOST = "jwxt.cumt.edu.cn";
     private static final String DEFAULT_TARGET_URL =
             "https://jwxt.cumt.edu.cn/jwglxt/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155&layout=default";
@@ -46,7 +49,7 @@ public final class JwxtInteractiveLoginMain {
         Files.createDirectories(statePath.getParent());
         Files.createDirectories(cookiePath.getParent());
 
-        System.out.println(">>> 即将打开可见浏览器窗口，请手动完成矿大教务系统登录（最长等待 3 分钟）...");
+        log.info("即将打开可见浏览器窗口，请手动完成矿大教务系统登录（最长等待 3 分钟）");
         try (Playwright playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(false));
              BrowserContext context = browser.newContext()) {
@@ -66,9 +69,9 @@ public final class JwxtInteractiveLoginMain {
                     .collect(Collectors.joining("; "));
             Files.writeString(cookiePath, cookieHeader, StandardCharsets.UTF_8);
 
-            System.out.println(">>> 登录成功！会话仅保存在本机（已由 .gitignore 忽略，严禁提交到 Git）：");
-            System.out.println("    - storageState : " + statePath);
-            System.out.println("    - cookie file  : " + cookiePath);
+            log.info("登录成功，会话文件仅保存在本机忽略目录（严禁提交到 Git）");
+            log.info("storageState path={}", statePath);
+            log.info("cookie file path={}", cookiePath);
         }
     }
 
@@ -81,7 +84,8 @@ public final class JwxtInteractiveLoginMain {
             return EXPECTED_HOST.equalsIgnoreCase(u.getHost())
                     && u.getPath() != null
                     && u.getPath().contains("cdjy_cxKxcdlb");
-        } catch (Exception ex) {
+        } catch (IllegalArgumentException ex) {
+            log.debug("忽略非法的教务回调 URL");
             return false;
         }
     }

@@ -6,6 +6,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 模块 A 外部化配置属性（prefix: {@code campus.resource}），集中管理存储、认证与教务采集参数。
+ */
 @ConfigurationProperties(prefix = "campus.resource")
 public class ResourceProperties {
 
@@ -92,11 +95,15 @@ public class ResourceProperties {
         public long getJwksMaxStaleSeconds() { return jwksMaxStaleSeconds; }
         public void setJwksMaxStaleSeconds(long jwksMaxStaleSeconds) { this.jwksMaxStaleSeconds = jwksMaxStaleSeconds; }
         public long getJwksFailureBackoffSeconds() { return jwksFailureBackoffSeconds; }
-        public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) { this.jwksFailureBackoffSeconds = jwksFailureBackoffSeconds; }
+        public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) {
+            this.jwksFailureBackoffSeconds = jwksFailureBackoffSeconds;
+        }
         public Map<String, String> getRoleAliases() { return roleAliases; }
         public void setRoleAliases(Map<String, String> roleAliases) { this.roleAliases = roleAliases; }
         public Map<String, String> getServiceClientRoles() { return serviceClientRoles; }
-        public void setServiceClientRoles(Map<String, String> serviceClientRoles) { this.serviceClientRoles = serviceClientRoles; }
+        public void setServiceClientRoles(Map<String, String> serviceClientRoles) {
+            this.serviceClientRoles = serviceClientRoles;
+        }
         public Map<String, TokenPrincipal> getTokens() { return tokens; }
         public void setTokens(Map<String, TokenPrincipal> tokens) { this.tokens = tokens; }
     }

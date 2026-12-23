@@ -7,9 +7,28 @@ import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
+import cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.CollectionTaskEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeDetailEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScopeStateEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.SourceFileEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.CollectionTaskRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeDetailRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeScopeStateRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SeatLayoutRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SourceFileRepository;
 import cn.edu.cumt.campus.resource.infrastructure.storage.LocalObjectStorageAdapter;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -20,8 +39,23 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
-import java.time.*;
-import java.util.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * IF-A-07a 采集原件/副本上传、交叉校验、自动解析录入与待审清单生成服务。
@@ -122,7 +156,7 @@ public class NoticeUploadUseCase {
     ) {
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public UploadResult uploadAndIngest(UploadCommand cmd) {
         // 1. 角色权限与 sourceType 校验（TC-A-004）
         if (!"ACADEMIC_EXCEL".equals(cmd.sourceType()) && !"WECHAT_IMAGE".equals(cmd.sourceType())) {
@@ -158,8 +192,10 @@ public class NoticeUploadUseCase {
         if ("WECHAT_IMAGE".equals(cmd.sourceType())) {
             String ct = cmd.originalContentType() != null ? cmd.originalContentType().toLowerCase(Locale.ROOT) : "";
             String fn = cmd.originalFilename() != null ? cmd.originalFilename().toLowerCase(Locale.ROOT) : "";
-            boolean validMime = ct.startsWith("image/png") || ct.startsWith("image/jpeg") || ct.startsWith("image/webp");
-            boolean validExt = fn.endsWith(".png") || fn.endsWith(".jpg") || fn.endsWith(".jpeg") || fn.endsWith(".webp");
+            boolean validMime = ct.startsWith("image/png") || ct.startsWith("image/jpeg")
+                    || ct.startsWith("image/webp");
+            boolean validExt = fn.endsWith(".png") || fn.endsWith(".jpg")
+                    || fn.endsWith(".jpeg") || fn.endsWith(".webp");
             if ((!validMime && !validExt) || !hasValidImageMagicBytes(cmd.originalFileBytes())) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "公众号原图必须为合法的 PNG/JPG/WEBP 图片（魔数校验未通过）");
             }
@@ -413,7 +449,8 @@ public class NoticeUploadUseCase {
             }
             d.setRowStatus("ERROR");
             d.setErrorField("VENUE_NAME");
-            d.setErrorReason("在范围(" + scope.buildingId() + "/" + scope.venueCategory() + ")内无法匹配教室: " + row.rawVenueName());
+            d.setErrorReason("在范围(" + scope.buildingId() + "/" + scope.venueCategory() + ")内无法匹配教室: "
+                    + row.rawVenueName());
             return d;
         }
         ClassroomEntity room = matchedOpt.get();
@@ -466,7 +503,7 @@ public class NoticeUploadUseCase {
         String safeExt = extractSafeExtension(filename);
         String key = String.format("notices/%s/%s/%s%s", noticeId, fileRole.toLowerCase(Locale.ROOT),
                 UUID.randomUUID(), safeExt);
-        cn.edu.cumt.campus.resource.domain.port.ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
+        ObjectStoragePort.StoredObject stored = storageService.putObject(key, bytes);
         // 仅在确定事务回滚时补偿删除已落盘对象；状态未知时留待后续对账，避免误删可能已提交的对象
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             String uploadedKey = stored.objectKey();
@@ -497,7 +534,8 @@ public class NoticeUploadUseCase {
         if (queryInfoMeta != null) {
             try {
                 sf.setQueryInfoMeta(objectMapper.writeValueAsString(queryInfoMeta));
-            } catch (Exception ignored) {
+            } catch (JsonProcessingException ex) {
+                log.warn("序列化 queryInfoMeta 失败 taskId={} noticeId={}", taskId, noticeId, ex);
             }
         }
         sf.setUploadedBy(uploadedBy);

@@ -15,14 +15,18 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-SPEC = importlib.util.spec_from_file_location("seed_cumt_resources", SCRIPTS_DIR / "seed_cumt_resources.py")
+SPEC = importlib.util.spec_from_file_location(
+    "seed_cumt_resources", SCRIPTS_DIR / "seed_cumt_resources.py"
+)
+assert SPEC is not None and SPEC.loader is not None
 seed = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(seed)
 
-BASE_DATASET = {
+BASE_DATASET: dict[str, list[dict[str, Any]]] = {
     "buildings": [
         {
             "buildingId": "B2",
@@ -196,10 +200,16 @@ class _MockHandler(BaseHTTPRequestHandler):
         if status == 409:
             self._send(409, {"code": 40901, "message": "conflict", "traceId": "t"})
         else:
-            self._send(200, {"code": 0, "message": "ok", "traceId": "t", "data": {"roomId": "mock"}})
+            self._send(
+                200, {"code": 0, "message": "ok", "traceId": "t", "data": {"roomId": "mock"}}
+            )
 
 
 class SeedConflictVerificationTest(unittest.TestCase):
+    server: ThreadingHTTPServer
+    thread: threading.Thread
+    base_url: str
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockHandler)
@@ -216,7 +226,7 @@ class SeedConflictVerificationTest(unittest.TestCase):
         STATE["scenario"] = ""
         STATE["posts"] = []
 
-    def _run(self, scenario: str, dataset: dict[str, object] | None = None,
+    def _run(self, scenario: str, dataset: dict[str, Any] | None = None,
              extra_args: tuple[str, ...] = ()) -> tuple[int, str, str, list[dict[str, object]]]:
         STATE["scenario"] = scenario
         STATE["posts"] = []
@@ -286,11 +296,15 @@ class SeedConflictVerificationTest(unittest.TestCase):
         layout_posts = [p for p in posts if str(p["path"]).endswith("/layouts")]
         self.assertEqual(1, len(building_posts))
         self.assertEqual("B3", building_posts[0]["payload"]["buildingId"])  # type: ignore[index]
-        self.assertEqual(["B3-A101"], [p["payload"]["roomId"] for p in room_posts])  # type: ignore[index]
+        self.assertEqual(
+            ["B3-A101"], [p["payload"]["roomId"] for p in room_posts]  # type: ignore[index]
+        )
         self.assertEqual(1, len(layout_posts))
 
 
 class RealLayoutCalibrationTest(unittest.TestCase):
+    dataset: dict[str, Any]
+    rooms_by_id: dict[str, dict[str, Any]]
     EXPECTED_VERIFIED_COUNTS = {
         "B5-B105": 60,
         "B4-C401": 70,
@@ -321,7 +335,8 @@ class RealLayoutCalibrationTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.dataset = json.loads((SCRIPTS_DIR / "cumt_nanhu_rooms.json").read_text(encoding="utf-8"))
+        raw_text = (SCRIPTS_DIR / "cumt_nanhu_rooms.json").read_text(encoding="utf-8")
+        cls.dataset = json.loads(raw_text)
         cls.rooms_by_id = {r["roomId"]: r for r in cls.dataset["classrooms"]}
 
     def test_all_tier_specs_match_declared_capacity(self) -> None:
@@ -341,8 +356,8 @@ class RealLayoutCalibrationTest(unittest.TestCase):
 
             # 校验门道切口排仍保留合法两列纵向过道，无座位落入过道列
             rows = seed.expand_spec_rows(seed.VERIFIED_ROOM_SPECS[room_id]["rows"])
-            max_left = max(l for l, _, _ in rows)
-            max_center = max(c for _, c, _ in rows)
+            max_left = max(left for left, _, _ in rows)
+            max_center = max(center for _, center, _ in rows)
             aisle_cols = {max_left + 1, max_left + max_center + 2}
             for seat in layout["seats"]:
                 self.assertNotIn(seat["col"], aisle_cols, f"{room_id} 座位落入过道列: {seat}")
@@ -356,15 +371,20 @@ class RealLayoutCalibrationTest(unittest.TestCase):
         }
         layouts = {}
         for rid, (g_rows, g_cols, cap) in expected_b_grids.items():
-            layout = seed.generate_three_zone_layout(rid, self.rooms_by_id[rid]["academicSeatCount"])
-            self.assertEqual((g_rows, g_cols, cap), (layout["gridRows"], layout["gridCols"], len(layout["seats"])))
+            seat_count = self.rooms_by_id[rid]["academicSeatCount"]
+            layout = seed.generate_three_zone_layout(rid, seat_count)
+            actual_shape = (layout["gridRows"], layout["gridCols"], len(layout["seats"]))
+            self.assertEqual((g_rows, g_cols, cap), actual_shape)
             layouts[rid] = layout
 
         # B2-B204 首排两侧后移 1 排：第 1 排仅 M(6..11)，第 8~9 排仅 M(6..11)+R(13..16)
         b204_coords = {(s["row"], s["col"]) for s in layouts["B2-B204"]["seats"]}
-        self.assertEqual({(1, c) for c in range(6, 12)}, {rc for rc in b204_coords if rc[0] == 1})
-        self.assertEqual({(8, c) for c in (*range(6, 12), *range(13, 17))}, {rc for rc in b204_coords if rc[0] == 8})
-        self.assertEqual({(9, c) for c in (*range(6, 12), *range(13, 17))}, {rc for rc in b204_coords if rc[0] == 9})
+        expected_row1 = {(1, c) for c in range(6, 12)}
+        expected_row8 = {(8, c) for c in (*range(6, 12), *range(13, 17))}
+        expected_row9 = {(9, c) for c in (*range(6, 12), *range(13, 17))}
+        self.assertEqual(expected_row1, {rc for rc in b204_coords if rc[0] == 1})
+        self.assertEqual(expected_row8, {rc for rc in b204_coords if rc[0] == 8})
+        self.assertEqual(expected_row9, {rc for rc in b204_coords if rc[0] == 9})
 
         # B3-A103 与 B3-B102 必须拥有完全独立的 posId 集合
         a103_pids = {s["posId"] for s in layouts["B3-A103"]["seats"]}
@@ -402,7 +422,8 @@ class RealLayoutCalibrationTest(unittest.TestCase):
         self.assertEqual(set(self.EXPECTED_SAMPLES.values()), actual_files)
         for room_id, filename in self.EXPECTED_SAMPLES.items():
             exported = json.loads((sample_dir / filename).read_text(encoding="utf-8"))
-            expected = {"roomId": room_id, **seed.generate_three_zone_layout(room_id, self.rooms_by_id[room_id]["academicSeatCount"])}
+            seat_count = self.rooms_by_id[room_id]["academicSeatCount"]
+            expected = {"roomId": room_id, **seed.generate_three_zone_layout(room_id, seat_count)}
             self.assertEqual(expected, exported, f"样例文件 {filename} 与当前脚本输出不一致")
 
 

@@ -10,8 +10,6 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.CollectionT
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.AcademicCalendarRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.CollectionTaskRepository;
-import cn.edu.cumt.campus.resource.application.CollectionTaskUseCase;
-import cn.edu.cumt.campus.resource.application.NoticeUploadUseCase;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,9 +19,15 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.*;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 /**
  * 每日教务采集双阶段编排引擎（FR-A-014 / FR-A-015 / BR-A-015 / BR-A-017 / BR-A-018 / BR-A-019 / BR-A-020）。
