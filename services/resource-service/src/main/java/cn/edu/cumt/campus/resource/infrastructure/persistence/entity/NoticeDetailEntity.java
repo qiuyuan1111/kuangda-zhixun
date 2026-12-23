@@ -1,8 +1,16 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import java.time.Instant;
 
+/**
+ * 公告解析明细行持久化实体（表 {@code notice_detail}），保留原值与校验/修正结果。
+ */
 @Entity
 @Table(name = "notice_detail")
 public class NoticeDetailEntity {
@@ -83,7 +91,9 @@ public class NoticeDetailEntity {
     public Integer getAcademicSeatCount() { return academicSeatCount; }
     public void setAcademicSeatCount(Integer academicSeatCount) { this.academicSeatCount = academicSeatCount; }
     public Integer getLayoutCapacitySnapshot() { return layoutCapacitySnapshot; }
-    public void setLayoutCapacitySnapshot(Integer layoutCapacitySnapshot) { this.layoutCapacitySnapshot = layoutCapacitySnapshot; }
+    public void setLayoutCapacitySnapshot(Integer layoutCapacitySnapshot) {
+        this.layoutCapacitySnapshot = layoutCapacitySnapshot;
+    }
     public boolean isHasCapacityDiff() { return hasCapacityDiff; }
     public void setHasCapacityDiff(boolean hasCapacityDiff) { this.hasCapacityDiff = hasCapacityDiff; }
     public String getRowStatus() { return rowStatus; }

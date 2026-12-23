@@ -5,6 +5,9 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
+/**
+ * 模块 A 资源与空闲公告管理服务启动入口。
+ */
 @SpringBootApplication
 @EnableScheduling
 @ConfigurationPropertiesScan

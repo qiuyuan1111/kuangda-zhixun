@@ -1,10 +1,18 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
 import org.hibernate.annotations.JdbcType;
 import java.time.Instant;
 
+/**
+ * 无编号座位布局版本主表实体（表 {@code seat_layout}），保留全部历史版本。
+ */
 @Entity
 @Table(name = "seat_layout")
 public class SeatLayoutEntity {

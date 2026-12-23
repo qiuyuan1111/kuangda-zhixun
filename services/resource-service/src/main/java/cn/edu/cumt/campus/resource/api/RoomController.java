@@ -18,9 +18,15 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.LocalDate;
 import java.util.Map;
 
+/**
+ * 教室资源、开放资格与无编号座位布局接口（IF-A-01 / 02 / 03 / 09 与 A-API-14 / 15 / 16）。
+ */
 @RestController
 @RequestMapping("/api/v1/resource/rooms")
 public class RoomController {
+
+    private static final String DEFAULT_PAGE = "1";
+    private static final String DEFAULT_PAGE_SIZE = "20";
 
     private final EligibilityQueryUseCase eligibilityQueryUseCase;
     private final ResourceManagementUseCase resourceManagementUseCase;
@@ -39,8 +45,8 @@ public class RoomController {
             @RequestParam("date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @RequestParam("slot") String slot,
             @RequestParam(value = "building", required = false) String building,
-            @RequestParam(value = "page", defaultValue = "1") int page,
-            @RequestParam(value = "pageSize", defaultValue = "20") int pageSize) {
+            @RequestParam(value = "page", defaultValue = DEFAULT_PAGE) int page,
+            @RequestParam(value = "pageSize", defaultValue = DEFAULT_PAGE_SIZE) int pageSize) {
         return ApiResponse.ok(
                 AuthContext.getTraceId(),
                 eligibilityQueryUseCase.listRoomEligibility(date, slot, building, page, pageSize)

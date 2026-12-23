@@ -5,11 +5,12 @@ import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OutboxEventEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OutboxEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -25,6 +26,7 @@ import java.util.UUID;
 @Component
 public class ResourceOutboxPublisher implements EventPublisher {
 
+    private static final Logger log = LoggerFactory.getLogger(ResourceOutboxPublisher.class);
     public static final String TOPIC_ELIGIBILITY_CHANGED = "campus.room.eligibility.changed.v1";
     public static final String TOPIC_HEALTH_NOTICE = "campus.health.notice.v1";
     public static final String TOPIC_LAYOUT_CHANGED = "campus.layout.changed.v1";
@@ -36,7 +38,6 @@ public class ResourceOutboxPublisher implements EventPublisher {
             "NO_NOTICE", "EXPIRED", "FETCH_FAILED", "ROW_COUNT_MISMATCH",
             "PARSE_FAILED", "REVIEW_OVERDUE", "RECOVERED"
     );
-    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final OutboxEventRepository outboxEventRepository;
     private final ObjectMapper objectMapper;
@@ -203,8 +204,8 @@ public class ResourceOutboxPublisher implements EventPublisher {
         if (raw != null && !raw.isBlank()) {
             try {
                 return UUID.fromString(raw.trim()).toString();
-            } catch (IllegalArgumentException ignored) {
-                // fallback
+            } catch (IllegalArgumentException ex) {
+                log.debug("事件 traceId 非合法 UUID，回退生成新 traceId");
             }
         }
         return UUID.randomUUID().toString();

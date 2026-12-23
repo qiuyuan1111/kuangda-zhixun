@@ -5,24 +5,30 @@ import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.IdempotencyRecordEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.IdempotencyRecordRepository;
-import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Optional;
 
+/**
+ * 写操作幂等存储服务：基于数据库唯一约束实现同键同体回放与同键异体 40901 冲突检测。
+ */
 @Service
 public class IdempotencyService implements IdempotencyStore {
 
     private static final int MAX_HEADER_KEY_LENGTH = 128;
     private static final int DB_KEY_COLUMN_LENGTH = 64;
+    private static final int HTTP_STATUS_OK = 200;
+    private static final int RESULT_CODE_OK = 0;
+    private static final long RECORD_TTL_DAYS = 7L;
 
     private final IdempotencyRecordRepository repository;
     private final ObjectMapper objectMapper;
@@ -63,7 +69,7 @@ public class IdempotencyService implements IdempotencyStore {
         }
         try {
             return Optional.of(objectMapper.readValue(rec.getResponseBodyJson(), responseType));
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("反序列化幂等响应缓存失败", e);
         }
     }
@@ -78,12 +84,12 @@ public class IdempotencyService implements IdempotencyStore {
             entity.setApiEndpoint(apiEndpoint);
             entity.setIdempotencyKey(storageKey);
             entity.setRequestHash(requestHash);
-            entity.setHttpStatus(200);
-            entity.setResponseCode(0);
+            entity.setHttpStatus(HTTP_STATUS_OK);
+            entity.setResponseCode(RESULT_CODE_OK);
             entity.setResponseBodyJson(objectMapper.writeValueAsString(responseData));
-            entity.setExpiresAt(Instant.now().plus(7, ChronoUnit.DAYS));
+            entity.setExpiresAt(Instant.now().plus(RECORD_TTL_DAYS, ChronoUnit.DAYS));
             repository.save(entity);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("写入幂等记录失败", e);
         }
     }
@@ -93,7 +99,7 @@ public class IdempotencyService implements IdempotencyStore {
         try {
             byte[] bytes = canonicalMapper.writeValueAsBytes(payload);
             return sha256Hex(bytes);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("计算规范请求摘要失败", e);
         }
     }
@@ -130,7 +136,7 @@ public class IdempotencyService implements IdempotencyStore {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(md.digest(bytes));
-        } catch (Exception e) {
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 不可用", e);
         }
     }
