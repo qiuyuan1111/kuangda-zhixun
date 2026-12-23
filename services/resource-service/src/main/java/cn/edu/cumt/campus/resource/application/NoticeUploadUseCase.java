@@ -232,7 +232,8 @@ public class NoticeUploadUseCase {
         Instant capturedInstant = cmd.capturedAt().toInstant();
         Instant reviewDueAt = task.getScheduledAt().plus(Duration.ofMinutes(activeRule.getReviewTimeoutMinutes()));
         ZonedDateTime dayStart = cmd.targetDate().atStartOfDay(CAMPUS_ZONE);
-        ValidityWindow validityWindow = resolveValidityWindow(activeRule, cmd.targetDate(), periodPair, dayStart);
+        ValidityWindow validityWindow = resolveValidityWindow(
+                activeRule, cmd.targetDate(), periodPair, dayStart, capturedInstant);
         Instant validFrom = validityWindow.validFrom();
         Instant validTo = validityWindow.validTo();
 
@@ -605,11 +606,14 @@ public class NoticeUploadUseCase {
 
     /**
      * 公告有效期计算：读取开放规则 slotMapping.doubleSlots.{periodPair}.start/end 与
-     * validityPolicy.expireAtSlotEnd。expireAtSlotEnd=true 时有效期为 [时段开始, 时段结束]；
-     * false 时整日有效 [当日 00:00:00, 当日 23:59:59]；规则缺失时段时回落默认时段或整日。
+     * validityPolicy.expireAtSlotEnd。expireAtSlotEnd=true 时 validTo 为时段结束，
+     * validFrom 为 min(capturedAt, 时段开始)，确保预采的当日后续时段与次日预取公告发布后
+     * 立即可查且严格在时段结束时过期；false 时整日有效 [当日 00:00:00, 当日 23:59:59]；
+     * 规则缺失时段时回落整日有效期。
      */
     private ValidityWindow resolveValidityWindow(OpeningRuleEntity activeRule, LocalDate targetDate,
-                                                 String periodPair, ZonedDateTime dayStart) {
+                                                 String periodPair, ZonedDateTime dayStart,
+                                                 Instant capturedInstant) {
         Instant dayStartInstant = dayStart.toInstant();
         Instant dayEndInstant = dayStart.plusDays(1).minusSeconds(1).toInstant();
         boolean expireAtSlotEnd = parseExpireAtSlotEnd(
@@ -625,9 +629,10 @@ public class NoticeUploadUseCase {
         try {
             LocalTime start = LocalTime.parse(times[0].trim());
             LocalTime end = LocalTime.parse(times[1].trim());
-            return new ValidityWindow(
-                    targetDate.atTime(start).atZone(CAMPUS_ZONE).toInstant(),
-                    targetDate.atTime(end).atZone(CAMPUS_ZONE).toInstant());
+            Instant slotStart = targetDate.atTime(start).atZone(CAMPUS_ZONE).toInstant();
+            Instant slotEnd = targetDate.atTime(end).atZone(CAMPUS_ZONE).toInstant();
+            Instant validFrom = capturedInstant.isBefore(slotStart) ? capturedInstant : slotStart;
+            return new ValidityWindow(validFrom, slotEnd);
         } catch (Exception e) {
             log.warn("开放规则时段起止时间格式非法，回落整日有效期 periodPair={} times={}",
                     periodPair, Arrays.toString(times), e);

@@ -121,6 +121,9 @@ public class CollectionOrchestrator {
         for (BuildingEntity b : buildingRepository.findByBuildingIdIn(cfg.getBuildingIds())) {
             buildingMap.put(b.getBuildingId(), b);
         }
+        if (!buildingMap.isEmpty()) {
+            resolveFetcher().prepareSessionForRound();
+        }
 
         int total = 0;
         int parsed = 0;

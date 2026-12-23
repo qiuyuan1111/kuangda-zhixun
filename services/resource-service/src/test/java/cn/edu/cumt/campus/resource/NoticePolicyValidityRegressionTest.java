@@ -42,12 +42,14 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -165,7 +167,8 @@ class NoticePolicyValidityRegressionTest {
     @Test
     void shouldComputeNoticeValidityFromRuleSlotStartAndEndByDefault() throws Exception {
         LocalDate date = LocalDate.now(CAMPUS_ZONE).plusDays(1);
-        String noticeId = upload("IDEM-VAL-SLOT", date, List.of(3, 4), "B2", "博2",
+        OffsetDateTime midSlotCapturedAt = date.atTime(10, 30).atZone(CAMPUS_ZONE).toOffsetDateTime();
+        String noticeId = upload("IDEM-VAL-SLOT", date, midSlotCapturedAt, List.of(3, 4), "B2", "博2",
                 List.of(new SampleRoomRow("博2-A302", "110", "40", 3)));
 
         NoticeEntity notice = noticeRepository.findByNoticeId(noticeId).orElseThrow();
@@ -174,9 +177,35 @@ class NoticePolicyValidityRegressionTest {
     }
 
     @Test
+    void shouldAllowImmediateQueryForUpcomingSlotBeforeSlotStartWhileExpiringAtSlotEnd() throws Exception {
+        LocalDate tomorrow = LocalDate.now(CAMPUS_ZONE).plusDays(1);
+        OffsetDateTime capturedAt = OffsetDateTime.now(CAMPUS_ZONE).minusMinutes(1)
+                .withNano(0);
+        String noticeId = upload("IDEM-VAL-PREFETCH", tomorrow, capturedAt, List.of(3, 4), "B2", "博2",
+                List.of(new SampleRoomRow("博2-A302", "110", "40", 3)));
+        confirm(noticeId, "IDEM-VAL-PREFETCH-VER");
+
+        NoticeEntity notice = noticeRepository.findByNoticeId(noticeId).orElseThrow();
+        assertThat(notice.getValidFrom()).isEqualTo(capturedAt.toInstant());
+        assertThat(notice.getValidTo()).isEqualTo(tomorrow.atTime(12, 0).atZone(CAMPUS_ZONE).toInstant());
+
+        mockMvc.perform(get("/api/v1/resource/rooms/B2-A302/eligibility")
+                        .header("Authorization", "Bearer service-d-token")
+                        .param("date", tomorrow.toString())
+                        .param("slot", "S3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.periodPair").value("3-4"))
+                .andExpect(jsonPath("$.data.eligibility").value("AVAILABLE"))
+                .andExpect(jsonPath("$.data.reason").value(nullValue()))
+                .andExpect(jsonPath("$.data.validTo")
+                        .value(tomorrow + "T12:00:00+08:00"));
+    }
+
+    @Test
     void shouldExpireImmediatelyAfterSlotEndInsteadOfEndOfDay() throws Exception {
         LocalDate yesterday = LocalDate.now(CAMPUS_ZONE).minusDays(1);
-        String noticeId = upload("IDEM-VAL-EXPIRED", yesterday, List.of(3, 4), "B2", "博2",
+        OffsetDateTime midSlotCapturedAt = yesterday.atTime(10, 30).atZone(CAMPUS_ZONE).toOffsetDateTime();
+        String noticeId = upload("IDEM-VAL-EXPIRED", yesterday, midSlotCapturedAt, List.of(3, 4), "B2", "博2",
                 List.of(new SampleRoomRow("博2-A302", "110", "40", 3)));
         confirm(noticeId, "IDEM-VAL-EXPIRED-VER");
 
@@ -235,7 +264,8 @@ class NoticePolicyValidityRegressionTest {
                 """;
         putRule(21, customMapping, "{\"expireAtSlotEnd\":true}", DEFAULT_DISABLE_POLICY);
         LocalDate date = LocalDate.now(CAMPUS_ZONE).plusDays(1);
-        String noticeId = upload("IDEM-VAL-CUSTOM", date, List.of(3, 4), "B2", "博2",
+        OffsetDateTime midSlotCapturedAt = date.atTime(10, 30).atZone(CAMPUS_ZONE).toOffsetDateTime();
+        String noticeId = upload("IDEM-VAL-CUSTOM", date, midSlotCapturedAt, List.of(3, 4), "B2", "博2",
                 List.of(new SampleRoomRow("博2-A302", "110", "40", 3)));
 
         NoticeEntity notice = noticeRepository.findByNoticeId(noticeId).orElseThrow();
@@ -365,6 +395,12 @@ class NoticePolicyValidityRegressionTest {
 
     private String upload(String idemKey, LocalDate date, List<Integer> periods,
                           String buildingId, String buildingCode, List<SampleRoomRow> rows) throws Exception {
+        OffsetDateTime defaultCapturedAt = date.atTime(8, 0).atZone(CAMPUS_ZONE).toOffsetDateTime();
+        return upload(idemKey, date, defaultCapturedAt, periods, buildingId, buildingCode, rows);
+    }
+
+    private String upload(String idemKey, LocalDate date, OffsetDateTime capturedAt, List<Integer> periods,
+                          String buildingId, String buildingCode, List<SampleRoomRow> rows) throws Exception {
         byte[] raw = excelProcessor.buildStandardSampleWorkbook("南湖校区", buildingCode, "公用多媒体", rows);
         CollectionScope scope = new CollectionScope("2026-2027-1", "南湖校区", 15,
                 date.getDayOfWeek().getValue(), buildingId, "公用多媒体", periods);
@@ -375,7 +411,7 @@ class NoticePolicyValidityRegressionTest {
                         .header("Idempotency-Key", idemKey)
                         .param("sourceType", "ACADEMIC_EXCEL")
                         .param("date", date.toString())
-                        .param("capturedAt", date.atTime(8, 0).atZone(CAMPUS_ZONE).toOffsetDateTime().toString())
+                        .param("capturedAt", capturedAt.toString())
                         .param("scope", objectMapper.writeValueAsString(scope)))
                 .andExpect(status().isOk())
                 .andReturn();

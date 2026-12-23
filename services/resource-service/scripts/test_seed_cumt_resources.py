@@ -413,8 +413,8 @@ class RealLayoutCalibrationTest(unittest.TestCase):
                 self.assertLessEqual(len(layout["changeSummary"]), 255)
                 if room["academicSeatCount"] in seed.CAMERA_VERIFIED_TIERS:
                     verified_tier_rooms += 1
-        self.assertEqual(235, len(generated))
-        self.assertEqual(206, verified_tier_rooms)
+        self.assertEqual(242, len(generated))
+        self.assertEqual(212, verified_tier_rooms)
 
     def test_exported_sample_layouts_match_generator(self) -> None:
         sample_dir = SCRIPTS_DIR / "sample_layouts"

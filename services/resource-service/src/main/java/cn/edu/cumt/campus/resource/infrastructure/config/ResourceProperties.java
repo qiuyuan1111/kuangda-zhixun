@@ -141,6 +141,8 @@ public class ResourceProperties {
         private HttpConfig http = new HttpConfig();
         private String selfUploadBaseUrl = "http://127.0.0.1:8081";
         private String selfUploadToken = "collector-token";
+        private boolean interactiveLoginOnExpired = false;
+        private boolean promptLoginBeforeRound = false;
 
         public boolean isEnabled() {
             return enabled;
@@ -229,6 +231,22 @@ public class ResourceProperties {
         public void setSelfUploadToken(String selfUploadToken) {
             this.selfUploadToken = selfUploadToken;
         }
+
+        public boolean isInteractiveLoginOnExpired() {
+            return interactiveLoginOnExpired;
+        }
+
+        public void setInteractiveLoginOnExpired(boolean interactiveLoginOnExpired) {
+            this.interactiveLoginOnExpired = interactiveLoginOnExpired;
+        }
+
+        public boolean isPromptLoginBeforeRound() {
+            return promptLoginBeforeRound;
+        }
+
+        public void setPromptLoginBeforeRound(boolean promptLoginBeforeRound) {
+            this.promptLoginBeforeRound = promptLoginBeforeRound;
+        }
     }
 
     public static class PlaywrightConfig {
@@ -287,6 +305,7 @@ public class ResourceProperties {
         private String campusId = "2";
         private String venueCategoryId = "021";
         private String cookie = "";
+        private String cookieFilePath = "./data/collector/jwxt_cookie.txt";
         private int timeoutMs = 20000;
 
         public String getQueryUrl() { return queryUrl; }
@@ -303,6 +322,8 @@ public class ResourceProperties {
         public void setVenueCategoryId(String venueCategoryId) { this.venueCategoryId = venueCategoryId; }
         public String getCookie() { return cookie; }
         public void setCookie(String cookie) { this.cookie = cookie; }
+        public String getCookieFilePath() { return cookieFilePath; }
+        public void setCookieFilePath(String cookieFilePath) { this.cookieFilePath = cookieFilePath; }
         public int getTimeoutMs() { return timeoutMs; }
         public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
     }
