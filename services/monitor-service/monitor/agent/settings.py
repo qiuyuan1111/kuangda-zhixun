@@ -26,7 +26,7 @@ class Switches(BaseModel):
 class Start(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     action: Literal["start"]
-    provider: Literal["openai", "ollama"]
+    provider: Literal["openai"]
     model: str = Field(max_length=120)
     apiKey: SecretStr | None = None
     features: Switches
@@ -81,21 +81,17 @@ class Control:
         ):
             raise SetupError("请填写有效的模型名称。")
         previous = self.active.planner if self.active else None
-        same_service = previous and previous.provider == request.provider
         key = request.apiKey
-        if request.provider == "openai":
-            if key is None and same_service:
-                key = previous._key
-            if not key or not re.fullmatch(r"sk-[A-Za-z0-9_-]{8,2045}", key.get_secret_value()):
-                raise SetupError("请填写以 sk- 开头的 OpenAI API Key。")
-        elif key is not None:
-            raise SetupError("本机 Ollama 无需 API Key。")
-        if same_service and previous.model == request.model and request.apiKey is None:
-            self.active = Active(request.features, previous)
-            return
+        if key is None and previous and previous.provider == "openai":
+            if previous.model == request.model:
+                self.active = Active(request.features, previous)
+                return
+            key = previous._key
+        if not key or not re.fullmatch(r"sk-[A-Za-z0-9_-]{8,2045}", key.get_secret_value()):
+            raise SetupError("请填写以 sk- 开头的 OpenAI API Key。")
         planner = Planner(request.provider, request.model, transport, key=key)
-        if request.provider == "openai" and not reserve():
-            raise SetupError("本次服务的 API 调用已达上限，可切换为本机规则或 Ollama。")
+        if not reserve():
+            raise SetupError("本次服务的 API 调用已达上限，请关闭三项 AI 开关使用本机规则。")
         try:
             # The probe contains no classroom or seat information.
             planner.choose({"缺帧": 0}, ["timing"])
@@ -106,7 +102,7 @@ class Control:
                 raise SetupError("模型服务限流或额度不足，请稍后重试。") from None
             raise SetupError("服务拒绝请求，请核对模型名称和接口配置。") from None
         except httpx.HTTPError:
-            raise SetupError("无法连接模型服务，请检查网络或本机服务。") from None
+            raise SetupError("无法连接 OpenAI，请检查网络。") from None
         except (ValueError, TypeError, LookupError, StopIteration, UnicodeError):
             raise SetupError("模型没有返回可用的检查项，请更换模型。") from None
         self.active = Active(request.features, planner)

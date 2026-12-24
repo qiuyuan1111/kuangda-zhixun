@@ -96,11 +96,11 @@ def locate(tool, channels, frame):
 
 
 class Planner:
-    def __init__(self, provider="ollama", model=None, transport=None, *, key=None):
-        if provider not in ("ollama", "openai", "rules"):
-            raise ValueError("未知 B_AGENT_PROVIDER")
+    def __init__(self, provider="rules", model=None, transport=None, *, key=None):
+        if provider not in ("openai", "rules"):
+            raise ValueError("未知的分析方式")
         self.provider = provider
-        self.model = model or {"openai": OPENAI_MODEL, "ollama": "qwen2.5:3b", "rules": ""}[provider]
+        self.model = (model or OPENAI_MODEL) if provider == "openai" else ""
         self.transport = transport
         self._key = key
 
@@ -138,56 +138,28 @@ class Planner:
             }
             for t in options
         ]
+        if self.provider != "openai" or not self._key:
+            raise ValueError("模型未启用或缺少服务端凭据")
         with httpx.Client(
             timeout=httpx.Timeout(35, connect=2), trust_env=False, transport=self.transport
         ) as client:
-            if self.provider == "ollama":
-                # Small models sometimes invent arguments when given a native tool.
-                # Constrain decoding to one of the enabled checks for this action.
-                menu = json.dumps({n: TASKS[n] for n in options}, ensure_ascii=False)
-                response = client.post(
-                    "http://127.0.0.1:11434/api/chat",
-                    json={
-                        "model": self.model,
-                        "stream": False,
-                        "think": False,
-                        "options": {"temperature": 0, "num_ctx": 3072, "num_predict": 96},
-                        "messages": [
-                            {"role": "system", "content": GUIDE + "只返回 JSON，tool 填工具名。" + menu},
-                            {"role": "user", "content": summary},
-                        ],
-                        "format": {
-                            "type": "object",
-                            "properties": {"tool": {"type": "string", "enum": options}},
-                            "required": ["tool"],
-                            "additionalProperties": False,
-                        },
-                    },
-                )
-                args = json.loads(response.raise_for_status().json()["message"]["content"])
-                if not isinstance(args, dict):
-                    raise ValueError("模型未选出工具")
-                name = args.pop("tool")
-            elif self.provider == "openai" and self._key:
-                response = client.post(
-                    "https://api.openai.com/v1/responses",
-                    headers={"Authorization": "Bearer " + self._key.get_secret_value()},
-                    json={
-                        "model": self.model,
-                        "instructions": GUIDE,
-                        "input": summary,
-                        "store": False,
-                        "max_output_tokens": 768,
-                        "tool_choice": "required",
-                        "parallel_tool_calls": False,
-                        "tools": [{"type": "function", "strict": True, **t} for t in tools],
-                    },
-                )
-                result = response.raise_for_status().json()["output"]
-                [call] = [item for item in result if item["type"] == "function_call"]
-                name, args = call["name"], json.loads(call["arguments"])
-            else:
-                raise ValueError("模型未启用或缺少服务端凭据")
+            response = client.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": "Bearer " + self._key.get_secret_value()},
+                json={
+                    "model": self.model,
+                    "instructions": GUIDE,
+                    "input": summary,
+                    "store": False,
+                    "max_output_tokens": 768,
+                    "tool_choice": "required",
+                    "parallel_tool_calls": False,
+                    "tools": [{"type": "function", "strict": True, **t} for t in tools],
+                },
+            )
+            result = response.raise_for_status().json()["output"]
+            [call] = [item for item in result if item["type"] == "function_call"]
+            name, args = call["name"], json.loads(call["arguments"])
         if not isinstance(name, str) or name not in options or args != {}:
             raise ValueError("模型请求未授权的工具或参数")
         return name

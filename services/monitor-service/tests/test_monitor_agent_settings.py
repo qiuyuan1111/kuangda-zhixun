@@ -167,7 +167,8 @@ def test_bad_settings_and_process_call_limit(host):
             await post(c, start(apiKey=KEY, url="https://example.invalid"), 400)
             await post(c, start((1, False, True), apiKey=KEY), 400)
             await post(c, start(apiKey=KEY, model=KEY), 422)
-            await post(c, start(apiKey=KEY, provider="ollama"), 422)
+            await post(c, start(apiKey=KEY, provider="unsupported"), 400)
+            await post(c, start(provider="unsupported"), 400)
             await post(c, start((False,) * 3, apiKey=KEY), 422)
             assert not host.calls
             host.assistant.paid_calls = LIMIT - 1

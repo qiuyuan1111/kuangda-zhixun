@@ -191,12 +191,12 @@ onMounted(open)
     <div v-if="control" class="service panel">
       <span class="service-state" :class="{on:control.running}">
         <i></i>{{!control.running ? '助手未启动' : control.provider==='rules' ? '本机规则' :
-          (control.provider==='openai' ? 'OpenAI' : 'Ollama') + ' · ' + control.model}}
+          'OpenAI · ' + control.model}}
       </span>
       <small v-if="control.hasKey">本次服务剩余 {{control.remaining}} 次 API 调用</small>
       <div class="modes">
         <span v-for="item in actions" :key="item.id">{{item.label}}
-          <b v-if="control.features[item.id] && (!control.hasKey || control.remaining>0)" class="ai">AI</b>
+          <b v-if="control.features[item.id] && control.hasKey && control.remaining>0" class="ai">AI</b>
           <b v-else>本机</b>
         </span>
       </div>

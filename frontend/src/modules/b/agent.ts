@@ -43,7 +43,7 @@ export interface Focus {
 
 export interface Plan {
   focus?: Focus | null
-  source: 'rules' | 'ollama' | 'openai'
+  source: 'rules' | 'openai'
   fallback: boolean
   model: string
   finding: string
@@ -101,7 +101,7 @@ export const actions = [
 ] as const
 export type Switches = Record<typeof actions[number]['id'], boolean>
 export interface Startup {
-  provider: 'openai' | 'ollama'
+  provider: 'openai'
   model: string
   features: Switches
   apiKey?: string

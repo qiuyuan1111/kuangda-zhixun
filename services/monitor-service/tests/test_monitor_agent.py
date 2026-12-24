@@ -110,31 +110,54 @@ def test_review_boundaries_no_write_and_no_wrong_position(monkeypatch):
     assert c.model_dump() == original
 
 
-def test_local_model_must_choose_an_allowed_tool():
+def api_planner(handler):
+    return Planner("openai", transport=httpx.MockTransport(handler), key=SecretStr("unit-test-only"))
+
+
+def test_openai_must_choose_an_allowed_tool():
     c = room()
 
-    def chat(req):
-        assert req.url.host == "127.0.0.1"
-        menu = json.loads(req.content)["format"]["properties"]["tool"]["enum"]
+    def choose(req):
+        assert str(req.url) == "https://api.openai.com/v1/responses"
+        menu = [tool["name"] for tool in json.loads(req.content)["tools"]]
         assert "confirmation" in menu and "compare" not in menu
-        return httpx.Response(200, json={"message": {"content": '{"tool":"confirmation"}'}})
+        call = {"type": "function_call", "name": "confirmation", "arguments": "{}"}
+        return httpx.Response(200, json={"output": [call]})
 
-    res = Planner(transport=httpx.MockTransport(chat)).investigate([c], c.frames[0])
-    assert res["source"] == "ollama" and res["tool"] == "confirmation"
+    res = api_planner(choose).investigate([c], c.frames[0])
+    assert res["source"] == "openai" and res["tool"] == "confirmation"
     assert res["focus"]["position"] == "waiting" and res["focus"]["number"] == 0
     assert "1 个在下一帧" in res["finding"]
 
 
 @pytest.mark.parametrize(
-    "out", ["{}", "null", '{"tool":"write"}', '{"tool":"layout","path":"/private"}', "bad"]
+    "name,args",
+    [
+        ("write", "{}"),
+        ("layout", "null"),
+        ("layout", '{"path":"/private"}'),
+        ("layout", "bad"),
+        (None, "{}"),
+    ],
 )
-def test_invalid_model_reply_falls_back_to_local_evidence(out):
-    def chat(req):
-        return httpx.Response(200, json={"message": {"content": out}})
+def test_invalid_model_reply_falls_back_to_local_evidence(name, args):
+    def choose(req):
+        call = {"type": "function_call", "name": name, "arguments": args}
+        return httpx.Response(200, json={"output": [call]})
 
-    res = Planner(transport=httpx.MockTransport(chat)).investigate([room()])
+    res = api_planner(choose).investigate([room()])
     assert res["source"] == "rules" and res["fallback"]
     assert res["tool"] == "layout"
+
+
+def test_default_planner_never_contacts_a_model():
+    def unexpected(req):
+        pytest.fail("no model should be called before startup")
+
+    plan = Planner(transport=httpx.MockTransport(unexpected)).investigate([room()])
+    assert plan["source"] == "rules" and not plan["fallback"]
+    with pytest.raises(ValueError):
+        Planner("unsupported")
 
 
 def test_api_only_receives_integer_summary_and_cannot_override_observations():
@@ -153,9 +176,7 @@ def test_api_only_receives_integer_summary_and_cannot_override_observations():
         )
 
     points = [{"target": True, "hit": "NO_HIT", "jpeg": "private-sample"}]
-    plan = Planner(
-        "openai", transport=httpx.MockTransport(call), key=SecretStr("unit-test-only")
-    ).investigate([c], c.frames[0], {"points": points})
+    plan = api_planner(call).investigate([c], c.frames[0], {"points": points})
     assert plan["source"] == "openai" and "不能证明空闲" in plan["finding"]
 
 
