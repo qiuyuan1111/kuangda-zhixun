@@ -1,0 +1,182 @@
+"""Exercise the actual local API without sending evidence or paying for requests."""
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from itertools import product
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from monitor.agent import settings
+from monitor.agent.evidence import Channel, Frame, Survey
+from monitor.agent.local import Assistant, local_app
+from monitor.agent.planner import Planner
+from monitor.agent.settings import ACTIONS, LIMIT
+from monitor.domain import Seat
+
+URL = "http://127.0.0.1:5408"
+API = "/local/b-agent"
+KEY = "sk-" + "synthetic-unit-test"
+TARGET = {"ref": "local-ref", "position": "private-seat", "number": 1}
+
+
+def start(bits=(True, True, True), **values):
+    return {
+        "action": "start",
+        "provider": "openai",
+        "model": "gpt-4.1-mini",
+        "features": dict(zip(ACTIONS, bits, strict=True)),
+        **values,
+    }
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    frames = [
+        Frame(
+            number=n,
+            media_ms=n * 30000,
+            sequence=n * 750,
+            observed_at=datetime.now(UTC),
+            inference_ms=15,
+            seats={"private-seat": Seat("UNKNOWN", False, "UNCERTAIN")},
+        )
+        for n in range(20)
+    ]
+    channel = Channel(
+        ref="local-ref",
+        room="private-room",
+        version=1,
+        positions={"private-seat": (1, 1)},
+        frames=frames,
+    )
+    survey = Survey(fingerprint="demo", created=datetime.now(UTC), model="test", channels=[channel])
+    evidence = SimpleNamespace(
+        cache=tmp_path / "cache.json",
+        worker=SimpleNamespace(root=tmp_path, checked=lambda _: None, file=lambda _: None),
+    )
+    assistant = Assistant(survey, evidence, Planner("rules"))
+    points = [
+        dict(number=n, hit="NO_HIT", before="UNKNOWN", target=n == 1, jpeg="private-picture")
+        for n in range(3)
+    ]
+    monkeypatch.setattr(assistant.review, "run", lambda *_: dict(points=points, opinion="INSUFFICIENT"))
+    (tmp_path / "index.html").write_text("<head></head>")
+    (tmp_path / "assets").mkdir()
+    app = local_app(assistant, tmp_path, 5408)
+    state = SimpleNamespace(assistant=assistant, calls=[], status=200)
+
+    def upstream(req):
+        assert str(req.url) == "https://api.openai.com/v1/responses"
+        assert req.headers["Authorization"] == "Bearer " + KEY
+        data = json.loads(req.content)
+        assert data["store"] is False and data["tool_choice"] == "required"
+        assert all(t["strict"] for t in data["tools"])
+        assert all(type(v) is int for v in json.loads(data["input"]).values())
+        assert all(s not in req.content.decode() for s in ("private-", "local-ref", KEY))
+        state.calls.append(json.loads(data["input"]))
+        if state.status != 200:
+            return httpx.Response(state.status, json={"error": KEY})
+        call = {"type": "function_call", "name": data["tools"][0]["name"], "arguments": "{}"}
+        return httpx.Response(200, json={"output": [call]})
+
+    def factory(provider, model=None, transport=None, **kwargs):
+        return Planner(provider, model, httpx.MockTransport(upstream), **kwargs)
+
+    monkeypatch.setattr(settings, "Planner", factory)
+
+    def client():
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=URL,
+            headers={"Origin": URL, "X-Demo-Role": "MONITOR_ADMIN"},
+        )
+
+    state.client = client
+    return state
+
+
+async def post(client, command, expected=200):
+    response = await client.post(API, json=command)
+    assert KEY not in response.text and KEY not in str(response.headers)
+    assert response.status_code == expected, response.text
+    return response.json()
+
+
+async def enter(client):
+    page = await client.get("/admin/monitor/agent")
+    assert page.status_code == 200 and KEY not in page.text
+    return (await post(client, {"action": "open"}))["control"]
+
+
+@pytest.mark.parametrize("bits", list(product((False, True), repeat=3)))
+def test_independent_ai_switches(host, bits):
+    async def run():
+        async with host.client() as c:
+            assert not (await enter(c))["running"]
+            config = start(bits, **({"apiKey": KEY} if any(bits) else {}))
+            state = (await post(c, config))["control"]
+            assert state["running"] and state["features"] == config["features"]
+            assert state["hasKey"] == any(bits)
+            assert host.calls == ([{"缺帧": 0}] if any(bits) else [])
+            for action, enabled in zip(ACTIONS, bits, strict=True):
+                count = len(host.calls)
+                result = await post(c, dict(action=action, **TARGET))
+                assert result["plan"]["source"] == ("openai" if enabled else "rules")
+                assert result["control"]["remaining"] == LIMIT - count - int(enabled)
+                assert len(host.calls) == count + int(enabled)
+            assert not host.assistant.journal.latest()
+
+    asyncio.run(run())
+
+
+def test_secret_lifetime_reload_replacement_and_stop(host):
+    async def run():
+        async with host.client() as c, host.client() as other:
+            await post(c, start(apiKey=KEY), 403)
+            await enter(c)
+            state = (await post(c, start(apiKey=KEY)))["control"]
+            assert await enter(c) == state
+            assert not (await enter(other))["hasKey"]
+            await post(other, start(), 422)
+            assert not (await post(c, start((False, True, False))))["control"]["features"]["patrol"]
+            assert len(host.calls) == 1
+            host.status = 401
+            failure = await post(c, start(model="other", apiKey=KEY), 422)
+            assert "认证失败" in failure["message"]
+            current = await enter(c)
+            assert current["hasKey"] and current["model"] == state["model"]
+            host.status = 429
+            result = await post(c, dict(action="diagnose", **TARGET))
+            assert result["plan"]["fallback"] and result["plan"]["source"] == "rules"
+            disabled = (await post(c, {"action": "stop"}))["control"]
+            assert not disabled["running"] and not disabled["hasKey"]
+            await post(c, start(), 422)
+            await post(c, dict(action="diagnose", **TARGET))
+            assert len(host.calls) == 3
+
+    asyncio.run(run())
+
+
+def test_bad_settings_and_process_call_limit(host):
+    async def run():
+        async with host.client() as c:
+            await enter(c)
+            await post(c, start(apiKey=KEY, url="https://example.invalid"), 400)
+            await post(c, start((1, False, True), apiKey=KEY), 400)
+            await post(c, start(apiKey=KEY, model=KEY), 422)
+            await post(c, start(apiKey=KEY, provider="ollama"), 422)
+            await post(c, start((False,) * 3, apiKey=KEY), 422)
+            assert not host.calls
+            host.assistant.paid_calls = LIMIT - 1
+            assert (await post(c, start(apiKey=KEY)))["control"]["remaining"] == 0
+            plan = (await post(c, dict(action="diagnose", **TARGET)))["plan"]
+            assert plan["fallback"] and plan["source"] == "rules"
+            await post(c, start(apiKey=KEY), 422)
+            await post(c, start((False,) * 3))
+            assert not (await enter(c))["hasKey"]
+            assert len(host.calls) == 1
+
+    asyncio.run(run())
