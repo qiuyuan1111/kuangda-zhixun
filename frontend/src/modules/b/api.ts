@@ -1,7 +1,7 @@
 import { apiGet } from '@/api/client'
 
 export const ROOM_ID = 'B2-B204'
-const BASE = `/api/v1/monitor/rooms/${ROOM_ID}/states`
+const base = (id: string) => `/api/v1/monitor/rooms/${encodeURIComponent(id)}/states`
 const STATE_TTL_MS = 90_000
 
 export const seatLabels = {
@@ -41,12 +41,12 @@ interface HistoryPage {
 // 按帧翻页，每次展示该帧的全部位置。
 export type HistoryQuery = { from: string; to: string; page: number }
 
-function checkFrame(frame: Frame, latest: boolean): Frame {
+function checkFrame(frame: Frame, latest: boolean, roomId: string): Frame {
   if (
-    frame?.roomId !== ROOM_ID ||
+    frame?.roomId !== roomId ||
     !Array.isArray(frame.seats) ||
     !frame.seats.length ||
-    frame.seats.some((seat) => !seat?.posId) ||
+    frame.seats.some((seat) => !seat?.posId || typeof seat.valid !== 'boolean' || !Object.prototype.hasOwnProperty.call(seatLabels, seat.state)) ||
     new Set(frame.seats.map((seat) => seat.posId)).size !== frame.seats.length ||
     !Number.isFinite(Date.parse(frame.captureTime)) ||
     !frame.modelVersion ||
@@ -60,20 +60,20 @@ function checkFrame(frame: Frame, latest: boolean): Frame {
   return frame
 }
 
-export async function getLatest(signal?: AbortSignal): Promise<Frame> {
-  const { data } = await apiGet<Frame>(`${BASE}/latest`, { signal })
-  return checkFrame(data, true)
+export async function getLatest(signal?: AbortSignal, roomId = ROOM_ID): Promise<Frame> {
+  const { data } = await apiGet<Frame>(`${base(roomId)}/latest`, { signal })
+  return checkFrame(data, true, roomId)
 }
 
-export async function getHistory({ from, to, page }: HistoryQuery, signal?: AbortSignal) {
+export async function getHistory({ from, to, page }: HistoryQuery, signal?: AbortSignal, roomId = ROOM_ID) {
   if (!(Date.parse(from) < Date.parse(to))) throw new Error('结束时间应晚于开始时间。')
   const params = new URLSearchParams({ from, to, page: String(page), pageSize: '1' })
-  const { data } = await apiGet<HistoryPage>(`${BASE}/history?${params}`, { signal })
-  if (!Array.isArray(data?.items) || data.page !== page || data.items.length > 1) {
+  const { data } = await apiGet<HistoryPage>(`${base(roomId)}/history?${params}`, { signal })
+  if (!Array.isArray(data?.items) || data.page !== page || data.items.length > 1 || !Number.isInteger(data.total) || data.total < data.items.length) {
     throw new Error('历史记录返回异常，请重新查询。')
   }
   return {
-    frame: data.items.length ? checkFrame(data.items[0]!, false) : null,
+    frame: data.items.length ? checkFrame(data.items[0]!, false, roomId) : null,
     total: data.total,
   }
 }
@@ -92,4 +92,13 @@ export function seatSummary(frame: Frame, history: boolean, now: number) {
     return { posId, status }
   })
   return { counts, seats, expired, allUnknown: counts.UNKNOWN === seats.length }
+}
+
+
+export async function getReplayAt(roomId: string, at: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ at })
+  const { data } = await apiGet<HistoryPage>(base(roomId) + '/history?' + params, { signal })
+  const match = data.items?.find(f => f.source === 'REPLAY' && Date.parse(f.captureTime) === Date.parse(at))
+  if (!match) throw new Error('此刻没有对应的录像观测。')
+  return checkFrame(match, false, roomId)
 }

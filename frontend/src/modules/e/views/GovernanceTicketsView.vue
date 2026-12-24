@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError } from '@/api/client'
+import { shortTime } from '@/studio/context'
+import Glyph from '@/studio/Glyph.vue'
 import AsyncPanel from '@/components/AsyncPanel.vue'
 import {
   acceptTicket,
@@ -80,7 +82,7 @@ async function loadDetail(ticketNo: string) {
   try {
     const result = await getTicket(ticketNo)
     detail.value = result.data
-    repairForm.conditionId = conditionByTicket.value[ticketNo] ?? repairForm.conditionId
+    repairForm.conditionId = conditionByTicket.value[ticketNo] ?? sessionStorage.getItem('condition:'+ticketNo) ?? ''
   } catch (error) {
     actionError.value = errorText(error)
   } finally {
@@ -157,6 +159,7 @@ async function doVerify() {
     if (result.data.conditionId) {
       conditionByTicket.value[detail.value.ticket.ticketNo] = result.data.conditionId
       repairForm.conditionId = result.data.conditionId
+      sessionStorage.setItem('condition:'+detail.value.ticket.ticketNo, result.data.conditionId)
     }
     actionMessage.value = result.data.conditionId
       ? `核实完成，已生成限制单 ${result.data.conditionId}`
@@ -240,19 +243,18 @@ onMounted(loadTickets)
 </script>
 
 <template>
-  <div class="page-card">
-    <h1 class="page-title">治理工单</h1>
-    <p class="page-subtitle">查看学生反馈工单，完成受理、核实、修复确认和关闭。</p>
-
-    <div class="filters">
-      <el-select v-model="filters.status" placeholder="全部状态" clearable size="small" style="width: 140px">
+  <div class="tickets">
+    <div class="split topline"><div><h1>反馈工单</h1><p class="muted">核实学生反馈，跟踪处理进度与座位恢复情况。</p></div>
+    <button class="btn" :disabled="loading" @click="loadTickets"><Glyph name="Refresh"/>刷新工单</button></div>
+    <div class="filters panel">
+      <el-select v-model="filters.status" placeholder="全部状态" clearable  style="width: 140px">
         <el-option label="待受理" value="PENDING" />
         <el-option label="处理中" value="PROCESSING" />
         <el-option label="人工复核" value="MANUAL_REVIEW" />
         <el-option label="已修复" value="REPAIRED" />
         <el-option label="已关闭" value="CLOSED" />
       </el-select>
-      <el-select v-model="filters.type" placeholder="全部类型" clearable size="small" style="width: 170px">
+      <el-select v-model="filters.type" placeholder="全部类型" clearable  style="width: 170px">
         <el-option
           v-for="item in PROBLEM_TYPE_OPTIONS"
           :key="item.value"
@@ -260,37 +262,30 @@ onMounted(loadTickets)
           :value="item.value"
         />
       </el-select>
-      <el-input v-model="filters.roomId" placeholder="教室（如 B2-B204）" clearable size="small" style="width: 180px" />
-      <el-button type="primary" size="small" @click="search">查询</el-button>
-      <el-button size="small" @click="resetFilters">重置</el-button>
+      <el-input v-model="filters.roomId" placeholder="教室（如 B2-B204）" clearable  style="width: 180px" />
+      <el-button type="primary"  @click="search">查询</el-button>
+      <el-button  @click="resetFilters">重置</el-button>
     </div>
 
     <AsyncPanel
       :loading="loading"
       :error="errorMessage"
       :empty="!loading && !errorMessage && tickets.length === 0"
-      empty-text="当前筛选条件下没有工单"
+      empty-text="暂无匹配工单"
       @retry="loadTickets"
     >
-      <el-table :data="tickets" stripe style="width: 100%">
-        <el-table-column prop="ticketNo" label="工单号" min-width="180" />
-        <el-table-column label="类型" width="140">
-          <template #default="{ row }">{{ problemTypeLabel(row.type) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small">{{ ticketStatusLabel(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="roomId" label="教室" width="110" />
-        <el-table-column prop="description" label="问题描述" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="createdAt" label="创建时间" width="180" />
-        <el-table-column label="操作" width="100" fixed="right">
-          <template #default="{ row }">
-            <el-button type="primary" link @click="openTicket(row)">查看/处理</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div class="stack">
+        <article v-for="item in tickets" :key="item.ticketNo" class="panel ticket">
+          <div class="info">
+            <div class="row"><b>{{item.roomId}}</b><strong>{{problemTypeLabel(item.type)}}</strong>
+              <el-tag :type="statusTagType(item.status)">{{ticketStatusLabel(item.status)}}</el-tag>
+            </div>
+            <p>{{item.description}}</p>
+            <span class="muted small">工单 {{item.ticketNo}}　·　位置 {{item.posId}}　·　{{shortTime(item.createdAt)}}</span>
+          </div>
+          <button class="btn" @click="openTicket(item)">查看详情 <Glyph name="ArrowRight" :size="14"/></button>
+        </article>
+      </div>
       <div class="pager">
         <el-pagination
           layout="total, prev, pager, next"
@@ -302,7 +297,7 @@ onMounted(loadTickets)
       </div>
     </AsyncPanel>
 
-    <el-dialog v-model="detailVisible" title="工单详情与流转" width="min(760px, 94vw)" destroy-on-close>
+    <el-dialog v-model="detailVisible" title="处理工单" width="min(760px, 94vw)" destroy-on-close>
       <div v-if="detailLoading && !detail">
         <el-skeleton :rows="6" animated />
       </div>
@@ -322,7 +317,7 @@ onMounted(loadTickets)
           <el-descriptions-item label="教室">{{ detail.ticket.roomId }}</el-descriptions-item>
           <el-descriptions-item label="座位">{{ detail.ticket.posId }}</el-descriptions-item>
           <el-descriptions-item label="描述" :span="2">{{ detail.ticket.description }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间" :span="2">{{ detail.ticket.createdAt }}</el-descriptions-item>
+          <el-descriptions-item label="创建时间" :span="2">{{ shortTime(detail.ticket.createdAt) }}</el-descriptions-item>
         </el-descriptions>
 
         <div class="workflow-box">
@@ -427,4 +422,8 @@ onMounted(loadTickets)
   padding-left: 18px;
   font-size: 13px;
 }
+.tickets .filters{padding:20px;margin-bottom:18px;gap:12px}
+.topline p{margin-top:6px}.ticket{display:flex;align-items:center;justify-content:space-between;padding:24px;gap:14px;flex-wrap:wrap}.info{min-width:0}
+.info b{font-size:19px}.info strong{font-weight:500;color:#48685d}.info p{margin:13px 0;overflow-wrap:anywhere}
+.tickets :deep(.el-dialog__body){max-height:65vh;overflow-y:auto}.ticket .btn{color:var(--teal)}.tickets :deep(.el-alert){margin-bottom:12px}
 </style>
