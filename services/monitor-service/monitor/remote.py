@@ -21,7 +21,7 @@ from .provenance import Detection
 from .replay import Manifest, ReplayWorker
 from .streaming import STEP
 
-DEFAULT_WORKER_VERSION = "vision-a3782b508188c741"
+DEFAULT_WORKER_VERSION = "vision-62bd5dd3f0abbc2c"
 DEFAULT_CODE_RELEASE = "ab-4c6fb1431bd3ec"
 _ROW_FIELDS = {"ref", "n", "seq", "media", "captured", "preview", "model", "elapsed", "rows", "reused"}
 _FORBIDDEN_RESULT_FIELDS = {"jpeg", "image", "frame", "picture", "pictures"}
@@ -362,16 +362,20 @@ def _cli() -> int:
     parser.add_argument("--bindings", type=Path, required=True)
     parser.add_argument("--endpoint", type=Path, required=True)
     parser.add_argument("--host-key", type=Path, required=True)
-    parser.add_argument("--identity", type=Path, required=True)
+    parser.add_argument("--identity", type=Path, default=None)
     parser.add_argument("--health", action="store_true")
     parser.add_argument("--task", type=int, nargs="+")
     parser.add_argument("--samples", type=int, default=20)
     args = parser.parse_args()
+    identity = (
+        args.identity
+        or Path(os.environ.get("KZ_SSH_IDENTITY") or Path.home() / ".ssh" / "id_ed25519").expanduser()
+    )
     with RemoteVision(
         bindings=args.bindings,
         endpoint=args.endpoint,
         host_key=args.host_key,
-        identity=args.identity,
+        identity=identity,
     ) as vision:
         if args.health or not args.task:
             result = vision.health()

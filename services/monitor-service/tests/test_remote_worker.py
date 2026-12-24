@@ -77,8 +77,8 @@ def infer_result(**overrides):
 def test_endpoint_requires_global_host_and_seatview(tmp_path):
     for payload in (
         {"host": "127.0.0.1", "user": "seatview", "port": 22222},
-        {"host": "116.205.100.96", "user": "root", "port": 22222},
-        {"host": "116.205.100.96", "user": "seatview", "port": 0},
+        {"host": "1.1.1.1", "user": "root", "port": 22222},
+        {"host": "1.1.1.1", "user": "seatview", "port": 0},
     ):
         path = tmp_path / "endpoint.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
@@ -92,7 +92,7 @@ def test_ssh_command_pins_host_and_port(tmp_path):
     identity = tmp_path / "id_ed25519"
     identity.write_text("key", encoding="utf-8")
     cmd = build_ssh_command(
-        Endpoint("116.205.100.96", "seatview", 22222),
+        Endpoint("1.1.1.1", "seatview", 22222),
         host_key,
         identity,
         ssh="ssh-test",
@@ -107,10 +107,10 @@ def test_ssh_command_pins_host_and_port(tmp_path):
     assert "ClearAllForwardings=yes" in cmd
     assert "BatchMode=yes" in cmd
     assert any(host_key.resolve().as_posix() in x for x in cmd)
-    assert cmd[-2:] == ["seatview@116.205.100.96", "campus-vision-v1"]
+    assert cmd[-2:] == ["seatview@1.1.1.1", "campus-vision-v1"]
     with pytest.raises(ValueError):
         build_ssh_command(
-            Endpoint("116.205.100.96", "seatview", 22222),
+            Endpoint("1.1.1.1", "seatview", 22222),
             host_key,
             identity,
             worker_version="unknown",
@@ -232,7 +232,7 @@ def _vision(tmp_path):
     )
     endpoint = tmp_path / "endpoint.json"
     endpoint.write_text(
-        json.dumps({"host": "116.205.100.96", "user": "seatview", "port": 22222}), encoding="utf-8"
+        json.dumps({"host": "1.1.1.1", "user": "seatview", "port": 22222}), encoding="utf-8"
     )
     host_key = tmp_path / "host.pub"
     host_key.write_text("pin", encoding="utf-8")
@@ -278,5 +278,5 @@ def test_remote_vision_rejects_unknown_clip(tmp_path):
 
 
 def test_worker_version_pin_matches_server_release():
-    assert DEFAULT_WORKER_VERSION == "vision-a3782b508188c741"
+    assert DEFAULT_WORKER_VERSION == "vision-62bd5dd3f0abbc2c"
     assert "ab-4c6fb1431bd3ec" in DEFAULT_CODE_RELEASE
