@@ -1,0 +1,28 @@
+[Unit]
+Description=Shared campus seat recognition
+Requires=campus-ten.socket
+After=campus-ten.socket
+
+[Service]
+User=seatb
+Group=seatb
+WorkingDirectory=/srv/seat-b/vision-a3782b508188c741
+ExecStart=/srv/seat-b/venv/bin/python -B -I -u /usr/local/libexec/campus-ten/serve.py
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+StandardInput=null
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+TasksMax=64
+MemoryMax=1100M
+Restart=on-failure
+RestartSec=5s
