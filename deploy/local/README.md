@@ -4,6 +4,8 @@
 
 ## 前置条件
 
+> 主要支持 Windows 10/11 + Docker Desktop；Linux/macOS 使用相同 Python/Docker 逻辑，命令中 `.venv\Scripts\` 替换为 `.venv/bin/`。
+
 - Docker Desktop / Docker Engine（提供 MySQL、Redis、Kafka）
 - JDK 21，并设置 `JAVA_HOME`
 - Maven 3.9+
@@ -41,6 +43,12 @@ python -m venv .venv
 4. 初始化临时数据库、测试令牌、演示教室/公告数据
 5. 启动 A/B/C/D/E、前端页面与云端识别引擎
 6. 打开 `http://127.0.0.1:5396/`
+
+单元测试（仅标准库，不需要 Docker）：
+
+```bash
+python -m unittest discover -s deploy/local/tests -p "test_*.py" -v
+```
 
 检查与停止：
 
