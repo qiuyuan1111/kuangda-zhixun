@@ -7,6 +7,7 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.Cookie;
+import com.microsoft.playwright.options.WaitForSelectorState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,9 +18,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.stream.Collectors;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 矿大教务系统本地交互式登录会话保存工具（仅限本机开发调试使用，严禁提交生成的会话文件）。
@@ -94,13 +99,9 @@ public final class JwxtInteractiveLoginMain {
             page.waitForLoadState();
             verifyAuthenticatedPage(page);
 
-            List<String> cookieOrigins = allowInsecureHttp
-                    ? List.of("https://" + EXPECTED_HOST, "http://" + EXPECTED_HOST)
-                    : List.of("https://" + EXPECTED_HOST);
-            List<Cookie> cookies = context.cookies(cookieOrigins);
-            String cookieHeader = cookies.stream()
-                    .map(c -> c.name + "=" + c.value)
-                    .collect(Collectors.joining("; "));
+            List<String> cookieQueryUrls = buildCookieQueryUrls(targetUri, allowInsecureHttp);
+            List<Cookie> cookies = context.cookies(cookieQueryUrls);
+            String cookieHeader = formatCookieHeader(cookies);
             if (cookieHeader.isBlank()) {
                 throw new IllegalStateException("教务登录完成但未获取到有效会话 Cookie，放弃覆盖既有会话文件");
             }
@@ -118,7 +119,9 @@ public final class JwxtInteractiveLoginMain {
 
     private static void verifyAuthenticatedPage(Page page) {
         page.locator(AUTHENTICATED_SELECTOR).first()
-                .waitFor(new Locator.WaitForOptions().setTimeout(DOM_CHECK_TIMEOUT_MS));
+                .waitFor(new Locator.WaitForOptions()
+                        .setState(WaitForSelectorState.ATTACHED)
+                        .setTimeout(DOM_CHECK_TIMEOUT_MS));
         Locator passwordInputs = page.locator("input[type='password']:visible");
         if (passwordInputs.count() > 0) {
             throw new IllegalStateException("教务页面仍存在可见密码输入框，未确认已登录，放弃覆盖会话文件");
@@ -155,6 +158,40 @@ public final class JwxtInteractiveLoginMain {
         } catch (IOException ex) {
             throw new IllegalStateException("创建教务会话目录失败: " + parent, ex);
         }
+    }
+
+    static List<String> buildCookieQueryUrls(URI targetUri, boolean allowInsecureHttp) {
+        Set<String> urls = new LinkedHashSet<>();
+        if (targetUri != null) {
+            urls.add(targetUri.toString());
+        }
+        urls.add("https://" + EXPECTED_HOST + "/jwglxt/");
+        if (allowInsecureHttp) {
+            urls.add("http://" + EXPECTED_HOST + "/jwglxt/");
+        }
+        return new ArrayList<>(urls);
+    }
+
+    static String formatCookieHeader(List<Cookie> cookies) {
+        if (cookies == null || cookies.isEmpty()) {
+            return "";
+        }
+        Map<String, String> byName = new LinkedHashMap<>();
+        for (Cookie cookie : cookies) {
+            if (cookie == null || cookie.name == null || cookie.name.isBlank()
+                    || cookie.value == null || cookie.value.isBlank()) {
+                continue;
+            }
+            byName.put(cookie.name.trim(), cookie.value.trim());
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> entry : byName.entrySet()) {
+            if (!sb.isEmpty()) {
+                sb.append("; ");
+            }
+            sb.append(entry.getKey()).append('=').append(entry.getValue());
+        }
+        return sb.toString();
     }
 
     static boolean isTargetJwxtPage(String url) {

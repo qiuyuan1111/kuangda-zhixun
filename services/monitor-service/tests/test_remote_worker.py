@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,9 @@ from monitor.remote import (
     RemoteVision,
     RemoteWorker,
     build_ssh_command,
+    canonical_bytes,
+    manifest_digest,
+    manifest_digests,
     validate_health,
     validate_infer,
 )
@@ -277,6 +281,37 @@ def test_remote_vision_rejects_unknown_clip(tmp_path):
         vision.infer("L01", 20)
 
 
+def test_manifest_digest_ignores_crlf():
+    lf = b'{"a": 1}\n'
+    crlf = b'{"a": 1}\r\n'
+    assert canonical_bytes(crlf) == lf
+    assert manifest_digest(crlf) == manifest_digest(lf)
+    assert manifest_digest(crlf) in manifest_digests(crlf)
+    assert manifest_digest(lf) in manifest_digests(crlf)
+
+
 def test_worker_version_pin_matches_server_release():
-    assert DEFAULT_WORKER_VERSION == "vision-62bd5dd3f0abbc2c"
+    root = Path(__file__).resolve().parents[1]
+    ecs = canonical_bytes((root / "remote_server/worker/ecs_vision.py").read_bytes())
+    bindings = canonical_bytes((root / "remote/bindings.json").read_bytes())
+    expected = "vision-" + hashlib.sha256(ecs + bindings).hexdigest()[:16]
+    assert DEFAULT_WORKER_VERSION == expected == "vision-9ceefb59ec0751ba"
     assert "ab-4c6fb1431bd3ec" in DEFAULT_CODE_RELEASE
+    for path in ("remote_server/serve.py", "remote_server/setup.py", "remote_server/campus-ten.service"):
+        assert expected in (root / path).read_text(encoding="utf-8")
+
+
+def test_remote_vision_health_runs_before_first_infer(tmp_path):
+    vision = _vision(tmp_path)
+    vision._proc = FakeProc()  # type: ignore[assignment]
+    calls = []
+
+    def exchange(payload):
+        calls.append(payload["op"])
+        if payload["op"] == "health":
+            return health({"digest": vision.digest, "model": "v"})
+        return infer_result(ref="L01", n=0, media=0, model="v")
+
+    vision._exchange = exchange
+    vision.infer("L01", 0)
+    assert calls == ["health", "infer"]
