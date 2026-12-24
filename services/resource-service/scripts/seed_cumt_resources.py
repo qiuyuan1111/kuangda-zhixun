@@ -796,9 +796,9 @@ def main() -> int:
             cap = room["academicSeatCount"]
             layout = generate_three_zone_layout(rid, cap, replay_rows=replay.get(rid))
             generated[rid] = layout
-            tier_counter[cap] += 1
             if rid in replay:
                 continue
+            tier_counter[cap] += 1
             if rid in VERIFIED_ROOM_SPECS and cap in (
                 VERIFIED_ROOM_SPECS[rid]["registrarCapacity"],
                 spec_seat_count(VERIFIED_ROOM_SPECS[rid]["rows"]),

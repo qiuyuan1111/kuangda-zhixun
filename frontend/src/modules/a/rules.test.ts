@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { RoomEligibilityItem } from './api'
 import {
   buildingTypeLabel,
+  buildGridSeatPositions,
   eligibilityLabel,
   eligibilityReasonLabel,
   extractConflictVersion,
@@ -9,6 +10,7 @@ import {
   formatCampusTime,
   layoutStatusLabel,
   normalizeRoomIdInput,
+  parseAisleCols,
   seatPointPercent,
   validatePatchRoomForm,
 } from './rules'
@@ -122,5 +124,39 @@ describe('A resource room rules', () => {
     expect(extractConflictVersion('当前version=12')).toBe(12)
     expect(extractConflictVersion('参数错误')).toBeNull()
     expect(extractConflictVersion(null)).toBeNull()
+  })
+
+  it('builds grid seat positions with aisles and prevPosId inheritance', () => {
+    expect(parseAisleCols('3, 5', 6)).toEqual([3, 5])
+    expect(parseAisleCols('', 6)).toEqual([])
+    expect(() => parseAisleCols('7', 6)).toThrow()
+
+    const prevSeats = [
+      { posId: 'P-B2B204-V1-0101', row: 1, col: 1, x: 0.06, y: 0.1, prevPosId: null },
+    ]
+    const seats = buildGridSeatPositions({
+      roomId: 'B2-B204',
+      gridRows: 2,
+      gridCols: 4,
+      nextVersion: 2,
+      aisleCols: [2],
+      prevSeats,
+    })
+    expect(seats).toHaveLength(6)
+    expect(seats[0]).toMatchObject({
+      posId: 'P-B2B204-V2-0101',
+      row: 1,
+      col: 1,
+      x: 0.06,
+      y: 0.1,
+      prevPosId: 'P-B2B204-V1-0101',
+    })
+    expect(seats.some((s) => s.col === 2)).toBe(false)
+    expect(
+      seats.every(
+        (s) => Number(s.x) > 0 && Number(s.x) < 1 && Number(s.y) > 0 && Number(s.y) < 1,
+      ),
+    ).toBe(true)
+    expect(new Set(seats.map((s) => s.posId)).size).toBe(6)
   })
 })

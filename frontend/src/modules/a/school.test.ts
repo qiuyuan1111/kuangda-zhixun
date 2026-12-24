@@ -1,5 +1,16 @@
 import {afterEach,describe,it,expect,vi} from 'vitest'
-import { fixedRoster,pairFor,schoolIndex,listedText,collectSchool,readSchool,readCollectionTasks,type School } from './school'
+import {
+  fixedRoster,
+  pairFor,
+  schoolIndex,
+  listedText,
+  collectSchool,
+  readSchool,
+  readCollectionTasks,
+  registerCollectionTask,
+  reportCollectionTaskStage,
+  type School,
+} from './school'
 import type { RoomEligibilityItem } from './api'
 
 describe('A 固定教室与教务核对',()=>{
@@ -48,5 +59,83 @@ describe('标准部署下的教务采集', () => {
     await expect(readSchool(new Map())).rejects.toThrow('十路联调')
     await expect(collectSchool('3-4')).rejects.toThrow('资源服务')
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('支持按阶段/日期筛选采集任务并调用 A-API-17 / A-API-18', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            message: 'ok',
+            traceId: 't1',
+            data: { items: [], total: 0, page: 1, pageSize: 20 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            message: 'ok',
+            traceId: 't2',
+            data: { taskId: 'TASK-MANUAL-1', stage: 'REGISTERED', createdAt: '2026-12-24T12:00:00+08:00' },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            message: 'ok',
+            traceId: 't3',
+            data: { taskId: 'TASK-MANUAL-1', stage: 'FETCH_FAILED', fallbackStrategy: 'KEEP_PREVIOUS', fallbackHandled: true },
+          }),
+        ),
+      )
+    vi.stubGlobal('fetch', fetcher)
+
+    await readCollectionTasks({ page: 1, date: '2026-12-24', stage: 'REGISTERED', roundId: 'R1' })
+    expect(fetcher.mock.calls[0]![0]).toBe(
+      '/api/v1/resource/collection-tasks?page=1&pageSize=20&roundId=R1&date=2026-12-24&stage=REGISTERED',
+    )
+
+    await registerCollectionTask({
+      taskId: 'TASK-MANUAL-1',
+      roundId: 'R1',
+      triggerMode: 'MANUAL_TRIGGER',
+      sourceType: 'ACADEMIC_EXCEL',
+      targetDate: '2026-12-24',
+      scope: {
+        term: '2026-2027-1',
+        campus: '南湖校区',
+        week: 16,
+        weekday: 4,
+        buildingId: 'B2',
+        venueCategory: '公用多媒体',
+        periods: [3, 4],
+      },
+      scheduledAt: '2026-12-24T12:00:00+08:00',
+    })
+    const [regUrl, regInit] = fetcher.mock.calls[1]!
+    expect(regUrl).toBe('/api/v1/resource/collection-tasks')
+    expect(regInit.method).toBe('POST')
+    expect(new Headers(regInit.headers).get('Idempotency-Key')).toBeTruthy()
+
+    await reportCollectionTaskStage('TASK-MANUAL-1', {
+      stage: 'FETCH_FAILED',
+      fetchAttemptCount: 2,
+      errorCode: 'JWXT_901',
+      errorMessage: '会话已过期',
+    })
+    const [stageUrl, stageInit] = fetcher.mock.calls[2]!
+    expect(stageUrl).toBe('/api/v1/resource/collection-tasks/TASK-MANUAL-1/stage')
+    expect(stageInit.method).toBe('PATCH')
+    expect(JSON.parse(stageInit.body)).toMatchObject({
+      stage: 'FETCH_FAILED',
+      fetchAttemptCount: 2,
+      errorCode: 'JWXT_901',
+    })
   })
 })

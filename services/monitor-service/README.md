@@ -141,3 +141,26 @@ python -m pytest -q
 ```
 
 默认跳过数据库测试。运行全套测试时使用本机独立的一次性 MySQL 8 空库，库名以 `campus_monitor_test_` 开头。先执行三份 B 迁移，用环境变量注入 `B_TEST_DATABASE`、`B_TEST_PORT`、`B_TEST_PASSWORD`。测试账号 `monitor_test` 只需对该测试库有数据读写权限。每次全量测试使用新的测试库。A 的 HTTP 响应和 JWKS 公钥获取使用替身，签名验证使用临时生成的 RSA 密钥。
+
+## 云端识别网关（远端回放/推理）
+
+负责人部署的 `campus-vision-v1` 网关允许成员在本地运行其他模块和 B HTTP 服务，通过 SSH 调用远端模型与录像，无需在本地保存模型权重或视频。默认连接配置、`host.pub` 主机公钥和十路 `bindings.json` 位于 [`remote/`](./remote/README.md)。
+
+1. 成员使用自己的 SSH 私钥（默认 `~/.ssh/id_ed25519`，也可用 `--identity` / `KZ_SSH_IDENTITY` 指定）；新成员仅需把公钥发给 B 负责人授权，无需登记公网 IP。
+2. 服务器地址变更时修改 `remote/endpoint.json` 中的 `host`，端口为 `22222`。
+3. 客户端 `monitor.remote` 固定使用 `StrictHostKeyChecking=yes`、`UserKnownHostsFile=host.pub`、`HostKeyAlias=seat-vision`、`HostKeyAlgorithms=ssh-ed25519`、`PasswordAuthentication=no`、`ForwardAgent=no` 与 `ClearAllForwardings=yes`。
+4. 健康检查必须确认 `site=ECS`、`platform=Linux`、`clips=10`、`runtime=ab-4c6fb1431bd3ec`、`pictures=false`、模型版本及 `bindings.json` 的 SHA256 digest 一致。
+5. 推理结果只接受 `ref/n/seq/media/model/rows` 等字段；包含图像字段、未知字段、缺失座位、非法 confidence/reason 或采样顺序异常的响应一律拒绝。
+
+健康检查示例：
+
+```bash
+python -m monitor.remote \
+  --bindings remote/bindings.json \
+  --endpoint remote/endpoint.json \
+  --host-key remote/host.pub \
+  --identity ~/.ssh/id_ed25519 \
+  --health
+```
+
+服务器端部署脚本与协议源码保存在 [`remote_server/`](./remote_server/README.md)；不得提交模型、视频、私钥、密码或服务器私有凭据。
