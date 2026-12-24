@@ -15,6 +15,18 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/admin/resource/notices',
+    name: 'resource-notices',
+    component: () => import('./views/NoticeReviewView.vue'),
+    meta: {
+      title: '公告核验',
+      module: 'A',
+      roles: ['RESOURCE_ADMIN'],
+      navLabel: '公告核验',
+      navOrder: 8,
+    },
+  },
+  {
     path: '/admin/resource/collection',
     name: 'resource-collection',
     component: () => import('./views/CollectionView.vue'),
