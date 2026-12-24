@@ -1,10 +1,15 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 LOCAL = Path(__file__).resolve().parents[1]
@@ -42,8 +47,27 @@ class LauncherTests(unittest.TestCase):
 
     def test_compose_services(self):
         compose = (ROOT / "deploy/compose/docker-compose.yml").read_text(encoding="utf-8")
-        for key in ("mysql:8.0", "redis:7-alpine", "apache/kafka:3.8.1", ":-13306}:3306", ":-16379}:6379", ":-19092}:9092"):
+        for key in (
+            "mysql:8.0",
+            "redis:7-alpine",
+            "apache/kafka:3.8.1",
+            "127.0.0.1:${LOCAL_MYSQL_PORT:-13306}:3306",
+            "127.0.0.1:${LOCAL_REDIS_PORT:-16379}:6379",
+            "127.0.0.1:${LOCAL_KAFKA_PORT:-19092}:9092",
+        ):
             self.assertIn(key, compose)
+        docker = shutil.which("docker")
+        if docker:
+            result = subprocess.run(
+                [docker, "compose", "-f", str(ROOT / "deploy/compose/docker-compose.yml"), "config"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("host_ip: 127.0.0.1"), 3)
 
     def test_settings_env_defaults(self):
         old_java = os.environ.get("JAVA_HOME")
@@ -60,8 +84,13 @@ class LauncherTests(unittest.TestCase):
                 spec.loader.exec_module(module)
                 self.assertEqual(module.MYSQL_PORT, 14406)
                 self.assertEqual(module.MYSQL_ADMIN_USER, "root")
+                self.assertEqual(module.MYSQL_ADMIN_PASSWORD, "campus_local_root")
                 self.assertEqual(module.REDIS_PORT, 16379)
                 self.assertEqual(module.KAFKA_BOOTSTRAP, "127.0.0.1:19092")
+                with self.assertRaises(RuntimeError):
+                    module.ensure_may_reset(["campus_resource"], False)
+                module.ensure_may_reset([], False)
+                module.ensure_may_reset(["campus_resource"], True)
             finally:
                 if old_java is None:
                     os.environ.pop("JAVA_HOME", None)
@@ -71,6 +100,17 @@ class LauncherTests(unittest.TestCase):
                     os.environ.pop("LOCAL_MYSQL_PORT", None)
                 else:
                     os.environ["LOCAL_MYSQL_PORT"] = old_port
+
+
+    def test_stop_without_owned_instance_does_not_touch_docker(self):
+        with mock.patch.object(run, "status", return_value=None), mock.patch.object(run, "docker") as docker:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.stop()
+        docker.assert_not_called()
+
+    def test_project_name_is_deterministic(self):
+        self.assertTrue(run.PROJECT.startswith("campus-local-"))
+        self.assertEqual(len(run.PROJECT), len("campus-local-") + 8)
 
 
 if __name__ == "__main__":

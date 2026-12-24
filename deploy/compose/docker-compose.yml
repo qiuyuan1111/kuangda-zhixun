@@ -11,7 +11,7 @@ services:
       - --collation-server=utf8mb4_0900_bin
       - --mysqlx=0
     ports:
-      - "${LOCAL_MYSQL_PORT:-13306}:3306"
+      - "127.0.0.1:${LOCAL_MYSQL_PORT:-13306}:3306"
     volumes:
       - campus-local-mysql:/var/lib/mysql
     healthcheck:
@@ -26,7 +26,7 @@ services:
       REDIS_PASSWORD: ${LOCAL_REDIS_PASSWORD:-campus_local_redis}
     command: ["redis-server", "--requirepass", "${LOCAL_REDIS_PASSWORD:-campus_local_redis}", "--save", "", "--appendonly", "no"]
     ports:
-      - "${LOCAL_REDIS_PORT:-16379}:6379"
+      - "127.0.0.1:${LOCAL_REDIS_PORT:-16379}:6379"
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
       interval: 5s
@@ -50,7 +50,7 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_NUM_PARTITIONS: 1
     ports:
-      - "${LOCAL_KAFKA_PORT:-19092}:9092"
+      - "127.0.0.1:${LOCAL_KAFKA_PORT:-19092}:9092"
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list >/dev/null 2>&1"]
       interval: 5s
