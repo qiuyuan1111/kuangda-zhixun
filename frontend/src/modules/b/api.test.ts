@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getHistory, getLatest, seatSummary, type Frame } from './api'
+import { getHistory, getLatest, getReplayAt, seatSummary, type Frame } from './api'
 
 const snapshot: Frame = {
   roomId: 'B2-B204', layoutVersion: 1, cameraId: 'TEST-01', sessionId: '2001',
@@ -36,6 +36,40 @@ describe('B 监测状态', () => {
     expect(seatSummary(frame, false, time).counts).toEqual({
       AVAILABLE: 2, OCCUPIED: 2, RESERVED_BY_ITEM: 1, UNKNOWN: 1,
     })
+  })
+
+  it.each([['B2-B204',110],['TEST-137',137],['TEST-070',70]] as const)('切换教室 %s 后最新帧和历史帧都使用该教室的全部位置', async (id,count) => {
+    const seats = Array.from({length:count}, (_,i) => ({...snapshot.seats[0]!,posId:String(i+1)}))
+    const frame = {...snapshot,roomId:id,seats}
+    const fetchLatest = respond(frame)
+    const latest = await getLatest(undefined,id)
+    expect(fetchLatest.mock.calls[0]?.[0]).toBe('/api/v1/monitor/rooms/'+id+'/states/latest')
+    expect(seatSummary(latest,false,time).counts.AVAILABLE).toBe(count)
+    const fetchHistory = respond({items:[{...frame,source:'REPLAY'}],page:1,pageSize:1,total:20})
+    const result = await getHistory(range,undefined,id)
+    expect(result.frame?.seats).toHaveLength(count)
+    expect(result.frame?.source).toBe('REPLAY')
+    expect(fetchHistory.mock.calls[0]?.[0]).toContain('/api/v1/monitor/rooms/'+id+'/states/history?')
+  })
+
+  it('按索引精确回放时不混用同一时刻的实时帧或其他时间的录像', async () => {
+    const replay = { ...snapshot, source: 'REPLAY' }
+    const page = { items: [snapshot, replay], page: 1, pageSize: 20, total: 2 }
+    const fetcher = respond(page)
+    const found = await getReplayAt(snapshot.roomId, snapshot.captureTime)
+    expect(found.source).toBe('REPLAY')
+    const url = new URL(fetcher.mock.calls[0]![0], 'http://localhost')
+    expect(url.searchParams.get('at')).toBe(snapshot.captureTime)
+    expect(url.searchParams.has('from')).toBe(false)
+    respond(page)
+    await expect(getReplayAt(snapshot.roomId, snapshot.publishTime)).rejects.toThrow('没有对应')
+  })
+
+  it('未识别的状态与非布尔有效标记不作为可用座位展示', async () => {
+    for (const change of [{ state: 'unexpected' }, { valid: 'false' }]) {
+      respond({ ...snapshot, seats: [{ ...snapshot.seats[0], ...change }] })
+      await expect(getLatest()).rejects.toThrow('无法核对')
+    }
   })
 
   it('失效的空闲位置按未知显示，不改变接口数据', () => {
