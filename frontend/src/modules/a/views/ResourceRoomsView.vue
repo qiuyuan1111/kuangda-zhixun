@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { readCatalog, videoBindings } from '../catalog'
+import {fixedRoster, listedText, pairFor, readSchool, schoolIndex, type School} from '../school'
+import { rooms as layouts, shortTime } from '@/studio/context'
 import { ApiError } from '@/api/client'
 import AsyncPanel from '@/components/AsyncPanel.vue'
 import {
@@ -46,7 +49,14 @@ const snapshotVersion = ref('')
 const listTraceId = ref('')
 const page = ref(1)
 const pageSize = ref(20)
-const total = ref(0)
+const video = videoBindings()
+const school = ref<School>()
+const schoolWarning = ref('')
+const selectedPeriod = ref({date:filters.date,slot:filters.slot})
+const lookup=computed(()=>schoolIndex(school.value,selectedPeriod.value.date,selectedPeriod.value.slot))
+const academicRooms=computed(()=>matching.value.filter(row=>lookup.value.get(row.roomId)?.listed))
+type RoomFilter = 'all' | 'available' | 'school'
+const scope = ref<RoomFilter>('all')
 const loading = ref(false)
 const errorMessage = ref('')
 
@@ -88,11 +98,16 @@ const teachingBuildings = computed(() =>
   buildings.value.filter((item) => item.buildingType === 'TEACHING'),
 )
 
-const filteredRooms = computed(() => filterRoomsByKeyword(rooms.value, filters.keyword))
+const matching = computed(() => filterRoomsByKeyword(rooms.value, filters.keyword))
+const availableRooms = computed(() => matching.value.filter(r => r.eligibility === 'AVAILABLE' && !r.temporarilyClosed))
+const filteredRooms = computed(() => scope.value === 'school' ? academicRooms.value :
+  scope.value === 'available' ? availableRooms.value : matching.value)
+const pageRows = computed(() => filteredRooms.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
-const availableCount = computed(
-  () => filteredRooms.value.filter((item) => item.eligibility === 'AVAILABLE').length,
-)
+function selectScope(value: RoomFilter) {
+  scope.value = value
+  page.value = 1
+}
 
 const seatPoints = computed(() => {
   const seats = layoutDetail.value?.seats ?? []
@@ -136,23 +151,27 @@ async function loadRooms() {
   loading.value = true
   errorMessage.value = ''
   try {
-    const result = await listRooms(
-      {
-        date: filters.date,
-        slot: filters.slot,
-        building: filters.building || undefined,
-        page: page.value,
-        pageSize: pageSize.value,
-      },
-      controller.signal,
-    )
-    rooms.value = result.data.items
-    unavailableScopes.value = result.data.unavailableScopes ?? []
-    snapshotVersion.value = result.data.snapshotVersion
-    total.value = result.data.total
-    listTraceId.value = result.envelope.traceId
+    const params = { date: filters.date, slot: filters.slot, building: filters.building || undefined }
+    const selected = pairFor(params.slot)
+    const [result, comparison] = await Promise.all([
+      readCatalog(index => listRooms({ ...params, page: index, pageSize: 100 }, controller.signal)),
+      video.size && selected ? readSchool(video,params.date,selected,controller.signal).catch(()=>null) : undefined
+    ])
+    if (controller.signal.aborted) return
+    selectedPeriod.value = {date:params.date,slot:params.slot}
+    school.value = comparison ?? undefined
+    schoolWarning.value = comparison===null ? '教务名单暂时不可用' : ''
+    rooms.value = fixedRoster(result.items,video)
+    if(scope.value==='school' && !lookup.value.size)scope.value='all'
+    unavailableScopes.value = result.unavailableScopes
+    snapshotVersion.value = result.snapshotVersion
+    listTraceId.value = result.traceId
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(filteredRooms.value.length / pageSize.value)))
   } catch (error) {
-    if (isAbortError(error)) return
+    if (controller.signal.aborted || isAbortError(error)) return
+    rooms.value = []
+    school.value = undefined
+    unavailableScopes.value = []
     errorMessage.value = errorText(error)
   } finally {
     if (listController === controller) {
@@ -171,19 +190,17 @@ function onReset() {
   filters.slot = 'S3'
   filters.building = ''
   filters.keyword = ''
-  page.value = 1
+  selectScope('all')
   loadRooms()
 }
 
 function onPageChange(nextPage: number) {
   page.value = nextPage
-  loadRooms()
 }
 
 function onPageSizeChange(nextSize: number) {
   pageSize.value = nextSize
   page.value = 1
-  loadRooms()
 }
 
 async function loadLayoutByVersion(roomId: string, version?: number) {
@@ -214,7 +231,7 @@ async function loadLayoutByVersion(roomId: string, version?: number) {
 
 async function openRoomDetail(roomIdInput: string) {
   const roomId = normalizeRoomIdInput(roomIdInput)
-  if (!roomId) return
+  if (!roomId || (video.size && !video.has(roomId))) return
   detailController?.abort()
   layoutController?.abort()
   const controller = new AbortController()
@@ -239,7 +256,7 @@ async function openRoomDetail(roomIdInput: string) {
 
   try {
     const [eligResult, historyResult] = await Promise.all([
-      getRoomEligibility(roomId, filters.date, filters.slot, controller.signal),
+      getRoomEligibility(roomId, selectedPeriod.value.date, selectedPeriod.value.slot, controller.signal),
       listRoomLayouts(roomId, controller.signal),
     ])
     eligibilityDetail.value = eligResult.data
@@ -268,8 +285,9 @@ async function openRoomDetail(roomIdInput: string) {
 }
 
 function onDirectLookup() {
-  const target = normalizeRoomIdInput(filters.keyword) || 'B2-B204'
-  openRoomDetail(target)
+  const target = normalizeRoomIdInput(filters.keyword)
+  if (matching.value.length === 1) openRoomDetail(matching.value[0]!.roomId)
+  else if (target && (!video.size || video.has(target))) openRoomDetail(target)
 }
 
 function onLayoutVersionChange(nextVersion: number) {
@@ -338,7 +356,7 @@ async function onSubmitPatchStatus() {
     ])
     eligibilityDetail.value = latestElig.data
     detailTraceId.value = latestElig.envelope.traceId
-    patchSuccessMessage.value = `IF-A-09 已生效（version=${patchRes.data.version}），服务端重判结果：${eligibilityLabel(latestElig.data.eligibility)}（${eligibilityReasonLabel(latestElig.data.reason)}）`
+    patchSuccessMessage.value = `变更已保存，当前${eligibilityLabel(latestElig.data.eligibility)}（${eligibilityReasonLabel(latestElig.data.reason)}）`
   } catch (error) {
     patchErrorMessage.value = errorText(error)
     if (error instanceof ApiError && error.code === 40901) {
@@ -365,14 +383,16 @@ onBeforeUnmount(() => {
   <section class="page-card rooms-page">
     <div class="rooms-header">
       <div>
-        <h1 class="page-title">教室管理与开放资格</h1>
+        <h1 class="page-title">{{ video.size ? '十路教室' : '教室管理' }}</h1>
         <p class="page-subtitle">
-          UI-07 教室管理（RESOURCE_ADMIN，对齐 Frontend_V0.1）：楼宇筛选、开放资格、座位布局与 IF-A-09 启停/临时关闭管理；未定义的基础属性编辑接口按规范暂不开放。
+          <template v-if="video.size">这里只管理已接视频的 {{ video.size }} 间教室。其他教室请查看教务采集。</template>
+          <template v-else>按教学楼与节次查看开放情况，点进教室可查看座位布局或临时关闭教室。</template>
         </p>
       </div>
-      <div class="header-stats">
-        <span class="stat-chip">当前页 <strong>{{ filteredRooms.length }}</strong> 间</span>
-        <span class="stat-chip stat-chip-ok">可自习 <strong>{{ availableCount }}</strong> 间</span>
+      <div class="header-stats" role="group" aria-label="教室范围">
+        <button class="stat-chip" :aria-pressed="scope==='all'" @click="selectScope('all')">{{video.size ? '已绑视频' : '全部教室'}} <strong>{{ matching.length }}</strong></button>
+        <button class="stat-chip" :aria-pressed="scope==='available'" @click="selectScope('available')">{{video.size?'演示开放':'本节可自习'}} <strong>{{ availableRooms.length }}</strong></button>
+        <button v-if="video.size" class="stat-chip" :disabled="!lookup.size" :aria-pressed="scope==='school'" @click="selectScope('school')">教务空闲 <strong>{{ lookup.size ? academicRooms.length : '—' }}</strong></button>
       </div>
     </div>
 
@@ -385,13 +405,13 @@ onBeforeUnmount(() => {
           type="date"
           value-format="YYYY-MM-DD"
           :clearable="false"
-          size="small"
-          style="width: 145px"
+
+          style="width: 148px"
         />
       </div>
       <div class="filter-field">
         <label for="a-slot">节次</label>
-        <el-select id="a-slot" v-model="filters.slot" size="small" style="width: 160px">
+        <el-select id="a-slot" v-model="filters.slot"  style="width: 160px">
           <el-option
             v-for="opt in SLOT_OPTIONS"
             :key="opt.value"
@@ -407,7 +427,7 @@ onBeforeUnmount(() => {
           v-model="filters.building"
           placeholder="全部教学楼"
           clearable
-          size="small"
+
           style="width: 150px"
         >
           <el-option
@@ -419,37 +439,33 @@ onBeforeUnmount(() => {
         </el-select>
       </div>
       <div class="filter-field filter-keyword">
-        <label for="a-keyword">筛选 / 直查</label>
+        <label for="a-keyword">教室搜索</label>
         <el-input
           id="a-keyword"
           v-model="filters.keyword"
           placeholder="输入教室号（如 B2-B204）"
           clearable
-          size="small"
+
           style="width: 210px"
-          @keyup.enter="onDirectLookup"
+          @input="page = 1"
         />
       </div>
       <div class="filter-actions">
-        <el-button type="primary" size="small" @click="onSearch">查询清单</el-button>
-        <el-button size="small" @click="onDirectLookup">
-          直查 {{ normalizeRoomIdInput(filters.keyword) || 'B2-B204' }}
+        <el-button type="primary"  @click="onSearch">查询教室</el-button>
+        <el-button  @click="onDirectLookup" :disabled="!filters.keyword.trim() || (!!video.size && matching.length!==1 && !video.has(normalizeRoomIdInput(filters.keyword)))">
+          打开详情
         </el-button>
-        <el-button size="small" @click="onReset">重置</el-button>
+        <el-button  @click="onReset">重置</el-button>
       </div>
     </form>
 
-    <div v-if="snapshotVersion || listTraceId" class="meta-strip">
-      <span>接口：<code>IF-A-01 GET /api/v1/resource/rooms</code></span>
-      <span v-if="snapshotVersion">快照版本：<code>{{ snapshotVersion }}</code></span>
-      <span v-if="listTraceId">traceId：<code>{{ listTraceId }}</code></span>
-      <span v-if="buildings.length > 0">
-        已载入楼栋：{{ buildings.length }} 栋（教学楼 {{ teachingBuildings.length }} 栋）
-      </span>
+    <div v-if="video.size" class="school-readout">
+      <span v-if="lookup.size">第 {{school?.pair}} 节 · 教务空闲名单采集于 {{shortTime(school?.captured)}}，演示开放按本地公告。</span>
+      <span v-else>{{schoolWarning || '所选日期和节次暂无教务记录'}}，演示开放按本地公告。</span>
+      <router-link to="/admin/resource/collection">查看全部空闲教室 →</router-link>
     </div>
-
     <el-alert
-      v-if="unavailableScopes.length > 0"
+      v-if="!video.size && unavailableScopes.length > 0"
       type="warning"
       show-icon
       :closable="false"
@@ -475,10 +491,11 @@ onBeforeUnmount(() => {
       empty-text="当前筛选条件下暂无教室记录"
       @retry="loadRooms"
     >
-      <el-table :data="filteredRooms" stripe border size="small" style="width: 100%">
-        <el-table-column prop="roomId" label="教室编号" min-width="110">
+      <el-table :data="pageRows"  style="width: 100%">
+        <el-table-column prop="roomId" label="教室编号" min-width="123">
           <template #default="{ row }">
             <strong>{{ row.roomId }}</strong>
+            <small class="clip-id" v-if="video.has(row.roomId)">视频 {{ video.get(row.roomId) }}</small>
           </template>
         </el-table-column>
         <el-table-column label="所属楼栋" min-width="130">
@@ -490,16 +507,27 @@ onBeforeUnmount(() => {
         <el-table-column prop="floor" label="楼层" width="66" align="center">
           <template #default="{ row }">{{ row.floor }}F</template>
         </el-table-column>
-        <el-table-column prop="venueCategory" label="场地类别" min-width="110" />
-        <el-table-column label="自习资格" width="118">
+        <el-table-column v-if="video.size" label="视频布局" width="107">
+          <template #default="{ row }">{{layouts[row.roomId]?.capacity ?? '—'}} 座</template>
+        </el-table-column>
+        <el-table-column v-else prop="venueCategory" label="场地类别" min-width="110" />
+        <el-table-column v-if="video.size" label="教务空闲名单" min-width="126">
           <template #default="{ row }">
-            <el-tag :type="eligibilityTagType(row.eligibility)" size="small" effect="light">
+            <span class="school-tag" :class="{listed:lookup.get(row.roomId)?.listed}">{{listedText(lookup.get(row.roomId))}}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="video.size?'演示开放':'自习资格'" width="118">
+          <template #default="{ row }">
+            <span v-if="video.size" class="chip" :class="{gray:row.eligibility!=='AVAILABLE'||row.temporarilyClosed}">
+              <i class="dot"/>{{ row.eligibility==='AVAILABLE' && !row.temporarilyClosed ? '已开放' : '未开放' }}
+            </span>
+            <el-tag v-else :type="eligibilityTagType(row.eligibility)" size="small" effect="light">
               <span class="status-dot" aria-hidden="true" />
               {{ eligibilityLabel(row.eligibility) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态原因" min-width="140">
+        <el-table-column v-if="!video.size || pageRows.some(row=>row.temporarilyClosed||row.eligibility!=='AVAILABLE')" label="状态原因" min-width="140">
           <template #default="{ row }">
             <span>{{ eligibilityReasonLabel(row.reason) }}</span>
             <el-tag
@@ -513,7 +541,7 @@ onBeforeUnmount(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="公告 / 规则版本" min-width="190">
+        <el-table-column v-if="!video.size" label="公告 / 规则版本" min-width="146">
           <template #default="{ row }">
             <div class="ver-cell">
               <span>公告：{{ row.noticeVersion || '—' }}</span>
@@ -521,7 +549,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="有效时段（Asia/Shanghai）" min-width="190">
+        <el-table-column v-if="!video.size" label="有效时段（Asia/Shanghai）" min-width="146">
           <template #default="{ row }">
             <div v-if="row.validFrom || row.validTo" class="ver-cell">
               <span>起：{{ formatCampusTime(row.validFrom) }}</span>
@@ -533,18 +561,18 @@ onBeforeUnmount(() => {
         <el-table-column label="操作" width="138" fixed="right" align="center">
           <template #default="{ row }">
             <el-button type="primary" link size="small" @click="openRoomDetail(row.roomId)">
-              查看资格与布局
+              查看详情
             </el-button>
           </template>
         </el-table-column>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="filteredRooms.length>10" class="pagination-row">
         <el-pagination
           :current-page="page"
           :page-size="pageSize"
           :page-sizes="[10, 20, 50]"
-          :total="total"
+          :total="filteredRooms.length"
           layout="total, sizes, prev, pager, next"
           background
           small
@@ -554,18 +582,11 @@ onBeforeUnmount(() => {
       </div>
     </AsyncPanel>
 
-    <div v-if="buildings.length > 0" class="building-strip">
-      <span class="muted">楼栋台账（IF-A-12）：</span>
-      <el-tag
-        v-for="b in buildings"
-        :key="b.buildingId"
-        size="small"
-        type="info"
-        effect="plain"
-      >
-        {{ b.buildingName }} · {{ buildingTypeLabel(b.buildingType) }}
-      </el-tag>
-    </div>
+    <details class="muted small">
+      <summary>查看楼栋与查询记录</summary>
+      <p v-for="b in buildings" :key="b.buildingId">{{ b.buildingName }}　{{ buildingTypeLabel(b.buildingType) }}</p>
+      <p>快照 {{snapshotVersion}} · 请求号 {{listTraceId}}</p>
+    </details>
 
     <el-drawer
       v-model="drawerVisible"
@@ -580,7 +601,7 @@ onBeforeUnmount(() => {
         @retry="openRoomDetail(selectedRoomId)"
       >
         <div v-if="eligibilityDetail" class="drawer-section">
-          <h2 class="section-title">单室实时资格校验（IF-A-02）</h2>
+          <h2 class="section-title">教室开放情况</h2>
           <el-descriptions :column="2" border size="small">
             <el-descriptions-item label="教室编号">
               <strong>{{ eligibilityDetail.roomId }}</strong>
@@ -588,7 +609,8 @@ onBeforeUnmount(() => {
             <el-descriptions-item label="日期 / 节次">
               {{ eligibilityDetail.date }} · {{ eligibilityDetail.slot }}（{{ eligibilityDetail.periodPair }}）
             </el-descriptions-item>
-            <el-descriptions-item label="自习资格">
+            <el-descriptions-item v-if="video.size" label="教务空闲名单">{{listedText(lookup.get(selectedRoomId))}}</el-descriptions-item>
+            <el-descriptions-item :label="video.size?'演示开放':'自习资格'">
               <el-tag :type="eligibilityTagType(eligibilityDetail.eligibility)" size="small">
                 <span class="status-dot" aria-hidden="true" />
                 {{ eligibilityLabel(eligibilityDetail.eligibility) }}
@@ -619,12 +641,12 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="eligibilityDetail" class="drawer-section">
-          <h2 class="section-title">教室启停与临时关闭管理（IF-A-09）</h2>
+          <h2 class="section-title">变更开放状态</h2>
           <el-alert
             type="warning"
             :closable="false"
             show-icon
-            title="规则约束（T-037）：解除临时关闭或重新启用后，前端不可直接标为可用，将立即触发 IF-A-02 / IF-A-01 由服务端按楼栋、教室与公告完整重判。"
+            title="恢复开放后，系统将重新核对公告和开放时段。"
             class="posid-alert"
           />
 
@@ -670,7 +692,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="patch-hint muted">
-              提示：IF-A-01 / IF-A-02 冻结响应不返回教室 version，默认 1；如遇 40901 版本冲突可一键同步当前版本后重试。
+              若版本不一致，可同步最新版本后重试。
             </div>
             <div class="patch-actions">
               <el-button
@@ -679,7 +701,7 @@ onBeforeUnmount(() => {
                 :loading="patchSubmitting"
                 native-type="submit"
               >
-                提交状态变更（IF-A-09）
+                保存变更
               </el-button>
               <el-button
                 v-if="patchConflictVersion !== null"
@@ -713,7 +735,7 @@ onBeforeUnmount(() => {
 
         <div class="drawer-section">
           <div class="section-header">
-            <h2 class="section-title">座位布局与版本历史（A-API-15 / IF-A-03）</h2>
+            <h2 class="section-title">座位布局与历史版本</h2>
             <el-select
               v-if="layoutHistory.length > 0"
               :model-value="selectedLayoutVersion"
@@ -734,7 +756,7 @@ onBeforeUnmount(() => {
             type="info"
             :closable="false"
             show-icon
-            title="内部位置标识 posId 仅资源管理员与内部服务可见，学生端严禁展示。"
+            title="点位仅供管理员核对布局。"
             class="posid-alert"
           />
 
@@ -843,6 +865,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.school-readout{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:#51645f;margin:-4px 2px 15px}
+.school-readout a{color:#086654;font-weight:600;text-decoration:none}
+.school-readout a:hover{text-decoration:underline}
+.school-tag{font-size:13px;color:#627471}
+.school-tag.listed{color:#087451;font-weight:600}
+.header-stats .stat-chip:disabled{opacity:.62;cursor:default}
+.rooms-page :deep(.el-table .cell){overflow-wrap:anywhere}
+
 .rooms-page {
   --a-surface-subtle: color-mix(in srgb, var(--c-bg) 70%, var(--c-surface));
   --a-surface-chip: color-mix(in srgb, var(--c-bg) 88%, var(--c-border));
@@ -1024,4 +1054,19 @@ onBeforeUnmount(() => {
 .svg-seat-text {
   fill: var(--c-free);
 }
+
+.rooms-page{padding:0;box-shadow:none;background:transparent;border:none}
+.rooms-page .filter-bar{background:var(--c-surface);border-radius:14px;padding:20px 22px;margin:5px 0 22px;gap:15px}
+.rooms-page .filter-field{gap:7px;font-size:13px}.rooms-page :deep(.el-table){border-radius:12px;border:1px solid var(--line)}
+.rooms-page :deep(.el-table .cell){padding:5px 13px}.rooms-page :deep(.el-table th.el-table__cell){background:#e8f0ed}
+.rooms-page :deep(.el-table tr td:first-child){color:var(--teal)}
+.header-stats .stat-chip{font-size:14px;border-radius:10px;padding:8px 14px;background:var(--c-surface)}
+.header-stats{flex-wrap:wrap}
+.header-stats .stat-chip{cursor:pointer;display:inline-flex;align-items:center;gap:7px;font-weight:500;white-space:nowrap}
+.header-stats .stat-chip:hover{border-color:var(--teal)}
+.header-stats .stat-chip[aria-pressed=true]{background:#086654;color:#fff;border-color:#086654}
+.header-stats strong{font-variant-numeric:tabular-nums}
+.clip-id{display:block;line-height:1.3;font-size:12px;color:#54736a}
+.rooms-page details{overflow-wrap:anywhere;margin-top:20px}
+summary{cursor:pointer} @media(max-width:760px){.rooms-page .filter-bar{padding:14px;gap:10px}.header-stats{margin-bottom:8px}.rooms-header{gap:0}.rooms-page .filter-actions{flex-wrap:wrap}}
 </style>
