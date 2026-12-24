@@ -40,17 +40,44 @@ def status():
 
 
 def running(pid: int) -> bool:
-    import ctypes
+    if os.name == "nt":
+        import ctypes
 
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    handle = kernel.OpenProcess(0x00100000, False, pid)
-    if not handle:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            return False
+        try:
+            return kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 258
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def parse_java_major(output: str) -> int | None:
+    import re
+
+    match = re.search(r'version "([0-9]+)', output)
+    return int(match.group(1)) if match else None
+
+
+def java_version_ok(java_home: str) -> bool:
+    executable = Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")
+    if not executable.is_file():
         return False
     try:
-        return kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 258
-    finally:
-        kernel.CloseHandle(ctypes.c_void_p(handle))
+        result = sp.run([str(executable), "-version"], capture_output=True, text=True, timeout=10)
+    except (OSError, sp.TimeoutExpired):
+        return False
+    major = parse_java_major((result.stderr or "") + (result.stdout or ""))
+    return major is not None and major == 21
 
 
 def docker(*args: str) -> int:
@@ -102,9 +129,9 @@ def cloud_health() -> None:
 
 
 def build() -> None:
-    java_home = os.environ.get("JAVA_HOME")
-    if not java_home or not (Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")).is_file():
-        raise RuntimeError("请安装 JDK 21 并设置 JAVA_HOME。")
+    java_home = os.environ.get("JAVA_HOME", "")
+    if not java_home or not java_version_ok(java_home):
+        raise RuntimeError("请安装 JDK 21 并设置 JAVA_HOME（当前版本不符合要求）。")
     mvn = shutil.which("mvn")
     npm = shutil.which("npm")
     services = ["governance-service", "search-service", "seatmap-service", "resource-service"]
