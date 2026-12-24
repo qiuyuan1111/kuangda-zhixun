@@ -115,6 +115,8 @@ export const SLOT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'S8', label: 'S8（第 7-8 节）' },
   { value: 'S9', label: 'S9（第 9-10 节）' },
   { value: 'S10', label: 'S10（第 9-10 节）' },
+  { value: 'S11', label: 'S11（第 11-12 节）' },
+  { value: 'S12', label: 'S12（第 11-12 节）' },
 ]
 
 /** 返回校园当地时区（Asia/Shanghai）的当日 YYYY-MM-DD 日期字符串。 */

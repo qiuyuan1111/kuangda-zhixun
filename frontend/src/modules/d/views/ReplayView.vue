@@ -1,14 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import AsyncPanel from '@/components/AsyncPanel.vue'
-import SourceBadge from '@/components/SourceBadge.vue'
+import { hasLauncher,classroom,rooms,videoRooms as roomIds,archiveFor,mediaClock,shortTime,type ArchivePoint } from '@/studio/context'
+import Glyph from '@/studio/Glyph.vue'
 import { ApiError } from '@/api/client'
 import { fetchReplay, type ReplayData } from '../api'
 import {
-  DISPLAY_STATE_ORDER,
   campusDateTime,
-  displayStateMeta,
   formatDateTime,
   normalizeReplayAt,
 } from '../rules'
@@ -16,17 +14,17 @@ import SeatMapSvg from './SeatMapSvg.vue'
 
 const route = useRoute()
 
-const roomId = ref(typeof route.query.roomId === 'string' ? route.query.roomId : 'B2-B204')
-const at = ref(
-  typeof route.query.at === 'string' && normalizeReplayAt(route.query.at)
-    ? route.query.at
-    : campusDateTime(),
-)
+const roomId = ref(typeof route.query.roomId === 'string' ? route.query.roomId : classroom.archive?.[0]?.room ?? roomIds[0] ?? 'B2-B204')
+const at = ref('')
+const points=ref<ArchivePoint[]>([])
+const index=computed(()=>points.value.findIndex(p=>p.at===at.value))
 const loading = ref(false)
 const errorMessage = ref('')
 const replay = ref<ReplayData | null>(null)
 
 let abort: AbortController | null = null
+let refresh: number | undefined
+let requestId=0
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -52,7 +50,7 @@ async function queryReplay() {
   }
   const normalizedAt = normalizeReplayAt(at.value)
   if (!normalizedAt) {
-    errorMessage.value = '请填写带时区的 ISO 历史时点，例如 2026-12-22T08:30:00+08:00'
+    errorMessage.value = '请填写有效的北京时间'
     replay.value = null
     return
   }
@@ -64,8 +62,10 @@ async function queryReplay() {
   try {
     const result = await fetchReplay(targetRoom, normalizedAt, { signal: controller.signal })
     if (controller.signal.aborted) return
+    if (result.data.source !== 'REPLAY' || result.data.roomId !== targetRoom) throw new Error('回放数据与选中的教室不匹配')
     replay.value = result.data
   } catch (error) {
+    if (controller.signal.aborted) return
     if (error instanceof DOMException && error.name === 'AbortError') return
     replay.value = null
     errorMessage.value = errorText(error)
@@ -77,170 +77,86 @@ async function queryReplay() {
   }
 }
 
+function reset() {
+  abortRequest()
+  loading.value = false
+  errorMessage.value = ''
+  replay.value = null
+}
+async function changeRoom(requested?:string) {
+  window.clearTimeout(refresh)
+  const id=++requestId
+  reset()
+  points.value=[]
+  at.value=''
+  const room=roomId.value
+  try {
+    const data=await archiveFor(room)
+    if(id!==requestId || room!==roomId.value)return
+    points.value=data
+    const match = requested ? data.find(p => Date.parse(p.at) === Date.parse(requested)) : data[0]
+    at.value = match?.at ?? ''
+    if (requested && !match) {
+      // Never silently substitute the first frame for a deep link to another timestamp.
+      at.value = ''
+      errorMessage.value = '回放索引中没有所选时刻，请刷新或重新选择。'
+      return
+    }
+    if(!at.value){
+      errorMessage.value='该教室暂时没有回放记录，生成后将自动显示。'
+      if (roomIds.includes(room)) refresh=window.setTimeout(()=>void changeRoom(requested),8000)
+      return
+    }
+    await queryReplay()
+  } catch {if(id===requestId)errorMessage.value='未能载入录像索引，请稍后刷新。'}
+}
+function shift(step:number) {
+  const point=points.value[index.value+step]
+  if(!point || loading.value)return
+  at.value=point.at
+  void queryReplay()
+}
 onMounted(() => {
-  if (route.query.roomId || route.query.at) void queryReplay()
+  const requested = typeof route.query.at === 'string' ? route.query.at : undefined
+  if (hasLauncher) {
+    void changeRoom(requested)
+    return
+  }
+  // The standard D endpoint supports an exact timestamp without a local replay index.
+  at.value = requested ?? campusDateTime()
+  if (requested || route.query.roomId) void queryReplay()
 })
-
-onBeforeUnmount(abortRequest)
+onBeforeUnmount(()=>{requestId++;window.clearTimeout(refresh);abortRequest()})
 </script>
-
 <template>
-  <div class="replay-page">
-    <div class="page-card">
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">历史回放</h1>
-          <p class="page-subtitle">
-            UI-22 管理员历史回放：按精确历史时点查询 IF-D-03，只读展示历史布局与四态，不建立 SSE 连接、不影响实时状态。
-          </p>
+  <div class="split topline">
+    <div><h1>历史回放</h1><p v-if="roomIds.length" class="muted subtitle">从录像中每 30 秒取一帧，查看当时的座位状态</p></div><span class="chip warm"><Glyph name="Clock" :size="15"/>回放不影响当前座位</span>
+  </div>
+  <div class="panel padded stack">
+    <form class="row" @submit.prevent="queryReplay">
+      <select aria-label="回放教室" v-if="roomIds.length" v-model="roomId" @change="changeRoom()"><option v-for="id in roomIds" :key="id" :value="id">{{id}}{{rooms[id]?.clip ? ' · '+rooms[id]?.clip : ''}}</option></select>
+      <input v-else v-model="roomId" @input="reset" aria-label="教室编号" required/>
+      <select v-if="hasLauncher" aria-label="回放时刻" :disabled="!points.length" v-model="at" @change="reset(); queryReplay()" required>
+        <option v-if="!points.length" value="">等待回放数据</option>
+        <option v-for="p in points" :key="p.at" :value="p.at">{{p.ref}} · 视频 {{mediaClock(p.media)}}</option>
+      </select>
+      <label v-else>历史时点
+        <input v-model="at" @input="reset" aria-label="历史时点" placeholder="YYYY-MM-DDTHH:mm:ss+08:00" required />
+      </label>
+      <button v-if="!hasLauncher || points.length" class="btn primary" :disabled="loading">查看回放</button>
+      <button v-else type="button" class="btn compact" @click="changeRoom()">刷新回放</button>
+      <span v-if="classroom.start && points.length" class="muted">第 {{index+1}} / {{points.length}} 帧　·　服务器取帧时间 {{shortTime(at)}}（北京时间）</span>
+    </form>
+    <div class="blank" v-if="loading||!replay">{{loading?'正在获取回放…':errorMessage||'选择时间后查看回放'}}</div>
+    <section v-else>
+      <div class="split bar"><h2>{{replay.roomId}}　<span class="muted">{{points[index] ? '视频 '+mediaClock(points[index]!.media) : formatDateTime(replay.at)}} · 回放</span></h2>
+        <div v-if="points.length" class="flex">
+          <button class="btn compact" @click="shift(-1)" :disabled="index<=0 || loading">上一帧</button>
+          <button class="btn compact" @click="shift(1)" :disabled="index>=points.length-1 || loading">下一帧</button>
         </div>
-        <el-tag size="small" type="warning">只读 · 历史隔离</el-tag>
       </div>
-
-      <div class="query-bar">
-        <label class="field-label" for="replay-room">教室</label>
-        <el-input
-          id="replay-room"
-          v-model="roomId"
-          size="small"
-          placeholder="B2-B204"
-          style="width: 150px"
-          @keyup.enter="queryReplay"
-        />
-        <label class="field-label" for="replay-at">历史时点</label>
-        <el-input
-          id="replay-at"
-          v-model="at"
-          size="small"
-          placeholder="YYYY-MM-DDTHH:mm:ss+08:00"
-          style="width: 260px"
-          @keyup.enter="queryReplay"
-        />
-        <el-button type="primary" size="small" :loading="loading" @click="queryReplay">
-          查询回放
-        </el-button>
-      </div>
-
-      <el-alert
-        v-if="errorMessage"
-        type="error"
-        :title="errorMessage"
-        :closable="false"
-        show-icon
-        class="notice"
-      />
-
-      <AsyncPanel :loading="loading" :error="''">
-        <template v-if="replay">
-          <div class="replay-banner" role="status">
-            <el-tag type="warning" effect="dark" size="small">{{ replay.source }}</el-tag>
-            <strong>{{ replay.replayBanner }}</strong>
-            <span class="muted">历史回放只读，仅使用当时布局，与实时座位状态完全隔离。</span>
-          </div>
-
-          <div class="meta-row">
-            <el-tag size="small" type="info">教室 {{ replay.roomId }}</el-tag>
-            <el-tag size="small" type="info">布局版本 v{{ replay.layoutVersion }}</el-tag>
-            <el-tag size="small" type="info">历史时点 {{ formatDateTime(replay.at) }}</el-tag>
-            <SourceBadge :source="replay.source" />
-          </div>
-
-          <div class="legend" aria-label="四态图例">
-            <div v-for="state in DISPLAY_STATE_ORDER" :key="state" class="legend-item">
-              <span
-                class="legend-chip"
-                :style="{
-                  borderColor: displayStateMeta(state).color,
-                  color: displayStateMeta(state).color,
-                }"
-              >
-                {{ displayStateMeta(state).icon }}
-              </span>
-              <span>{{ displayStateMeta(state).label }}</span>
-            </div>
-            <span class="muted">仅历史只读展示，不提供反馈入口与实时操作</span>
-          </div>
-
-          <SeatMapSvg :seats="replay.seats" :interactive="false" />
-        </template>
-        <el-empty v-else description="请输入教室与带时区的历史时点，查询历史回放记录" />
-      </AsyncPanel>
-    </div>
+      <SeatMapSvg :seats="replay.seats" replay/>
+    </section>
   </div>
 </template>
-
-<style scoped>
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.query-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-.field-label {
-  font-size: 13px;
-  color: var(--c-muted);
-}
-.notice {
-  margin-bottom: 12px;
-}
-.replay-banner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  border: 1px solid #f0d7a8;
-  border-radius: var(--radius);
-  background: #fff7e6;
-  color: #7a4a00;
-  font-size: 13px;
-}
-.meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  align-items: center;
-  padding: 10px 12px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius);
-  background: #fbfcfe;
-  margin-bottom: 14px;
-  font-size: 13px;
-}
-.legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.legend-chip {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 2px solid currentColor;
-  border-radius: 6px;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.7);
-}
-@media (max-width: 720px) {
-  .page-head {
-    flex-direction: column;
-  }
-}
-</style>
+<style scoped>.subtitle{margin:5px 0 0} section{width:100%;max-width:895px;margin:auto;min-width:0}.bar{margin:9px 0 20px}.stack{grid-template-columns:minmax(0,1fr)}</style>

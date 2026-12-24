@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AsyncPanel from '@/components/AsyncPanel.vue'
+import CampusArt from '../components/CampusArt.vue'
+import Glyph from '@/studio/Glyph.vue'
+import { buildingName, slotText, rooms, videoRooms } from '@/studio/context'
 import RoomCard from '../components/RoomCard.vue'
 import {
   isSortOption,
   searchRooms,
   SLOT_OPTIONS,
-  SORT_OPTIONS,
   todayInCampus,
   type RoomItem,
   type SortOption,
@@ -28,6 +29,8 @@ import {
 const route = useRoute()
 const router = useRouter()
 
+const grid = ref(true)
+const buildings = [...new Set(Object.keys(rooms).map(k => k.split('-')[0]!))]
 const PAGE_SIZE = 20
 
 function queryString(value: unknown): string {
@@ -42,7 +45,7 @@ function initialMinFree(): number {
 
 const date = ref(queryString(route.query.date) || todayInCampus())
 const slot = ref(
-  /^S([1-9]|1[0-2])$/.test(queryString(route.query.slot)) ? queryString(route.query.slot) : 'S1',
+  /^S([1-9]|1[0-2])$/.test(queryString(route.query.slot)) ? queryString(route.query.slot) : 'S3',
 )
 const building = ref(queryString(route.query.building))
 const minFree = ref<number>(initialMinFree())
@@ -100,6 +103,9 @@ async function load() {
     minFree: minFree.value,
   })
   if (invalid) {
+    controller?.abort()
+    controller = null
+    loading.value = false
     errorMessage.value = invalid
     items.value = []
     total.value = 0
@@ -170,7 +176,7 @@ function onSearch() {
 
 function onReset() {
   date.value = todayInCampus()
-  slot.value = 'S1'
+  slot.value = 'S3'
   building.value = ''
   minFree.value = 0
   sort.value = 'FREE_DESC'
@@ -184,230 +190,79 @@ function onPageChange(next: number) {
 }
 
 function onOpenRoom(room: RoomItem) {
-  if (!isRecommendable(room)) return
+  if (conditionsChanged.value || loading.value || !isRecommendable(room)) return
   const conditions = resultConditions.value
   if (!conditions) return
   router.push(seatMapPathForConditions(room.roomId, conditions))
 }
 
-onMounted(load)
+let refreshTimer: number
+onMounted(() => {
+  void load()
+  refreshTimer = window.setInterval(() => {
+    if (!document.hidden && !loading.value && !conditionsChanged.value && !errorMessage.value) void load()
+  }, 30000)
+})
 onBeforeUnmount(() => {
+  window.clearInterval(refreshTimer)
   controller?.abort()
   controller = null
 })
 </script>
-
 <template>
-  <div class="search-page">
-    <div class="page-card">
-      <h1 class="page-title">寻座首页</h1>
-      <p class="page-subtitle">
-        按日期、时段、楼宇与最低空座筛选可用教室，调用 IF-C-01 候选教室查询；仅展示资格可用教室，未知空座不按 0 处理，过期数据不推荐。
-      </p>
-
-      <form class="filter-form" aria-label="候选教室筛选" @submit.prevent="onSearch">
-        <div class="filter-field">
-          <label class="filter-label" for="c-date">日期</label>
-          <el-date-picker
-            id="c-date"
-            v-model="date"
-            type="date"
-            value-format="YYYY-MM-DD"
-            format="YYYY-MM-DD"
-            placeholder="选择日期"
-            :clearable="false"
-            style="width: 100%"
-          />
-        </div>
-        <div class="filter-field">
-          <label class="filter-label" for="c-slot">时段</label>
-          <el-select id="c-slot" v-model="slot" style="width: 100%">
-            <el-option
-              v-for="item in SLOT_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </div>
-        <div class="filter-field">
-          <label class="filter-label" for="c-building">楼宇（楼栋编号）</label>
-          <el-input
-            id="c-building"
-            v-model="building"
-            maxlength="16"
-            clearable
-            placeholder="如 B2，留空为全部楼宇"
-          />
-        </div>
-        <div class="filter-field">
-          <label class="filter-label" for="c-minfree">最低空座</label>
-          <el-input-number
-            id="c-minfree"
-            v-model="minFree"
-            :min="0"
-            :max="200"
-            :step="1"
-            :precision="0"
-            controls-position="right"
-            style="width: 100%"
-          />
-        </div>
-        <div class="filter-field">
-          <label class="filter-label" for="c-sort">排序</label>
-          <el-select id="c-sort" v-model="sort" style="width: 100%">
-            <el-option
-              v-for="item in SORT_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </div>
-        <div class="filter-actions">
-          <el-button type="primary" native-type="submit" :loading="loading">查询候选</el-button>
-          <el-button :disabled="loading" @click="onReset">重置</el-button>
-        </div>
-      </form>
-
-      <section
-        v-if="!loading && !errorMessage && unavailableScopes.length > 0"
-        class="scope-panel"
-        aria-label="当前不可用范围"
-      >
-        <el-alert
-          type="warning"
-          :closable="false"
-          show-icon
-          title="当前不可用范围（来源数据不可用，不代表 0 空座）"
-        >
-          <ul class="scope-list">
-            <li v-for="(scope, index) in unavailableScopes" :key="index">
-              {{ describeUnavailableScope(scope) }}
-            </li>
-          </ul>
-        </el-alert>
-      </section>
-
-      <el-alert
-        v-if="conditionsChanged && resultConditions"
-        type="warning"
-        :closable="false"
-        show-icon
-        class="dirty-notice"
-        :title="`筛选条件已修改，当前仍展示 ${resultConditions.date} ${resultConditions.slot} 的上次查询结果；请点击“查询候选”更新。点击卡片只会按该结果对应的日期与时段进入座位分布。`"
-      />
-
-      <div v-if="searched && !loading && !errorMessage" class="result-summary">
-        <div>
-          <strong>共 {{ total }} 间候选教室</strong>
-          <span v-if="resultConditions" class="muted">
-            （结果条件：{{ resultConditions.date }} {{ resultConditions.slot }} · 第
-            {{ resultConditions.page }} 页 · 每页 {{ PAGE_SIZE }} 间）
-          </span>
-        </div>
-        <div class="muted sort-rule">排序依据：{{ sortRule }}</div>
-      </div>
-
-      <AsyncPanel
-        :loading="loading"
-        :error="errorMessage"
-        :empty="isEmpty"
-        :empty-text="emptyText"
-        @retry="load"
-      >
-        <div class="room-list">
-          <RoomCard
-            v-for="room in items"
-            :key="room.roomId"
-            :room="room"
-            @open="onOpenRoom(room)"
-          />
-        </div>
-        <div v-if="hasPagination" class="pager">
-          <el-pagination
-            layout="total, prev, pager, next"
-            :total="total"
-            :page-size="PAGE_SIZE"
-            :current-page="page"
-            :disabled="loading"
-            @current-change="onPageChange"
-          />
-        </div>
-      </AsyncPanel>
+  <section class="hero">
+    <CampusArt class="campus"/>
+    <div class="hello">
+      <span class="campus-label"><Glyph name="Location" :size="16"/> 中国矿业大学 · 南湖校区</span>
+      <h1>今天，去哪里自习？</h1>
+      <p>{{ videoRooms.length ? '在 ' + videoRooms.length + ' 间演示教室中查找空座。' : '按时间和教学楼查找开放教室，查看可推荐的空座。' }}</p>
+    </div>
+  </section>
+  <form class="filters panel" @submit.prevent="onSearch">
+    <label><span><Glyph name="Calendar" :size="16"/>自习日期</span><input type="date" v-model="date" required aria-label="自习日期"></label>
+    <label><span><Glyph name="Clock" :size="16"/>节次</span><select v-model="slot" aria-label="节次"><option v-for="s in SLOT_OPTIONS" :key="s.value" :value="s.value">{{slotText(s.value)}}</option></select></label>
+    <label><span><Glyph name="OfficeBuilding" :size="16"/>教学楼</span>
+      <select v-if="buildings.length" v-model="building" aria-label="教学楼"><option value="">全部教学楼</option><option v-for="b in buildings" :key="b" :value="b">{{buildingName(b)}}</option></select>
+      <input v-else v-model.trim="building" placeholder="全部教学楼" maxlength="16"/>
+    </label>
+    <label><span><Glyph name="User" :size="16"/>最少空座</span><input type="number" min="0" max="200" step="1" required v-model.number="minFree" aria-label="最少空座"/></label>
+    <button class="btn primary" :disabled="loading"><Glyph name="Search"/>查找教室</button>
+  </form>
+  <div class="split result-head">
+    <div class="flex"><h2>{{ videoRooms.length ? '演示教室' : '开放教室' }}</h2><span v-if="searched && !errorMessage" class="number">{{total}}</span>
+      <button type="button" aria-label="刷新结果" class="icon" @click="onSearch" :disabled="loading"><Glyph name="Refresh" :size="17"/></button>
+    </div>
+    <div class="flex">
+      <select class="sort" v-model="sort" @change="onSearch" aria-label="教室排序"><option value="FREE_DESC">空座多优先</option><option value="LOCATION_ASC">按楼栋排序</option></select>
+      <div class="seg"><button aria-label="网格" :class="{selected:grid}" @click="grid=true"><Glyph name="Grid" :size="16"/></button><button aria-label="列表" :class="{selected:!grid}" @click="grid=false"><Glyph name="List" :size="16"/></button></div>
     </div>
   </div>
+  <p class="notice" v-if="conditionsChanged && !errorMessage">筛选条件已更改，点击“查找教室”后查看新的座位分布。</p>
+  <div v-for="u in unavailableScopes" :key="describeUnavailableScope(u)" class="alert">{{describeUnavailableScope(u)}}</div>
+  <div v-if="errorMessage" class="panel blank">{{errorMessage}}<button class="btn" @click="onReset">恢复默认查询</button></div>
+  <div v-else-if="!searched || (loading && !items.length)" class="blank">正在查询开放教室…</div>
+  <div v-else-if="isEmpty" class="panel blank"><Glyph name="Search" :size="28"/>{{emptyText}}<button class="btn" @click="onReset">重置筛选</button></div>
+  <div v-else class="results" :data-sort-rule="sortRule" :class="{list:!grid}" :aria-busy="loading">
+    <RoomCard v-for="room in items" :key="room.roomId" :room="room" :compact="!grid" :disabled="conditionsChanged || loading" @open="onOpenRoom(room)"/>
+  </div>
+  <el-pagination v-if="hasPagination" :page-size="PAGE_SIZE" :current-page="page" :total="total" :disabled="loading || conditionsChanged" @current-change="onPageChange" layout="prev, pager, next"/>
 </template>
-
 <style scoped>
-.filter-form {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
-  align-items: end;
-  margin-bottom: 16px;
-}
-.filter-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.filter-label {
-  font-size: 13px;
-  color: var(--c-text);
-  font-weight: 600;
-}
-.filter-actions {
-  grid-column: 1 / -1;
-  display: flex;
-  gap: 8px;
-}
-.scope-panel {
-  margin-bottom: 14px;
-}
-.dirty-notice {
-  margin-bottom: 12px;
-}
-.scope-list {
-  margin: 4px 0 0;
-  padding-left: 18px;
-  font-size: 13px;
-}
-.result-summary {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  border-radius: var(--radius);
-  background: #f7f9fc;
-  border: 1px solid var(--c-border);
-  font-size: 14px;
-}
-.sort-rule {
-  font-size: 12px;
-}
-.room-list {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
-}
-.pager {
-  margin-top: 14px;
-  display: flex;
-  justify-content: flex-end;
-}
-@media (max-width: 860px) {
-  .filter-form {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 520px) {
-  .filter-form {
-    grid-template-columns: 1fr;
-  }
-}
+.hero{position:relative;isolation:isolate;overflow:hidden;border-radius:20px;background:linear-gradient(100deg,#d9f0e5,#e5f2e6 50%,#d8ede2);height:218px}
+.campus{position:absolute;right:0;bottom:0;width:56%;height:auto;z-index:-1}
+.hello{padding:35px 4%}.campus-label{display:flex;align-items:center;gap:6px;color:#336c5e;font-size:13px;font-weight:600}
+.hello h1{color:#123e34;font-size:clamp(28px,3vw,40px);font-weight:750;margin:13px 0 7px;letter-spacing:-1px}
+.hello p{color:#506e66;font-size:15px}
+.filters{position:relative;margin:-25px 24px 0;box-shadow:0 6px 22px #23483b09;display:grid;grid-template-columns:1.24fr .86fr 1.06fr .86fr auto;align-items:center;padding:19px 24px 18px}
+.filters label{display:grid;gap:4px;padding:0 24px;border-left:1px solid var(--line);min-width:0}
+.filters label:first-child{padding-left:0;border:0}.filters span{display:flex;align-items:center;gap:6px;color:#60766d;font-size:12px}
+.filters input,.filters select,.sort{border:none;outline:0;box-shadow:none;background:transparent;width:100%;padding:0 2px 0 0;cursor:pointer;height:26px;color:var(--ink);font-size:15px;font-weight:600}
+.filters label:focus-within span{color:var(--teal);font-weight:600}.filters .btn{padding:15px 30px;font-size:15px;font-weight:600}.sort{width:auto;font-weight:500;font-size:14px;color:#4a635c}
+.result-head{margin:31px 0 16px}.result-head h2{font-size:21px}.seg button{padding:6px 8px}.number{font-size:13px;font-weight:700;background:#e0eee8;color:var(--teal);padding:2px 9px;border-radius:8px}
+.icon{display:grid;place-items:center;background:transparent;color:var(--muted);padding:4px}
+.notice{padding:10px 16px;background:#fff4dc;border-radius:9px;margin-bottom:16px;color:#844e13}
+.results{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.results.list{grid-template-columns:1fr;gap:10px}
+@media(max-width:995px){.filters{margin:-15px 12px 0;padding:16px}.filters label{padding:0 12px}.filters .btn{padding:14px}.results{grid-template-columns:repeat(2,minmax(0,1fr))}.hero{height:182px}.hello{padding-top:28px}}
+@media(max-width:760px){.hero{height:175px}.campus{width:73%}.hello{padding:18px}.hello p{display:none}.filters{margin:10px 0 0;grid-template-columns:1fr 1fr;gap:12px 14px;padding:15px}.filters label{padding:0 0 6px;border:0;border-bottom:1px solid var(--line)}.filters .btn{grid-column:span 2;padding:11px}.hello h1{font-size:24px;margin-top:6px}.result-head{margin:22px 0 12px}.result-head h2{font-size:18px}.result-head .flex{gap:6px}.results{gap:12px}}
+@media(max-width:560px){.hero{height:165px}.campus{width:87%}.results{grid-template-columns:1fr}.campus-label{font-size:11px}.sort{font-size:12px}.filters input,.filters select{font-size:14px}.seg button{padding:5px}.icon{display:none}}
 </style>
