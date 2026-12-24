@@ -14,10 +14,11 @@ COMPUTE = "ECS" if LIVE else "RECORDED"
 MYSQL_HOST = os.environ.get("LOCAL_MYSQL_HOST", "127.0.0.1")
 MYSQL_PORT = int(os.environ.get("LOCAL_MYSQL_PORT", "13306"))
 MYSQL_ADMIN_USER = os.environ.get("LOCAL_MYSQL_ADMIN_USER", "root")
-MYSQL_ADMIN_PASSWORD = os.environ.get("LOCAL_MYSQL_ADMIN_PASSWORD", "campus_local_root")
+MYSQL_ADMIN_PASSWORD = os.environ.get("LOCAL_MYSQL_ROOT_PASSWORD", "campus_local_root")
 REDIS_PORT = int(os.environ.get("LOCAL_REDIS_PORT", "16379"))
 REDIS_PASSWORD = os.environ.get("LOCAL_REDIS_PASSWORD", "campus_local_redis")
-KAFKA_BOOTSTRAP = os.environ.get("LOCAL_KAFKA_BOOTSTRAP", "127.0.0.1:19092")
+KAFKA_PORT = int(os.environ.get("LOCAL_KAFKA_PORT", "19092"))
+KAFKA_BOOTSTRAP = os.environ.get("LOCAL_KAFKA_BOOTSTRAP", f"127.0.0.1:{KAFKA_PORT}")
 
 
 def _java():
@@ -39,6 +40,13 @@ def identity() -> Path:
     if not value and (HERE / "identity-path.txt").is_file():
         value = (HERE / "identity-path.txt").read_text(encoding="utf-8-sig").strip().strip('"')
     return Path(os.path.expandvars(value)).expanduser().resolve() if value else (Path.home() / ".ssh" / "id_ed25519")
+
+
+def ensure_may_reset(existing: list[str], allow_reset: bool) -> None:
+    if existing and not allow_reset:
+        raise RuntimeError(
+            "检测到已有联调数据库 " + ",".join(existing) + "；请先执行 python deploy/local/run.py reset 清空后再启动。"
+        )
 
 
 def check() -> None:

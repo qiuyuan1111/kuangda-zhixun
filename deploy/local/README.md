@@ -4,7 +4,7 @@
 
 ## 前置条件
 
-> 主要支持 Windows 10/11 + Docker Desktop；Linux/macOS 使用相同 Python/Docker 逻辑，命令中 `.venv\Scripts\` 替换为 `.venv/bin/`。
+> 当前仅支持 Windows 10/11 + Docker Desktop；Linux/macOS 尚未验证，`stack.py`/`units.py` 使用了 Windows 专用进程参数。
 
 - Docker Desktop / Docker Engine（提供 MySQL、Redis、Kafka）
 - JDK 21，并设置 `JAVA_HOME`
@@ -65,8 +65,8 @@ python -m unittest discover -s deploy/local/tests -p "test_*.py" -v
 | `KZ_SSH_IDENTITY` | `~/.ssh/id_ed25519` | 成员自己的 SSH 私钥路径 |
 | `LOCAL_MYSQL_PORT` | `13306` | 本地 MySQL 映射端口 |
 | `LOCAL_REDIS_PORT` | `16379` | 本地 Redis 映射端口 |
-| `LOCAL_KAFKA_PORT` | `19092` | 本地 Kafka 映射端口 |
-| `LOCAL_MYSQL_ROOT_PASSWORD` | `campus_local_root` | 本地 Compose MySQL 密码 |
+| `LOCAL_KAFKA_PORT` | `19092` | 本地 Kafka 映射端口；未指定 `LOCAL_KAFKA_BOOTSTRAP` 时客户端自动使用 `127.0.0.1:<port>` |
+| `LOCAL_MYSQL_ROOT_PASSWORD` | `campus_local_root` | 本地 Compose MySQL root 密码（客户端与管理端统一使用） |
 | `LOCAL_REDIS_PASSWORD` | `campus_local_redis` | 本地 Compose Redis 密码 |
 
 ## 说明
@@ -74,4 +74,5 @@ python -m unittest discover -s deploy/local/tests -p "test_*.py" -v
 - 所有联调状态、日志写入 `deploy/local/.state/` 与本地忽略文件，不提交 Git。
 - 云端推理只返回座位级结果，不返回或保存图像。
 - 运行日志可查看 `deploy/local/.state/run.log`。
+- 教务实时刷新脚本（`school/login.py`、`refresh.py` 与 Playwright 依赖）未随仓库提供；本地 `/local/school` 仅展示仓库内预置的可用性 JSON。
 - 如 Docker 未启动、SSH 私钥未授权或 B 服务配置错误，`run.py` 会在启动阶段直接报错退出，不会使用模拟数据替代真实云端识别。

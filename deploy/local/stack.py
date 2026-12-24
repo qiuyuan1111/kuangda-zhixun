@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pymysql.constants import CLIENT
 if not __debug__: raise RuntimeError("Run with assertions enabled")
 here=Path(__file__).resolve().parent
-from settings import JAVA,MODE,check,ROOT as repo,MYSQL_PORT,MYSQL_ADMIN_USER,MYSQL_ADMIN_PASSWORD,REDIS_PORT,REDIS_PASSWORD,KAFKA_BOOTSTRAP
+from settings import JAVA,MODE,check,ensure_may_reset,ROOT as repo,MYSQL_PORT,MYSQL_ADMIN_USER,MYSQL_ADMIN_PASSWORD,REDIS_PORT,REDIS_PASSWORD,KAFKA_BOOTSTRAP
 check()
 svc=repo/'services/monitor-service'
 sys.path.insert(0,str(svc))
@@ -233,11 +233,18 @@ def run_local(tmp):
                     raise
                 time.sleep(0.5)
         assert admin is not None, "MySQL 未就绪，请先运行 docker compose up -d"
+        schemas = ["campus_resource", "campus_monitor", "campus_search", "campus_seatmap", "campus_governance"]
         with admin.cursor() as c:
             c.execute("SELECT VERSION()")
             ver = c.fetchone()[0]
             assert ver.startswith("8.")
-            for schema in ("campus_resource", "campus_monitor", "campus_search", "campus_seatmap", "campus_governance"):
+            c.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA")
+            existing = sorted({row[0] for row in c.fetchall()} & set(schemas))
+            allow_reset = os.environ.get("LOCAL_ALLOW_RESET") == "1"
+            ensure_may_reset(existing, allow_reset)
+            if not existing and not allow_reset:
+                pass
+            for schema in schemas:
                 c.execute("DROP DATABASE IF EXISTS " + schema)
             for usr in (
                 "resource_migration",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ REMOTE = ROOT / "services" / "monitor-service" / "remote"
 MYSQL_PORT = int(os.environ.get("LOCAL_MYSQL_PORT", "13306"))
 REDIS_PORT = int(os.environ.get("LOCAL_REDIS_PORT", "16379"))
 KAFKA_PORT = int(os.environ.get("LOCAL_KAFKA_PORT", "19092"))
+PROJECT = "campus-local-" + hashlib.sha1(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:8]
 
 
 def say(message: str) -> None:
@@ -84,7 +86,7 @@ def docker(*args: str) -> int:
     docker_exe = shutil.which("docker")
     if not docker_exe:
         raise RuntimeError("未找到 Docker，请先安装并启动 Docker Desktop。")
-    command = [docker_exe, "compose", "-p", "campus-local", "-f", str(COMPOSE), *args]
+    command = [docker_exe, "compose", "-p", PROJECT, "-f", str(COMPOSE), *args]
     return sp.run(command, check=False).returncode
 
 
@@ -103,9 +105,12 @@ def compose_up() -> None:
             raise RuntimeError(name + " 端口未就绪：" + str(port))
 
 
-def compose_down() -> None:
+def compose_down(*, volumes: bool = False) -> None:
     try:
-        docker("down")
+        if volumes:
+            docker("down", "-v")
+        else:
+            docker("down")
     except RuntimeError:
         pass
 
@@ -183,14 +188,19 @@ def start() -> None:
     say("正在启动本地联调与云端识别，请稍候 ...")
     for n in range(230):
         if process.poll() is not None:
-            raise RuntimeError("本地联调进程提前退出，请查看 deploy/local/.state/run.log。")
+            raise RuntimeError(
+                "本地联调进程提前退出，请查看 deploy/local/.state/run.log；"
+                "若提示已有联调数据库，请先执行 python deploy/local/run.py reset。"
+            )
         current = status()
         if current and current.get("ready") and current.get("active", 0) >= 10:
             say("联调已就绪：" + URL)
-            try:
-                os.startfile(URL)  # type: ignore[attr-defined]
-            except OSError:
-                pass
+            opener = getattr(os, "startfile", None)
+            if opener:
+                try:
+                    opener(URL)
+                except OSError:
+                    pass
             return
         if n % 10 == 9:
             say("等待服务响应，已识别教室 " + str((current or {}).get("active", 0)) + "/10 ...")
@@ -198,26 +208,43 @@ def start() -> None:
     raise RuntimeError("等待超时，请查看 deploy/local/.state/run.log。")
 
 
-def stop() -> None:
-    current = status()
-    if not current:
-        say("未找到本目录的本地联调服务。")
-        compose_down()
-        return
-    active = json.loads((HERE / "active.json").read_text(encoding="utf-8"))
-    pid = int(active["pid"])
-    if not running(pid):
-        raise RuntimeError("无法核对本地联调进程。")
+def _wait_stopped(pid: int) -> None:
     (HERE / "STOP.txt").touch()
     for _ in range(100):
         if not running(pid):
-            say("本地联调已停止。")
             break
         time.sleep(1)
     else:
         raise RuntimeError("本地联调仍在收尾，请稍后检查。")
     (HERE / "STOP.txt").unlink(missing_ok=True)
-    compose_down()
+
+
+def stop() -> None:
+    current = status()
+    if not current:
+        say("未找到本目录的本地联调服务。")
+        return
+    active = json.loads((HERE / "active.json").read_text(encoding="utf-8"))
+    pid = int(active["pid"])
+    if not running(pid):
+        raise RuntimeError("无法核对本地联调进程。")
+    _wait_stopped(pid)
+    say("本地联调已停止。")
+    compose_down(volumes=False)
+
+
+def reset() -> None:
+    current = status()
+    if current:
+        active = json.loads((HERE / "active.json").read_text(encoding="utf-8"))
+        pid = int(active["pid"])
+        if not running(pid):
+            raise RuntimeError("无法核对本目录的本地联调进程。")
+        _wait_stopped(pid)
+        say("本地联调已停止。")
+    (HERE / "active.json").unlink(missing_ok=True)
+    compose_down(volumes=True)
+    say("已清空本目录的本地联调数据库和 Compose 数据卷，可重新执行 run.py open。")
 
 
 if __name__ == "__main__":
@@ -227,13 +254,15 @@ if __name__ == "__main__":
             start()
         elif action == "stop":
             stop()
+        elif action == "reset":
+            reset()
         elif action == "check":
             current = status()
             if not current:
                 raise RuntimeError("本机联调尚未启动。")
             say(json.dumps({k: current.get(k) for k in ("run", "ready", "active", "frames", "vision", "compute", "clips", "release", "localFallback")}, ensure_ascii=False))
         else:
-            raise RuntimeError("用法：python deploy/local/run.py [open|check|stop]")
+            raise RuntimeError("用法：python deploy/local/run.py [open|check|stop|reset]")
     except Exception as exc:
         say(str(exc) if isinstance(exc, RuntimeError) else "操作失败：" + type(exc).__name__)
         raise SystemExit(1)
