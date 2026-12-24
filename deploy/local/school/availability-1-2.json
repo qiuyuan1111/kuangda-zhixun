@@ -1,0 +1,50 @@
+{
+  "date": "2026-12-23",
+  "week": 16,
+  "term": "2026-2027-1",
+  "pair": "1-2",
+  "captured": "2026-12-23T02:06:02.677Z",
+  "academicCount": 146,
+  "rooms": {
+    "B1-A301": {
+      "listed": true,
+      "academic": 170
+    },
+    "B2-A302": {
+      "listed": false,
+      "academic": null
+    },
+    "B2-B204": {
+      "listed": false,
+      "academic": null
+    },
+    "B2-C201": {
+      "listed": true,
+      "academic": 211
+    },
+    "B3-A103": {
+      "listed": false,
+      "academic": null
+    },
+    "B3-B102": {
+      "listed": true,
+      "academic": 140
+    },
+    "B4-C104": {
+      "listed": false,
+      "academic": null
+    },
+    "B4-C304": {
+      "listed": false,
+      "academic": null
+    },
+    "B4-C401": {
+      "listed": false,
+      "academic": null
+    },
+    "B5-B105": {
+      "listed": false,
+      "academic": null
+    }
+  }
+}

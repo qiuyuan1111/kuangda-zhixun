@@ -1,0 +1,12 @@
+.state/
+active.json
+STOP.txt
+stopped-*.flag
+control.lock
+restart10-*.signal
+*.jsonl
+*.log
+*.ecs-history.json
+*.ecs-verified.json
+*.pending
+*.tmp
