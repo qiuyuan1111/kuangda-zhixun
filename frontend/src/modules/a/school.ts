@@ -1,6 +1,7 @@
-import { apiGet } from '@/api/client'
+import { apiGet, apiRequest, createIdempotencyKey } from '@/api/client'
 import { hasLauncher } from '@/studio/context'
 import type { RoomEligibilityItem } from './api'
+import type { CollectionScope } from './noticeRules'
 
 export type Entry = {
   room: string
@@ -45,22 +46,131 @@ export function listedText(entry?: Entry) {
 }
 export type CollectionTask = {
   taskId: string
+  roundId?: string
   targetDate: string
   buildingId: string
   periodPair: string
   stage: string
+  uploadIdempotencyKey?: string | null
+  fallbackStrategy?: string | null
 }
 
-export async function readCollectionTasks(page: number, signal?: AbortSignal) {
-  const params = new URLSearchParams({ page: String(page), pageSize: '20' })
+export interface CollectionTaskFilter {
+  page: number
+  pageSize?: number
+  roundId?: string
+  date?: string
+  stage?: string
+}
+
+export interface RegisterCollectionTaskRequest {
+  taskId: string
+  roundId: string
+  triggerMode: 'SCHEDULED' | 'MANUAL_TRIGGER' | 'MANUAL_UPLOAD'
+  sourceType: 'ACADEMIC_EXCEL' | 'WECHAT_IMAGE'
+  targetDate: string
+  scope: CollectionScope
+  scheduledAt: string
+}
+
+export interface ReportCollectionTaskStageRequest {
+  stage:
+    | 'REGISTERED'
+    | 'FETCHING'
+    | 'FETCH_RETRYING'
+    | 'FETCH_FAILED'
+    | 'UPLOADING'
+    | 'UPLOAD_FAILED'
+    | 'UPLOADED'
+    | 'PARSED'
+  fetchAttemptCount?: number
+  uploadAttemptCount?: number
+  expectedRowCount?: number
+  uploadIdempotencyKey?: string
+  errorCode?: string
+  errorMessage?: string
+}
+
+export const COLLECTION_STAGE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'REGISTERED', label: '已登记（REGISTERED）' },
+  { value: 'FETCHING', label: '抓取中（FETCHING）' },
+  { value: 'FETCH_RETRYING', label: '抓取重试（FETCH_RETRYING）' },
+  { value: 'FETCH_FAILED', label: '抓取失败（FETCH_FAILED）' },
+  { value: 'UPLOADING', label: '上传中（UPLOADING）' },
+  { value: 'UPLOAD_FAILED', label: '上传失败（UPLOAD_FAILED）' },
+  { value: 'UPLOADED', label: '已上传（UPLOADED）' },
+  { value: 'PARSED', label: '已解析（PARSED）' },
+]
+
+/** A-API-19：按轮次、日期或阶段分页查询采集任务台账。 */
+export async function readCollectionTasks(
+  pageOrFilter: number | CollectionTaskFilter,
+  signal?: AbortSignal,
+) {
+  const filter: CollectionTaskFilter =
+    typeof pageOrFilter === 'number' ? { page: pageOrFilter } : pageOrFilter
+  const pageSize = filter.pageSize ?? 20
+  const params = new URLSearchParams({
+    page: String(filter.page),
+    pageSize: String(pageSize),
+  })
+  if (filter.roundId?.trim()) params.set('roundId', filter.roundId.trim())
+  if (filter.date?.trim()) params.set('date', filter.date.trim())
+  if (filter.stage?.trim()) params.set('stage', filter.stage.trim())
   const { data } = await apiGet<{ items: CollectionTask[]; total: number; page: number }>(
     '/api/v1/resource/collection-tasks?' + params,
     { role: 'RESOURCE_ADMIN', signal },
   )
-  if (!Array.isArray(data?.items) || data.page !== page || !Number.isInteger(data.total)) {
+  if (!Array.isArray(data?.items) || data.page !== filter.page || !Number.isInteger(data.total)) {
     throw new Error('采集任务列表格式异常，请刷新。')
   }
   return data
+}
+
+/** A-API-17：在筛选查询教务系统前登记采集任务（带 Idempotency-Key）。 */
+export function registerCollectionTask(
+  body: RegisterCollectionTaskRequest,
+  signal?: AbortSignal,
+) {
+  return apiRequest<{ taskId: string; stage: string; createdAt: string }>(
+    '/api/v1/resource/collection-tasks',
+    {
+      method: 'POST',
+      body,
+      role: 'RESOURCE_ADMIN',
+      idempotencyKey: createIdempotencyKey(`reg-task-${body.taskId}`),
+      signal,
+    },
+  )
+}
+
+/** A-API-18：上报采集任务双阶段状态并按需触发失败兜底。 */
+export function reportCollectionTaskStage(
+  taskId: string,
+  body: ReportCollectionTaskStageRequest,
+  signal?: AbortSignal,
+) {
+  const payload: ReportCollectionTaskStageRequest = { stage: body.stage }
+  if (body.fetchAttemptCount !== undefined) payload.fetchAttemptCount = body.fetchAttemptCount
+  if (body.uploadAttemptCount !== undefined) payload.uploadAttemptCount = body.uploadAttemptCount
+  if (body.expectedRowCount !== undefined) payload.expectedRowCount = body.expectedRowCount
+  if (body.uploadIdempotencyKey?.trim()) {
+    payload.uploadIdempotencyKey = body.uploadIdempotencyKey.trim()
+  }
+  if (body.errorCode?.trim()) payload.errorCode = body.errorCode.trim()
+  if (body.errorMessage?.trim()) payload.errorMessage = body.errorMessage.trim()
+  return apiRequest<{
+    taskId: string
+    stage: string
+    fallbackStrategy: string | null
+    fallbackHandled: boolean
+  }>(`/api/v1/resource/collection-tasks/${encodeURIComponent(taskId)}/stage`, {
+    method: 'PATCH',
+    body: payload,
+    role: 'RESOURCE_ADMIN',
+    idempotencyKey: createIdempotencyKey(`task-stage-${taskId}-${body.stage}`),
+    signal,
+  })
 }
 
 // Only the loopback demo has the school portal helper. The deployed collector owns its session.
