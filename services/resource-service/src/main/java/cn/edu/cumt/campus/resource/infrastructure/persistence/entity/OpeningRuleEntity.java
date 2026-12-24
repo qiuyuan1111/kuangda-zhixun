@@ -1,6 +1,11 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedTinyIntJdbcType;
 import org.hibernate.annotations.JdbcType;
@@ -8,6 +13,9 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 
+/**
+ * 开放规则版本持久化实体（表 {@code opening_rule}），只增留痕维护时段映射与优先级策略。
+ */
 @Entity
 @Table(name = "opening_rule")
 public class OpeningRuleEntity {

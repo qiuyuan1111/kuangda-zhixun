@@ -10,6 +10,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * 公告主表（{@code notice}）数据访问接口。
+ */
 public interface NoticeRepository extends JpaRepository<NoticeEntity, Long> {
     Optional<NoticeEntity> findByNoticeId(String noticeId);
 

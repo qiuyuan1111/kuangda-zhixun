@@ -23,6 +23,9 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 import java.time.format.DateTimeParseException;
 import java.util.UUID;
 
+/**
+ * 模块 A 全局异常处理器：将业务异常、参数校验异常、并发冲突与未知异常统一转换为冻结响应信封。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -94,8 +97,8 @@ public class GlobalExceptionHandler {
         if (header != null && !header.isBlank()) {
             try {
                 return UUID.fromString(header.trim()).toString();
-            } catch (IllegalArgumentException ignored) {
-                // fallback to generated UUID
+            } catch (IllegalArgumentException ex) {
+                log.debug("请求头 X-Trace-Id 非合法 UUID，回退生成新 traceId");
             }
         }
         return UUID.randomUUID().toString();

@@ -2,8 +2,24 @@ package cn.edu.cumt.campus.resource;
 
 import cn.edu.cumt.campus.resource.domain.model.CollectionScope;
 import cn.edu.cumt.campus.resource.infrastructure.excel.AcademicExcelProcessor;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.*;
-import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.*;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OpeningRuleEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.OutboxEventEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.RoomSlotEligibilityEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.SeatLayoutEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ClassroomRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.CollectionTaskRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.IdempotencyRecordRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeDetailRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeScopeStateRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OpeningRuleRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.OutboxEventRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.RoomSlotEligibilityRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SeatLayoutRepository;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.SourceFileRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,8 +37,14 @@ import java.time.LocalDate;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * PR 2 验收测试：覆盖 IF-A-10a/b/c/d 与 IF-A-07b（TC-A-006 / 013 / 017 / 019 / 027 / 028）。

@@ -1,11 +1,20 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 import java.time.LocalDate;
 
+/**
+ * 空闲教室公告主表持久化实体（表 {@code notice}），管理草稿核验与发布生命周期。
+ */
 @Entity
 @Table(name = "notice")
 public class NoticeEntity {
@@ -138,7 +147,9 @@ public class NoticeEntity {
     public int getReviewVersion() { return reviewVersion; }
     public void setReviewVersion(int reviewVersion) { this.reviewVersion = reviewVersion; }
     public String getComparedNoticeVersion() { return comparedNoticeVersion; }
-    public void setComparedNoticeVersion(String comparedNoticeVersion) { this.comparedNoticeVersion = comparedNoticeVersion; }
+    public void setComparedNoticeVersion(String comparedNoticeVersion) {
+        this.comparedNoticeVersion = comparedNoticeVersion;
+    }
     public String getBaseVersion() { return baseVersion; }
     public void setBaseVersion(String baseVersion) { this.baseVersion = baseVersion; }
     public boolean isZeroEmptyList() { return zeroEmptyList; }

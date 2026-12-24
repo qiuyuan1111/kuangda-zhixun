@@ -7,7 +7,15 @@ import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.CollectionTaskEntity;
 import cn.edu.cumt.campus.resource.infrastructure.security.AuthContext;
 import org.springframework.data.domain.Page;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
@@ -22,12 +30,19 @@ import java.util.Map;
 @RequestMapping("/api/v1/resource/collection-tasks")
 public class CollectionTaskController {
 
+    private static final String DEFAULT_PAGE = "1";
+    private static final String DEFAULT_PAGE_SIZE = "20";
+    private static final int MIN_PAGE = 1;
+    private static final int MIN_PAGE_SIZE = 1;
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final CollectionTaskUseCase taskUseCase;
 
     public CollectionTaskController(CollectionTaskUseCase taskUseCase) {
         this.taskUseCase = taskUseCase;
     }
 
+    /** A-API-17：在筛选查询教务系统前登记采集任务。 */
     @PostMapping
     public ApiResponse<CollectionTaskUseCase.CreateTaskResponse> registerTask(
             @RequestHeader("Idempotency-Key") String idempotencyKey,
@@ -37,6 +52,7 @@ public class CollectionTaskController {
                 taskUseCase.registerTask(request, idempotencyKey, p.operatorId(), p.role(), p.traceId()));
     }
 
+    /** A-API-18：上报采集双阶段状态并幂等触发失败兜底。 */
     @PatchMapping("/{taskId}/stage")
     public ApiResponse<CollectionTaskUseCase.ReportStageResponse> reportStage(
             @PathVariable("taskId") String taskId,
@@ -47,15 +63,16 @@ public class CollectionTaskController {
                 taskUseCase.reportStage(taskId, request, idempotencyKey, p.operatorId(), p.role(), p.traceId()));
     }
 
+    /** A-API-19：按轮次、日期或阶段分页查询采集任务台账。 */
     @GetMapping
     public ApiResponse<Map<String, Object>> listTasks(
             @RequestParam(value = "roundId", required = false) String roundId,
             @RequestParam(value = "date", required = false) String date,
             @RequestParam(value = "stage", required = false) String stage,
-            @RequestParam(value = "page", defaultValue = "1") int page,
-            @RequestParam(value = "pageSize", defaultValue = "20") int pageSize) {
+            @RequestParam(value = "page", defaultValue = DEFAULT_PAGE) int page,
+            @RequestParam(value = "pageSize", defaultValue = DEFAULT_PAGE_SIZE) int pageSize) {
         AuthContext.Principal p = requireCollectorOrAdmin();
-        if (pageSize > 100 || pageSize < 1 || page < 1) {
+        if (pageSize > MAX_PAGE_SIZE || pageSize < MIN_PAGE_SIZE || page < MIN_PAGE) {
             throw new BizException(ErrorCode.BAD_REQUEST, "分页参数非法（page>=1, 1<=pageSize<=100）");
         }
         LocalDate parsedDate = (date != null && !date.isBlank()) ? LocalDate.parse(date) : null;

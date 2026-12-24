@@ -9,6 +9,9 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * 采集任务台账表（{@code collection_task}）数据访问接口。
+ */
 public interface CollectionTaskRepository extends JpaRepository<CollectionTaskEntity, Long> {
     Optional<CollectionTaskEntity> findByTaskId(String taskId);
     Optional<CollectionTaskEntity> findByUploadIdempotencyKey(String uploadIdempotencyKey);
