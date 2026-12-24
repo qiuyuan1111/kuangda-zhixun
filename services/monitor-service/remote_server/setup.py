@@ -10,7 +10,7 @@ import subprocess as sp
 from pathlib import Path
 
 base = Path("/srv/seat-b")
-version = "vision-62bd5dd3f0abbc2c"
+version = "vision-9ceefb59ec0751ba"
 here = Path(__file__).resolve().parent
 service = Path("/usr/local/libexec/campus-ten")
 home = Path("/var/lib/seatview")

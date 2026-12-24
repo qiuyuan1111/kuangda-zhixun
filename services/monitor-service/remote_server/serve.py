@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-release = "vision-62bd5dd3f0abbc2c"
+release = "vision-9ceefb59ec0751ba"
 root = Path("/srv/seat-b")
 if (
     os.geteuid() == 0

@@ -1,4 +1,4 @@
-import type { RoomEligibilityItem } from './api'
+import type { RoomEligibilityItem, SeatPositionItem } from './api'
 
 const ELIGIBILITY_LABELS: Record<string, string> = {
   AVAILABLE: '可自习',
@@ -120,4 +120,71 @@ export function extractConflictVersion(message: string | null | undefined): numb
   if (!match) return null
   const parsed = Number(match[1])
   return Number.isInteger(parsed) && parsed >= 1 ? parsed : null
+}
+
+/** 解析逗号/空格分隔的过道列号字符串（1 起始正整数集合）。 */
+export function parseAisleCols(raw: string, gridCols: number): number[] {
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  const result = new Set<number>()
+  for (const part of trimmed.split(/[,\s，]+/)) {
+    if (!part) continue
+    if (!/^\d+$/.test(part)) {
+      throw new Error(`非法过道列号: ${part}`)
+    }
+    const col = Number(part)
+    if (!Number.isInteger(col) || col < 1 || col > gridCols) {
+      throw new Error(`过道列号必须在 1..${gridCols} 范围内: ${col}`)
+    }
+    result.add(col)
+  }
+  return Array.from(result).sort((a, b) => a - b)
+}
+
+/**
+ * 按讲台朝上俯视基准坐标系（x ∈ [0.06, 0.94], y ∈ [0.10, 0.92]，精确到 4 位小数）
+ * 生成合法的无编号网格座位点位，自动跳过过道列并按 row:col 继承前版 posId。
+ */
+export function buildGridSeatPositions(input: {
+  roomId: string
+  gridRows: number
+  gridCols: number
+  nextVersion: number
+  aisleCols?: number[]
+  prevSeats?: SeatPositionItem[]
+}): SeatPositionItem[] {
+  const { roomId, gridRows, gridCols, nextVersion } = input
+  if (!Number.isInteger(gridRows) || gridRows < 1 || gridRows > 60) {
+    throw new Error('逻辑排数必须在 1..60 之间')
+  }
+  if (!Number.isInteger(gridCols) || gridCols < 1 || gridCols > 60) {
+    throw new Error('逻辑列数必须在 1..60 之间')
+  }
+  const aisleSet = new Set(input.aisleCols ?? [])
+  const prevMap = new Map<string, string>()
+  for (const seat of input.prevSeats ?? []) {
+    prevMap.set(`${seat.row}:${seat.col}`, seat.posId)
+  }
+  const normalizedRoom = roomId.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+  const seats: SeatPositionItem[] = []
+  for (let row = 1; row <= gridRows; row++) {
+    const yRatio = gridRows === 1 ? 0.5 : (row - 1) / (gridRows - 1)
+    const y = Number((0.1 + yRatio * 0.82).toFixed(4))
+    for (let col = 1; col <= gridCols; col++) {
+      if (aisleSet.has(col)) continue
+      const xRatio = gridCols === 1 ? 0.5 : (col - 1) / (gridCols - 1)
+      const x = Number((0.06 + xRatio * 0.88).toFixed(4))
+      const rowCode = String(row).padStart(2, '0')
+      const colCode = String(col).padStart(2, '0')
+      seats.push({
+        posId: `P-${normalizedRoom}-V${nextVersion}-${rowCode}${colCode}`,
+        row,
+        col,
+        x,
+        y,
+        prevPosId: prevMap.get(`${row}:${col}`) ?? null,
+      })
+    }
+  }
+  return seats
 }

@@ -6,7 +6,7 @@ After=campus-ten.socket
 [Service]
 User=seatb
 Group=seatb
-WorkingDirectory=/srv/seat-b/vision-a3782b508188c741
+WorkingDirectory=/srv/seat-b/vision-9ceefb59ec0751ba
 ExecStart=/srv/seat-b/venv/bin/python -B -I -u /usr/local/libexec/campus-ten/serve.py
 Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 StandardInput=null

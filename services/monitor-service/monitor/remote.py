@@ -21,7 +21,7 @@ from .provenance import Detection
 from .replay import Manifest, ReplayWorker
 from .streaming import STEP
 
-DEFAULT_WORKER_VERSION = "vision-62bd5dd3f0abbc2c"
+DEFAULT_WORKER_VERSION = "vision-9ceefb59ec0751ba"
 DEFAULT_CODE_RELEASE = "ab-4c6fb1431bd3ec"
 _ROW_FIELDS = {"ref", "n", "seq", "media", "captured", "preview", "model", "elapsed", "rows", "reused"}
 _FORBIDDEN_RESULT_FIELDS = {"jpeg", "image", "frame", "picture", "pictures"}
@@ -29,6 +29,20 @@ _FORBIDDEN_RESULT_FIELDS = {"jpeg", "image", "frame", "picture", "pictures"}
 
 class RemoteError(RuntimeError):
     """Remote gateway failure without leaking transport details."""
+
+
+def canonical_bytes(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
+def manifest_digest(data: bytes) -> str:
+    return hashlib.sha256(canonical_bytes(data)).hexdigest()
+
+
+def manifest_digests(data: bytes) -> frozenset[str]:
+    lf = canonical_bytes(data)
+    crlf = lf.replace(b"\n", b"\r\n")
+    return frozenset(hashlib.sha256(item).hexdigest() for item in (data, lf, crlf))
 
 
 @dataclass(frozen=True)
@@ -113,7 +127,7 @@ def build_ssh_command(
 def validate_health(
     result: Any,
     *,
-    digest: str,
+    digest: str | frozenset[str],
     manifest: Manifest,
     code_release: str = DEFAULT_CODE_RELEASE,
 ) -> dict[str, Any]:
@@ -126,7 +140,7 @@ def validate_health(
         result.get("site") != "ECS"
         or result.get("platform") != "Linux"
         or result.get("runtime") != code_release
-        or result.get("digest") != digest
+        or result.get("digest") not in ({digest} if isinstance(digest, str) else digest)
         or result.get("model") != manifest.modelVersion
         or result.get("clips") != len(manifest.media)
         or result.get("pictures") is not False
@@ -203,7 +217,8 @@ class RemoteVision:
         self.manifest_path = Path(bindings)
         raw = self.manifest_path.read_bytes()
         self.manifest = Manifest.model_validate_json(raw)
-        self.digest = hashlib.sha256(raw).hexdigest()
+        self.digest = manifest_digest(raw)
+        self.digests = manifest_digests(raw)
         self.endpoint = Endpoint.read(Path(endpoint))
         self.host_key = Path(host_key)
         self.identity = Path(identity)
@@ -213,6 +228,7 @@ class RemoteVision:
         self._proc: subprocess.Popen[bytes] | None = None
         self._lines: queue.Queue[bytes | None] | None = None
         self._lock = threading.RLock()
+        self._healthy = False
 
     def _spawn(self) -> None:
         command = build_ssh_command(self.endpoint, self.host_key, self.identity, self.worker_version)
@@ -240,6 +256,7 @@ class RemoteVision:
 
         threading.Thread(target=read_lines, daemon=True).start()
         self._proc, self._lines = proc, lines
+        self._healthy = False
 
     def _exchange(self, payload: dict[str, Any]) -> Any:
         if self._proc is None or self._proc.stdin is None or self._lines is None:
@@ -266,6 +283,7 @@ class RemoteVision:
     def close(self) -> None:
         proc, self._proc = self._proc, None
         self._lines = None
+        self._healthy = False
         if proc is None:
             return
         try:
@@ -294,12 +312,14 @@ class RemoteVision:
                 if self._proc is None or self._proc.poll() is not None:
                     self._spawn()
                 result = self._exchange({"op": "health"})
-                return validate_health(
+                validated = validate_health(
                     result,
-                    digest=self.digest,
+                    digest=self.digests,
                     manifest=self.manifest,
                     code_release=self.code_release,
                 )
+                self._healthy = True
+                return validated
             except Exception:
                 self.close()
                 raise
@@ -311,8 +331,8 @@ class RemoteVision:
             raise ValueError("采样序号必须位于 0..19")
         with self._lock:
             try:
-                if self._proc is None or self._proc.poll() is not None:
-                    self._spawn()
+                if self._proc is None or self._proc.poll() is not None or not self._healthy:
+                    self.health()
                 result = self._exchange({"op": "infer", "ref": ref, "n": n})
                 return validate_infer(
                     result,

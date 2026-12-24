@@ -530,6 +530,8 @@ class ReplayLayoutPortTest(unittest.TestCase):
             self.assertEqual(0, code, err)
             self.assertIn("回放布局 1 间，未计入实拍校准数量", out)
             self.assertIn("逐室校准 1 间", out)
+            self.assertIn("{60: 1}", out)
+            self.assertNotIn("110:", out)
             self.assertTrue((export_dir / "B2-B204_replay_layout.json").exists())
             self.assertTrue((export_dir / "B2-B204_replay_positions.json").exists())
             self.assertTrue((export_dir / "B5-B105_60_verified.json").exists())
@@ -556,7 +558,25 @@ class ReplayLayoutPortTest(unittest.TestCase):
             self.assertIn("未选中任何回放教室", err2)
 
             os.environ["RESOURCE_ADMIN_TOKEN"] = "test-token"
-            for bad_url in ("http://10.0.0.5:8081", "http://127.0.0.1:8081/prefix"):
+            for ok_url in (
+                "http://127.0.0.1:8081",
+                "http://localhost:8081",
+                "http://[::1]:8081",
+            ):
+                self.assertTrue(seed._is_local_replay_endpoint(ok_url), ok_url)
+            for bad_host_url in (
+                "http://127.0.0.1.evil.com:8081",
+                "http://192.168.1.1:8081",
+                "http://localhost@evil.com:8081",
+            ):
+                self.assertFalse(seed._is_local_replay_endpoint(bad_host_url), bad_host_url)
+            for bad_url in (
+                "http://10.0.0.5:8081",
+                "http://127.0.0.1:8081/prefix",
+                "http://127.0.0.1.evil.com:8081",
+                "http://192.168.1.1:8081",
+                "http://localhost@evil.com:8081",
+            ):
                 code3, _, err3, _ = self._run_cli([
                     "--apply",
                     "--replay-layouts",
