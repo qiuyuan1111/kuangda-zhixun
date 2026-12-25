@@ -55,3 +55,5 @@ assert_case "frontend-code" \
   "frontend/src/App.vue" \
   "frontend=true,java=false,monitor=false" \
   "frontend/src/App.vue"
+
+assert_case "deploy-local"   "deploy/local/run.py"   "frontend=false,java=false,local=true,monitor=false"   "deploy/local/run.py"
