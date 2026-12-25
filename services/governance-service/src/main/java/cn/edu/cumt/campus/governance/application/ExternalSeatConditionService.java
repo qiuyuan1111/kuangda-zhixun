@@ -91,10 +91,13 @@ public class ExternalSeatConditionService {
         List<RestrictionCaseRow> allCases = cases == null ? List.of() : cases;
         Map<Long, Map<String, String>> labelCache = new HashMap<>();
         List<SeatConditionItem> items = new ArrayList<>();
+        Map<SeatKey, List<RestrictionCaseRow>> casesBySeat = new LinkedHashMap<>();
         for (RestrictionCaseRow condition : allCases) {
             if (condition.verifiedAt() == null) {
                 continue;
             }
+            casesBySeat.computeIfAbsent(new SeatKey(condition.layoutVersion(), condition.posId()),
+                    key -> new ArrayList<>()).add(condition);
             String seatLabel = seatLabel(room, condition.layoutVersion(), condition.posId(), labelCache, traceId);
             Instant verifiedAt = condition.verifiedAt();
             Instant repairedAt = condition.repairedAt();
@@ -110,18 +113,19 @@ public class ExternalSeatConditionService {
                         format(faultStart),
                         format(faultEnd)));
             }
-            if (repairedAt != null) {
-                Instant goodStart = later(repairedAt, from);
-                if (!goodStart.isAfter(to) && !hasLaterActiveFault(allCases, condition, goodStart, to)) {
-                    items.add(new SeatConditionItem(
-                            null,
-                            room,
-                            seatLabel,
-                            "GOOD",
-                            null,
-                            format(goodStart),
-                            format(to)));
+        }
+        for (Map.Entry<SeatKey, List<RestrictionCaseRow>> entry : casesBySeat.entrySet()) {
+            SeatKey seat = entry.getKey();
+            String seatLabel = seatLabel(room, seat.layoutVersion(), seat.posId(), labelCache, traceId);
+            Instant previousEnd = null;
+            for (FaultInterval interval : mergedFaultIntervals(entry.getValue())) {
+                if (previousEnd != null) {
+                    addGoodInterval(items, room, seatLabel, previousEnd, interval.start(), from, to);
                 }
+                previousEnd = interval.open() ? null : interval.end();
+            }
+            if (previousEnd != null) {
+                addGoodInterval(items, room, seatLabel, previousEnd, to, from, to);
             }
         }
         items.sort(Comparator.comparing(SeatConditionItem::from)
@@ -130,6 +134,67 @@ public class ExternalSeatConditionService {
         log.info("event=seat_conditions_query roomId={} route=/open/v1/seat-conditions traceId={} status=200 code=0 outcome=SUCCESS",
                 room, traceId);
         return new SeatConditionPage(items);
+    }
+
+    private List<FaultInterval> mergedFaultIntervals(List<RestrictionCaseRow> seatCases) {
+        List<RestrictionCaseRow> sorted = new ArrayList<>(seatCases);
+        sorted.sort(Comparator.comparing(RestrictionCaseRow::verifiedAt)
+                .thenComparing(c -> c.repairedAt() == null ? Instant.MAX : c.repairedAt()));
+        List<FaultInterval> merged = new ArrayList<>();
+        Instant currentStart = null;
+        Instant currentEnd = null;
+        boolean currentOpen = false;
+        for (RestrictionCaseRow condition : sorted) {
+            Instant start = condition.verifiedAt();
+            Instant end = condition.repairedAt();
+            boolean open = end == null;
+            if (currentStart == null) {
+                currentStart = start;
+                currentEnd = end;
+                currentOpen = open;
+            } else if (currentOpen || !start.isAfter(currentEnd)) {
+                if (!currentOpen) {
+                    if (open) {
+                        currentOpen = true;
+                        currentEnd = null;
+                    } else if (end.isAfter(currentEnd)) {
+                        currentEnd = end;
+                    }
+                }
+            } else {
+                merged.add(new FaultInterval(currentStart, currentEnd, currentOpen));
+                currentStart = start;
+                currentEnd = end;
+                currentOpen = open;
+            }
+        }
+        if (currentStart != null) {
+            merged.add(new FaultInterval(currentStart, currentEnd, currentOpen));
+        }
+        return merged;
+    }
+
+    private void addGoodInterval(
+            List<SeatConditionItem> items,
+            String room,
+            String seatLabel,
+            Instant startCandidate,
+            Instant endCandidate,
+            Instant queryFrom,
+            Instant queryTo
+    ) {
+        Instant goodStart = later(startCandidate, queryFrom);
+        Instant goodEnd = earlier(endCandidate, queryTo);
+        if (!goodStart.isAfter(goodEnd)) {
+            items.add(new SeatConditionItem(
+                    null,
+                    room,
+                    seatLabel,
+                    "GOOD",
+                    null,
+                    format(goodStart),
+                    format(goodEnd)));
+        }
     }
 
     public ExternalRepairResult reportRepaired(
@@ -213,25 +278,10 @@ public class ExternalSeatConditionService {
         return map;
     }
 
-    private boolean hasLaterActiveFault(
-            List<RestrictionCaseRow> allCases,
-            RestrictionCaseRow current,
-            Instant goodStart,
-            Instant to
-    ) {
-        for (RestrictionCaseRow other : allCases) {
-            if (other == current || !other.posId().equals(current.posId())
-                    || other.layoutVersion() != current.layoutVersion()) {
-                continue;
-            }
-            if (other.verifiedAt() == null || other.verifiedAt().isAfter(to)) {
-                continue;
-            }
-            if (other.repairedAt() == null || other.repairedAt().isAfter(goodStart)) {
-                return true;
-            }
-        }
-        return false;
+    private record SeatKey(long layoutVersion, String posId) {
+    }
+
+    private record FaultInterval(Instant start, Instant end, boolean open) {
     }
 
     private String seatLabel(

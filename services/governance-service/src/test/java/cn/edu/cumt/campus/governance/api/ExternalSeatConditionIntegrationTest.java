@@ -262,4 +262,45 @@ class ExternalSeatConditionIntegrationTest {
         assertError(postJson("/open/v1/seat-conditions/cond-repaired-2/repaired", EXTERNAL_TOKEN, "ext-already",
                 "{\"repairedAt\":\"2026-12-16T12:30:00Z\",\"evidence\":\"重复回传\"}"), 409, 40901);
     }
+
+    @Test
+    @DisplayName("IF-E-05 同座位连续/重叠多故障：GOOD 截止到下一次核实，重叠故障仅输出一次 GOOD")
+    void seatConditionsComputeGoodIntervalsAcrossRepeatedFaults() throws Exception {
+        String t1 = "FB-20261216-0000000000010611";
+        String t2 = "FB-20261216-0000000000010612";
+        String t3 = "FB-20261216-0000000000010613";
+        String t4 = "FB-20261216-0000000000010614";
+        insertTicket(t1, "B2-A302", "P-71", Instant.parse("2026-12-16T08:30:00Z"));
+        insertTicket(t2, "B2-A302", "P-71", Instant.parse("2026-12-16T08:31:00Z"));
+        insertTicket(t3, "B2-A302", "P-72", Instant.parse("2026-12-16T08:32:00Z"));
+        insertTicket(t4, "B2-A302", "P-72", Instant.parse("2026-12-16T08:33:00Z"));
+        insertCase("cond-seq-1", t1, "B2-A302", "P-71", "DAMAGED", false,
+                Instant.parse("2026-12-16T09:00:00Z"), Instant.parse("2026-12-16T10:00:00Z"));
+        insertCase("cond-seq-2", t2, "B2-A302", "P-71", "FACILITY", false,
+                Instant.parse("2026-12-16T11:00:00Z"), Instant.parse("2026-12-16T11:30:00Z"));
+        insertCase("cond-overlap-1", t3, "B2-A302", "P-72", "DAMAGED", false,
+                Instant.parse("2026-12-16T09:00:00Z"), Instant.parse("2026-12-16T10:30:00Z"));
+        insertCase("cond-overlap-2", t4, "B2-A302", "P-72", "FACILITY", false,
+                Instant.parse("2026-12-16T10:00:00Z"), Instant.parse("2026-12-16T11:00:00Z"));
+
+        JsonNode data = assertSuccess(getJson(
+                "/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:00Z",
+                EXTERNAL_TOKEN));
+        JsonNode items = data.get("items");
+        List<String> goodSegments = new java.util.ArrayList<>();
+        int faultyCount = 0;
+        for (JsonNode item : items) {
+            if ("GOOD".equals(item.get("condition").asText())) {
+                goodSegments.add(item.get("seatLabel").asText() + "|" + item.get("from").asText()
+                        + "|" + item.get("to").asText());
+            } else {
+                faultyCount++;
+            }
+        }
+        assertEquals(4, faultyCount);
+        assertEquals(3, goodSegments.size());
+        assertTrue(goodSegments.contains("1-1|2026-12-16T10:00:00Z|2026-12-16T11:00:00Z"));
+        assertTrue(goodSegments.contains("1-1|2026-12-16T11:30:00Z|2026-12-16T12:00:00Z"));
+        assertTrue(goodSegments.contains("1-2|2026-12-16T11:00:00Z|2026-12-16T12:00:00Z"));
+    }
 }

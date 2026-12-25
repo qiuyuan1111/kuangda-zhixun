@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.util.Map;
@@ -39,6 +40,9 @@ class HealthEventMessageListenerTest {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
     private HealthEventMessageListener listener;
 
     @BeforeEach
@@ -46,7 +50,8 @@ class HealthEventMessageListenerTest {
         jdbcTemplate.update("DELETE FROM inbox_event");
         jdbcTemplate.update("DELETE FROM health_event_log");
         jdbcTemplate.update("DELETE FROM health_event");
-        listener = new HealthEventMessageListener(objectMapper, healthDiagnosisService, inboxRepository, clock, "test-group");
+        listener = new HealthEventMessageListener(objectMapper, healthDiagnosisService, inboxRepository,
+                transactionTemplate, clock, "test-group");
     }
 
     private String healthNotice(String eventId, String healthType, String occurredAt, String recoveredAt) {

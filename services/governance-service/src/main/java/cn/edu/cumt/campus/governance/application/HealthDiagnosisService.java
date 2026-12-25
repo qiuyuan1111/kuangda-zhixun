@@ -97,6 +97,12 @@ public class HealthDiagnosisService {
         }
     }
 
+    public Optional<HealthEvent> recordSignalInTransaction(HealthSignal signal) {
+        validateSignal(signal);
+        Instant detectedAt = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+        return transactionTemplate.execute(status -> ingest(signal, detectedAt));
+    }
+
     public HealthEventPage listEvents(
             String authorization,
             Integer page,
