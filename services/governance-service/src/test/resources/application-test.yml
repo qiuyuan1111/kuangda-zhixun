@@ -15,6 +15,7 @@ campus:
   governance:
     context-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
     service-token: test-service-token
+    relation-window: 24h
     auth:
       tokens:
         test-student-token:

@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.governance.infrastructure.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -10,6 +11,7 @@ public class GovernanceProperties {
 
     private String contextKey = "";
     private String serviceToken = "";
+    private Duration relationWindow = Duration.ofHours(24);
     private final Auth auth = new Auth();
     private final Eligibility eligibility = new Eligibility();
 
@@ -27,6 +29,14 @@ public class GovernanceProperties {
 
     public void setServiceToken(String serviceToken) {
         this.serviceToken = serviceToken;
+    }
+
+    public Duration getRelationWindow() {
+        return relationWindow;
+    }
+
+    public void setRelationWindow(Duration relationWindow) {
+        this.relationWindow = relationWindow == null ? Duration.ofHours(24) : relationWindow;
     }
 
     public Auth getAuth() {
