@@ -6,10 +6,15 @@ import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableExcepti
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.NearbyBuilding;
+import cn.edu.cumt.campus.search.domain.model.NearbyQuery;
+import cn.edu.cumt.campus.search.domain.model.NearbyResult;
+import cn.edu.cumt.campus.search.domain.model.NearbyRoomItem;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.model.TravelMode;
 import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentAuditRecord;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentCandidatesPayload;
@@ -20,6 +25,7 @@ import cn.edu.cumt.campus.search.domain.model.agent.AgentFallbackPayload;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentKeep;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentRejectedPayload;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentStreamEvent;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentTidePayload;
 import cn.edu.cumt.campus.search.domain.model.agent.FallbackReason;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
@@ -81,6 +87,7 @@ class AgentChatServiceTest {
     private IntentParserPort intentParser;
     private ResourceQueryPort resourceQuery;
     private CandidateQueryService candidateQueryService;
+    private NearbySearchService nearbySearchService;
     private SearchProperties properties;
     private List<AgentAuditRecord> audits;
     private AgentChatService service;
@@ -90,12 +97,13 @@ class AgentChatServiceTest {
         intentParser = mock(IntentParserPort.class);
         resourceQuery = mock(ResourceQueryPort.class);
         candidateQueryService = mock(CandidateQueryService.class);
+        nearbySearchService = mock(NearbySearchService.class);
         audits = new ArrayList<>();
         AgentAuditPort auditPort = audits::add;
         properties = new SearchProperties();
         properties.getOpenWeek().setEnabled(false);
         when(resourceQuery.listBuildings(TRACE)).thenReturn(BUILDINGS);
-        service = new AgentChatService(intentParser, resourceQuery, candidateQueryService,
+        service = new AgentChatService(intentParser, resourceQuery, candidateQueryService, nearbySearchService,
                 properties, auditPort, new InMemoryProjectionCacheFactory());
     }
 
@@ -106,7 +114,7 @@ class AgentChatServiceTest {
 
     private void rebuildService() {
         service.close();
-        service = new AgentChatService(intentParser, resourceQuery, candidateQueryService,
+        service = new AgentChatService(intentParser, resourceQuery, candidateQueryService, nearbySearchService,
                 properties, audits::add, new InMemoryProjectionCacheFactory());
     }
 
@@ -608,22 +616,29 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void tideConditionFallsBackWithoutInventingDistanceOrSeatValues() {
+    void tideConditionCallsNearbyToolAndEmitsMatchingDeltaAndPayload() {
         OffsetDateTime future = OffsetDateTime.now(BEIJING).plusHours(2);
         when(intentParser.parse(anyString(), any())).thenReturn(new ParsedIntent(
                 TOMORROW, "S3", null, 1, "J1", future, Boolean.TRUE, 10, true,
                 Set.of(), Set.of()));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 6, 3, "MATRIX")),
+                List.of(nearbyItem("J1-305", "J1", 7, null, null, "HIGH")), List.of()));
 
         List<AgentStreamEvent> events = service.chat(
-                new AgentChatCommand("从教1楼出发10分钟内到，只在本楼", null, "k-19"), OPERATOR, TRACE);
+                new AgentChatCommand("从教1楼出发10分钟内到，只在本楼", "tide-session", "k-19"), OPERATOR, TRACE);
 
-        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.FALLBACK,
-                AgentEventName.DONE), names(events));
-        AgentFallbackPayload fallback = (AgentFallbackPayload) events.get(1).payload();
-        assertEquals(FallbackReason.LLM_UNAVAILABLE, fallback.reason());
-        assertTrue(fallback.message().contains("潮汐"));
-        assertEquals("J1", fallback.keep().startPlace());
-        assertEquals(Integer.valueOf(10), fallback.keep().walkLimit());
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.TIDE, AgentEventName.DONE), names(events));
+        AgentDeltaPayload delta = (AgentDeltaPayload) events.get(1).payload();
+        assertTrue(delta.text().contains("305"));
+        assertTrue(delta.text().contains("7"));
+        assertTrue(delta.text().contains("6"));
+        AgentTidePayload tide = (AgentTidePayload) events.get(2).payload();
+        assertEquals(7, tide.items().get(0).freeSeatNow());
+        assertEquals("tide-1.0", tide.tideRuleVersion());
+        verify(nearbySearchService).query(new NearbyQuery(
+                "J1", future, TravelMode.WALK, true, "tide-session"), TRACE);
         verify(candidateQueryService, never()).query(any(), anyString());
     }
 
@@ -878,6 +893,163 @@ class AgentChatServiceTest {
             releaseFirst.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void tideTargetBuildingNarrowsBuildingsAndItems() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, "J1", "J1", null, null));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 5, 2, "MATRIX"), nearbyBuilding("J2", 8, 4, "FALLBACK")),
+                List.of(nearbyItem("J1-305", "J1", 4, null, null, "HIGH"),
+                        nearbyItem("J2-201", "J2", 9, null, null, "HIGH")), List.of()));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("从J1出发，去J1，附近", "target-hit", "tide-target-hit"), OPERATOR, TRACE);
+
+        AgentTidePayload tide = (AgentTidePayload) events.get(2).payload();
+        assertEquals(List.of("J1"), tide.targetBuildings().stream().map(NearbyBuilding::buildingId).toList());
+        assertEquals(List.of("J1-305"), tide.items().stream().map(NearbyRoomItem::roomId).toList());
+        assertEquals("tide-1.0", tide.tideRuleVersion());
+    }
+
+    @Test
+    void tideTargetBuildingMissingOrWithoutCandidatesFallsBack() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, "J1", "J1", null, null));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J2", 8, 4, "MATRIX")),
+                List.of(nearbyItem("J2-201", "J2", 9, null, null, "HIGH")), List.of()));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("从J1出发，去J1，附近", "target-miss", "tide-target-miss"), OPERATOR, TRACE);
+
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.FALLBACK, AgentEventName.DONE), names(events));
+        assertEquals(FallbackReason.NO_VALID_DATA,
+                ((AgentFallbackPayload) events.get(1).payload()).reason());
+    }
+
+    @Test
+    void tideWalkLimitFiltersBuildingsAndTheirItems() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, null, "J1", null, 10));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 5, 2, "MATRIX"), nearbyBuilding("J2", 15, 4, "FALLBACK")),
+                List.of(nearbyItem("J1-305", "J1", 4, null, null, "HIGH"),
+                        nearbyItem("J2-201", "J2", 9, null, null, "HIGH")), List.of()));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("从J1出发，步行最多10分钟", "walk-filter", "tide-walk-filter"), OPERATOR, TRACE);
+
+        AgentTidePayload tide = (AgentTidePayload) events.get(2).payload();
+        assertEquals(List.of("J1"), tide.targetBuildings().stream().map(NearbyBuilding::buildingId).toList());
+        assertEquals(List.of("J1-305"), tide.items().stream().map(NearbyRoomItem::roomId).toList());
+        verify(nearbySearchService).query(new NearbyQuery(
+                "J1", null, TravelMode.WALK, false, "walk-filter"), TRACE);
+    }
+
+    @Test
+    void tideTravelModeInferenceIsDeterministicAndDefaultsToNull() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, null, "J1", null, null));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 5, 2, "MATRIX")),
+                List.of(nearbyItem("J1-305", "J1", null, null, null, "INSUFFICIENT")),
+                List.of("NO_SAMPLE", "NO_LIVE_STATE")));
+
+        List<AgentStreamEvent> ride = service.chat(
+                new AgentChatCommand("从J1骑车出发，附近", "ride-mode", "tide-ride"), OPERATOR, TRACE);
+        List<AgentStreamEvent> now = service.chat(
+                new AgentChatCommand("从J1出发，附近", "default-mode", "tide-default"), OPERATOR, TRACE);
+
+        verify(nearbySearchService).query(new NearbyQuery("J1", null, TravelMode.RIDE, false, "ride-mode"), TRACE);
+        verify(nearbySearchService).query(new NearbyQuery("J1", null, null, false, "default-mode"), TRACE);
+        String delta = ((AgentDeltaPayload) now.get(1).payload()).text();
+        assertTrue(delta.contains("当前暂无有效实时空座数据"));
+        assertTrue(delta.contains("样本不足，暂无法判断到座概率"));
+        assertFalse(delta.contains("0 个可推荐空座"));
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.TIDE, AgentEventName.DONE), names(ride));
+    }
+
+    @Test
+    void tideMissingStartPlaceClarifiesWithSelectorHint() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, null, null, null, null));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("附近有空教室吗", "missing-start", "tide-missing-start"), OPERATOR, TRACE);
+
+        AgentClarifyPayload clarify = (AgentClarifyPayload) events.get(1).payload();
+        assertEquals(List.of(SlotName.START_PLACE), clarify.missingSlots());
+        assertTrue(clarify.question().contains("上方选择区域"));
+        assertTrue(clarify.question().contains("J1"));
+        verifyNoInteractions(nearbySearchService);
+    }
+
+    @Test
+    void tideFutureDateOrSlotWithoutArrivalClarifiesArriveAt() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(TOMORROW, "S3", null, "J1", null, null));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("明天S3从J1出发，附近", "missing-arrival", "tide-missing-arrival"), OPERATOR, TRACE);
+
+        AgentClarifyPayload clarify = (AgentClarifyPayload) events.get(1).payload();
+        assertEquals(List.of(SlotName.ARRIVE_AT), clarify.missingSlots());
+        verifyNoInteractions(nearbySearchService);
+    }
+
+    @Test
+    void tideEmptyCandidatesFallBackWithoutTideEvent() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, null, "J1", null, null));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 5, 2, "MATRIX")), List.of(), List.of()));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("从J1出发，附近", "empty-tide", "tide-empty"), OPERATOR, TRACE);
+
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.FALLBACK, AgentEventName.DONE), names(events));
+        assertEquals(FallbackReason.NO_VALID_DATA, ((AgentFallbackPayload) events.get(1).payload()).reason());
+        assertEquals("J1", ((AgentFallbackPayload) events.get(1).payload()).keep().startPlace());
+    }
+
+    @Test
+    void tideToolFailuresMapToSpecifiedFallbackReasons() {
+        when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, null, "J1", null, null));
+        when(nearbySearchService.query(any(), eq(TRACE)))
+                .thenThrow(new BizException(ErrorCode.SERVICE_UNAVAILABLE, "down"))
+                .thenThrow(new UpstreamUnavailableException("upstream down"))
+                .thenThrow(new BizException(ErrorCode.BAD_REQUEST, "bad arrival"))
+                .thenThrow(new IllegalStateException("unexpected"));
+
+        List<FallbackReason> reasons = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            List<AgentStreamEvent> events = service.chat(new AgentChatCommand(
+                    "从J1出发，附近", "tide-error-" + i, "tide-error-key-" + i), OPERATOR, TRACE);
+            assertEquals(List.of(AgentEventName.SESSION, AgentEventName.FALLBACK, AgentEventName.DONE), names(events));
+            reasons.add(((AgentFallbackPayload) events.get(1).payload()).reason());
+        }
+        assertEquals(List.of(FallbackReason.LLM_UNAVAILABLE, FallbackReason.LLM_UNAVAILABLE,
+                FallbackReason.PARSE_FAILED, FallbackReason.PARSE_FAILED), reasons);
+    }
+
+    private static ParsedIntent tideIntent(LocalDate date, String slot, String building, String start,
+                                           OffsetDateTime arriveAt, Integer walkLimit) {
+        return new ParsedIntent(date, slot, building, null, start, arriveAt, null, walkLimit,
+                true, Set.of(), Set.of());
+    }
+
+    private static NearbyResult nearbyResult(List<NearbyBuilding> buildings, List<NearbyRoomItem> items,
+                                             List<String> reasons) {
+        OffsetDateTime generated = OffsetDateTime.now(BEIJING);
+        return new NearbyResult("rec-1", buildings, items, reasons, "tide-1.0", "floor-1.0",
+                generated, generated.plusSeconds(60), List.of(), "外层 message 不得进入 tide");
+    }
+
+    private static NearbyBuilding nearbyBuilding(String id, int walk, int ride, String source) {
+        return new NearbyBuilding(id, "J1".equals(id) ? "教1楼" : "教2楼", walk, ride, source);
+    }
+
+    private static NearbyRoomItem nearbyItem(String roomId, String building, Integer now,
+                                             Integer low, Integer high, String probability) {
+        return new NearbyRoomItem(roomId, building, 3, roomId.substring(roomId.indexOf('-') + 1),
+                "AVAILABLE", now, low, high, probability, "REALTIME", "MEASURED", 0,
+                "楼内排序");
     }
 
     private static List<AgentEventName> names(List<AgentStreamEvent> events) {

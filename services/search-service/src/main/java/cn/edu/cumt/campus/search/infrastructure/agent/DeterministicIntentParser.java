@@ -51,7 +51,7 @@ public class DeterministicIntentParser implements IntentParserPort {
             "空一点|空一些|人少一点|人少一些|人少|宽敞|不要太满|几个空座|几个座位|十几个|几十个|一些空座");
     private static final Pattern TIME_PATTERN = Pattern.compile(
             "(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*点\\s*(半|\\d{1,2})?\\s*分?)");
-    private static final Pattern ARRIVE_CUE = Pattern.compile("前|之前|以前|到|到达|赶到|抵达|期望到达");
+    private static final Pattern ARRIVE_CUE = Pattern.compile("前|之前|以前|到|到达|赶到|抵达|期望到达|去|前往|过去");
     private static final Pattern ARRIVE_VAGUE = Pattern.compile("一会儿|待会|等会|不久|马上");
     private static final Pattern SAME_BUILDING = Pattern.compile(
             "只(?:在|要|考虑)?本楼|仅在?本楼|不跨楼|不要跨楼|限本楼|同楼|本楼内|不出本楼|只要这栋楼|别跨楼");
@@ -71,11 +71,11 @@ public class DeterministicIntentParser implements IntentParserPort {
 
         LocalDate date = parseDate(text, context.today(), ambiguous, invalid);
         String slot = parseSlot(text, ambiguous, invalid);
-        String building = parseBuilding(text, context.buildings(), ambiguous, invalid);
-        Integer minFree = parseMinFree(text, ambiguous, invalid);
-
         List<BuildingBrief> buildings = context.buildings() == null ? List.of() : context.buildings();
         String startPlace = parseStartPlace(text, buildings, ambiguous);
+        String building = parseBuilding(text, buildings, startPlace, ambiguous, invalid);
+        Integer minFree = parseMinFree(text, ambiguous, invalid);
+
         OffsetDateTime arriveAt = parseArriveAt(text, date, context, ambiguous, invalid);
         Boolean sameBuildingOnly = SAME_BUILDING.matcher(text).find() ? Boolean.TRUE : null;
         Integer walkLimit = parseWalkLimit(text, ambiguous, invalid);
@@ -176,12 +176,13 @@ public class DeterministicIntentParser implements IntentParserPort {
         }
     }
 
-    private String parseBuilding(String text, List<BuildingBrief> buildings,
+    private String parseBuilding(String text, List<BuildingBrief> buildings, String startPlace,
                                  Set<SlotName> ambiguous, Set<SlotName> invalid) {
         Set<String> matched = new LinkedHashSet<>();
         if (buildings != null) {
             for (BuildingBrief b : buildings) {
-                if (b == null || b.buildingId() == null || b.buildingId().isBlank()) {
+                if (b == null || b.buildingId() == null || b.buildingId().isBlank()
+                        || b.buildingId().equals(startPlace)) {
                     continue;
                 }
                 if (matchesBuildingText(text, b)) {
@@ -197,7 +198,7 @@ public class DeterministicIntentParser implements IntentParserPort {
             return matched.iterator().next();
         }
         String withoutSlots = SLOT_TOKEN.matcher(text).replaceAll(" ");
-        if (UNKNOWN_BUILDING.matcher(withoutSlots).find()) {
+        if (startPlace == null && UNKNOWN_BUILDING.matcher(withoutSlots).find()) {
             invalid.add(SlotName.BUILDING);
         }
         return null;
@@ -228,8 +229,6 @@ public class DeterministicIntentParser implements IntentParserPort {
         tokens.add(t);
         String s = t.replace("学生公寓", "").replace("公寓", "").replace("食堂", "").replace("楼", "");
         tokens.add(s);
-        String s2 = s.replaceAll("\\d+", "");
-        tokens.add(s2);
         tokens.removeIf(x -> x == null || x.length() < 2);
         return tokens;
     }
@@ -330,6 +329,8 @@ public class DeterministicIntentParser implements IntentParserPort {
         if (!name.isEmpty()) {
             tokens.addAll(nameTokens(name));
         }
+        // “宿舍”只是场所泛称，不能映射到任意一栋宿舍楼；由前端位置选择器或后续澄清消歧。
+        tokens.remove("宿舍");
         return tokens;
     }
 

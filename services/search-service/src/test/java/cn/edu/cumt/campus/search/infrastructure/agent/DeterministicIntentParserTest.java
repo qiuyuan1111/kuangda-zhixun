@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -35,6 +36,33 @@ class DeterministicIntentParserTest {
         assertNull(parsed.slot());
         assertTrue(parsed.ambiguousSlots().contains(SlotName.SLOT));
         assertEquals(Set.of(), parsed.invalidSlots());
+    }
+
+    @Test
+    void arrivalCueSupportsGoAndLocationPrefixDoesNotTreatStartAsTarget() {
+        ParsedIntent go = parser.parse("明天下午3点去教1楼", context);
+        assertEquals(15, go.arriveAt().getHour());
+        assertEquals("J1", go.building());
+
+        AgentParseContext prefixedContext = new AgentParseContext(context.today(), context.now(), List.of(
+                new BuildingBrief("D1", "宿舍1", "DORM"),
+                new BuildingBrief("J1", "教1楼", "TEACHING"),
+                new BuildingBrief("J2", "教2楼", "TEACHING")));
+        ParsedIntent prefixed = parser.parse("从宿舍1出发，去教2楼。明天下午3点去", prefixedContext);
+        assertEquals("D1", prefixed.startPlace());
+        assertEquals("J2", prefixed.building());
+        assertFalse(prefixed.ambiguousSlots().contains(SlotName.BUILDING));
+
+        ParsedIntent genericDorm = parser.parse("我在宿舍，附近", prefixedContext);
+        assertNull(genericDorm.startPlace(), "泛称宿舍不得猜测成具体楼栋");
+
+        AgentParseContext numberedContext = new AgentParseContext(context.today(), context.now(), List.of(
+                new BuildingBrief("B1", "博学楼1号楼", "TEACHING"),
+                new BuildingBrief("B2", "博学楼2号楼", "TEACHING")));
+        ParsedIntent numbered = parser.parse("从博学楼1号楼出发，去博学楼2号楼。现在附近有空教室吗？", numberedContext);
+        assertEquals("B1", numbered.startPlace());
+        assertEquals("B2", numbered.building());
+        assertFalse(numbered.ambiguousSlots().contains(SlotName.BUILDING));
     }
 
     @Test

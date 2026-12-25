@@ -103,6 +103,7 @@ class DeepSeekIntentParserTest {
         assertEquals("json_object", request.path("response_format").path("type").asText());
         assertTrue(request.path("messages").get(1).path("content").asText().contains("教1楼"));
         assertTrue(request.path("messages").get(0).path("content").asText().contains("潮汐"));
+        assertTrue(request.path("messages").get(0).path("content").asText().contains("绝不是目标楼"));
 
         assertEquals(LocalDate.of(2026, 12, 18), parsed.date());
         assertEquals("S3", parsed.slot());

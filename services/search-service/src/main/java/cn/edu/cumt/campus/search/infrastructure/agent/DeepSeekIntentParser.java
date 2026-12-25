@@ -124,6 +124,7 @@ public class DeepSeekIntentParser implements IntentParserPort {
             6. 没有任何歧义或非法时，两个数组都输出 []。
             7. 只在本楼/同楼/不跨楼/限本楼等明确不跨楼要求时 sameBuildingOnly 置 true，否则填 null。
             8. 用户提到“潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前”，或提供起点楼栋、到达时间、步行时间上限、明确只在本楼时，tide 置 true；普通寻座查询 tide 置 false。
+            9. “从<起点楼>出发，去<目标楼>。”这类前缀中，startPlace 起始短语里的楼栋只表示出发点，绝不是目标楼 building；building 只能取目标短语或用户原话明确指定的目标楼，无法唯一确定时加入 ambiguousSlots。
             """;
 
     private String buildPrompt(AgentParseContext context, String message) {

@@ -4,11 +4,15 @@ import cn.edu.cumt.campus.search.api.AgentChatController;
 import cn.edu.cumt.campus.search.api.GlobalExceptionHandler;
 import cn.edu.cumt.campus.search.application.AgentChatService;
 import cn.edu.cumt.campus.search.application.CandidateQueryService;
+import cn.edu.cumt.campus.search.application.NearbySearchService;
 import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
 import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
+import cn.edu.cumt.campus.search.domain.model.NearbyBuilding;
+import cn.edu.cumt.campus.search.domain.model.NearbyResult;
+import cn.edu.cumt.campus.search.domain.model.NearbyRoomItem;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionItem;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
@@ -43,6 +47,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -54,6 +59,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -101,6 +110,7 @@ class AgentChatAcceptanceTest {
     private List<AgentAuditRecord> audits;
     private SwitchableParser parser;
     private CandidateQueryService candidateQueryService;
+    private NearbySearchService nearbySearchService;
     private AgentChatService agentChatService;
     private ObjectMapper objectMapper;
     private MockMvc mockMvc;
@@ -122,8 +132,15 @@ class AgentChatAcceptanceTest {
         parser = new SwitchableParser(new DeterministicIntentParser());
         candidateQueryService = new CandidateQueryService(resource, monitor, governance, properties,
                 new InMemoryProjectionCacheFactory());
-        agentChatService = new AgentChatService(parser, resource, candidateQueryService, properties,
-                audits::add, new InMemoryProjectionCacheFactory());
+        nearbySearchService = mock(NearbySearchService.class);
+        OffsetDateTime generatedAt = OffsetDateTime.now(BEIJING);
+        when(nearbySearchService.query(any(), eq(TRACE_ID))).thenReturn(new NearbyResult("rec-tc017",
+                List.of(new NearbyBuilding("J1", "教1楼", 6, 3, "MATRIX")),
+                List.of(new NearbyRoomItem("J1-305", "J1", 3, "305", "AVAILABLE",
+                        4, null, null, "HIGH", "SAME_DAY", "MEASURED", 0, "楼内排序")),
+                List.of(), "tide-1.0", "floor-1.0", generatedAt, generatedAt.plusSeconds(900), List.of()));
+        agentChatService = new AgentChatService(parser, resource, candidateQueryService, nearbySearchService,
+                properties, audits::add, new InMemoryProjectionCacheFactory());
 
         objectMapper = new ObjectMapper().findAndRegisterModules();
         objectMapper.registerModule(new JavaTimeModule());
@@ -433,19 +450,14 @@ class AgentChatAcceptanceTest {
                 toTextList(second.event("clarify").data().get("missingSlots")));
 
         SseStream third = chat("明天 10:00到", "sess-tide-clar-1", "tc-017-tide-3");
-        assertEquals(List.of("session", "fallback", "done"), third.names());
-        JsonNode fallback = third.event("fallback").data();
-        assertEquals("LLM_UNAVAILABLE", fallback.get("reason").asText());
-        assertTrue(fallback.get("message").asText().contains("普通筛选"));
-        JsonNode keep = fallback.get("keep");
-        assertEquals(TOMORROW.toString(), keep.get("date").asText());
-        assertEquals("S3", keep.get("slot").asText());
-        assertEquals("D1", keep.get("startPlace").asText());
-        assertTrue(keep.get("arriveAt").asText().startsWith(TOMORROW + "T10:00"),
-                "arriveAt 应为明天 10:00，实际: " + keep.get("arriveAt").asText());
-        assertNull(third.event("delta"));
+        assertEquals(List.of("session", "delta", "tide", "done"), third.names());
+        JsonNode tide = third.event("tide").data();
+        assertEquals("rec-tc017", tide.get("recommendId").asText());
+        assertEquals("J1-305", tide.get("items").get(0).get("roomId").asText());
+        assertEquals(4, tide.get("items").get(0).get("freeSeatNow").asInt());
+        assertTrue(third.event("delta").data().get("text").asText().contains("4"));
         assertNull(third.event("candidates"));
-        assertEquals("LLM_UNAVAILABLE", audits.get(audits.size() - 1).reason());
+        assertEquals("OK", audits.get(audits.size() - 1).reason());
     }
 
     /**
@@ -455,20 +467,18 @@ class AgentChatAcceptanceTest {
     void tcC017_allTideSlotsExtractedWithoutFabricatedNumbers() throws Exception {
         SseStream stream = chat("明天 S3 我在宿舍1 10:00到 附近 限本楼 步行最多10分钟", null, "tc-017-all-1");
 
-        assertEquals(List.of("session", "fallback", "done"), stream.names());
-        JsonNode fallback = stream.event("fallback").data();
-        assertEquals("LLM_UNAVAILABLE", fallback.get("reason").asText());
-        JsonNode keep = fallback.get("keep");
-        assertEquals(TOMORROW.toString(), keep.get("date").asText());
-        assertEquals("S3", keep.get("slot").asText());
-        assertEquals("D1", keep.get("startPlace").asText());
-        assertTrue(keep.get("arriveAt").asText().startsWith(TOMORROW + "T10:00"));
-        assertTrue(keep.get("sameBuildingOnly").asBoolean());
-        assertEquals(10, keep.get("walkLimit").asInt());
-        assertNull(stream.event("delta"), "安全回退不得输出解释文本/编造数值");
-        assertNull(stream.event("candidates"), "无白名单潮汐工具结果时不得输出候选");
-        assertFalse(fallback.get("message").asText().matches(".*\\d.*"), "回退文案不得出现编造数字");
-        assertEquals("LLM_UNAVAILABLE", audits.get(audits.size() - 1).reason());
+        assertEquals(List.of("session", "delta", "tide", "done"), stream.names());
+        JsonNode tide = stream.event("tide").data();
+        assertEquals("rec-tc017", tide.get("recommendId").asText());
+        assertEquals("J1", tide.get("targetBuildings").get(0).get("buildingId").asText());
+        assertEquals(6, tide.get("targetBuildings").get(0).get("walkMinutes").asInt());
+        assertEquals("J1-305", tide.get("items").get(0).get("roomId").asText());
+        assertEquals(4, tide.get("items").get(0).get("freeSeatNow").asInt());
+        String delta = stream.event("delta").data().get("text").asText();
+        assertTrue(delta.contains("4") && delta.contains("6"));
+        assertFalse(delta.contains("9"), "不得编造潮汐结果之外的数字");
+        assertNull(stream.event("candidates"), "潮汐分支输出 tide，而非 candidates");
+        assertEquals("OK", audits.get(audits.size() - 1).reason());
     }
 
     /**

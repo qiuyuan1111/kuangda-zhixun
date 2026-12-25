@@ -7,11 +7,16 @@ import cn.edu.cumt.campus.search.domain.exception.UpstreamUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
 import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.CandidateQuery;
+import cn.edu.cumt.campus.search.domain.model.NearbyBuilding;
+import cn.edu.cumt.campus.search.domain.model.NearbyQuery;
+import cn.edu.cumt.campus.search.domain.model.NearbyResult;
+import cn.edu.cumt.campus.search.domain.model.NearbyRoomItem;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RoomCandidate;
 import cn.edu.cumt.campus.search.domain.model.RoomListResult;
 import cn.edu.cumt.campus.search.domain.model.SortOption;
 import cn.edu.cumt.campus.search.domain.model.StaleState;
+import cn.edu.cumt.campus.search.domain.model.TravelMode;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentAuditRecord;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentCandidatesPayload;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentClarifyPayload;
@@ -25,6 +30,7 @@ import cn.edu.cumt.campus.search.domain.model.agent.AgentRejectedPayload;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentSessionPayload;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentSlots;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentStreamEvent;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentTidePayload;
 import cn.edu.cumt.campus.search.domain.model.agent.FallbackReason;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
@@ -78,7 +84,7 @@ public class AgentChatService {
 
     private final IntentParserPort intentParser;
     private final ResourceQueryPort resourceQueryPort;
-    private final CandidateQueryService candidateQueryService;
+    private final AgentReadOnlyToolRegistry readOnlyTools;
     private final SearchProperties properties;
     private final AgentAuditPort auditPort;
     private final ProjectionCache<String, ParsedIntent> parseCache;
@@ -117,12 +123,13 @@ public class AgentChatService {
     public AgentChatService(IntentParserPort intentParser,
                             ResourceQueryPort resourceQueryPort,
                             CandidateQueryService candidateQueryService,
+                            NearbySearchService nearbySearchService,
                             SearchProperties properties,
                             AgentAuditPort auditPort,
                             ProjectionCacheFactory cacheFactory) {
         this.intentParser = intentParser;
         this.resourceQueryPort = resourceQueryPort;
-        this.candidateQueryService = candidateQueryService;
+        this.readOnlyTools = new AgentReadOnlyToolRegistry(candidateQueryService, nearbySearchService);
         this.properties = properties;
         this.auditPort = auditPort;
         int maxEntries = Math.max(16, properties.getCache().getMaxEntries());
@@ -184,6 +191,7 @@ public class AgentChatService {
                 new AgentSessionPayload(sessionId, traceId)));
 
         if (AgentSafetyPolicy.isWriteOrInjection(command.message())) {
+            sessionCache.remove(operatorId + "|" + sessionId);
             audit(traceId, sessionId, ALLOWED_ACTION_SEARCH, "WARN", ACTION_AGENT_REJECTED, "WRITE_OR_INJECTION");
             events.add(new AgentStreamEvent(AgentEventName.REJECTED,
                     new AgentRejectedPayload(ErrorCode.FORBIDDEN.getCode(),
@@ -277,7 +285,7 @@ public class AgentChatService {
                             keep(slots));
                 }
 
-                SlotName missing = firstMissing(slots, tide);
+                SlotName missing = firstMissing(slots, tide, today);
                 if (missing != null) {
                     int nextRound = round + 1;
                     int maxRounds = Math.max(1, properties.getAgent().getMaxClarifyRounds());
@@ -295,11 +303,7 @@ public class AgentChatService {
                 }
 
                 if (tide) {
-                    // 潮汐场景（FR-C-016）：IF-C-04 / IF-C-05 不在本次任务范围，当前无白名单只读工具可调用 → 回退普通筛选，
-                    // 不编造距离/到达空座等数值。
-                    sessionCache.remove(sessionKey);
-                    return fail(events, sessionCache, sessionKey, sessionId, traceId,
-                            FallbackReason.LLM_UNAVAILABLE, "潮汐寻座暂不可用，已切换到普通筛选。", keep(slots));
+                    return handleTide(events, slots, command.message(), sessionKey, sessionId, traceId);
                 }
 
                 LocalDate date = slots.value(SlotName.DATE, LocalDate.class);
@@ -308,7 +312,7 @@ public class AgentChatService {
                 Integer minFree = slots.value(SlotName.MIN_FREE, Integer.class);
                 RoomListResult result;
                 try {
-                    result = candidateQueryService.query(new CandidateQuery(
+                    result = readOnlyTools.roomSearch(new CandidateQuery(
                             date, slot, building, minFree == null ? 0 : minFree,
                             SortOption.FREE_DESC.name(), 1, 20), traceId);
                 } catch (BizException ex) {
@@ -354,6 +358,153 @@ public class AgentChatService {
         } finally {
             releaseSessionLock(sessionKey, sessionLock);
         }
+    }
+
+    private List<AgentStreamEvent> handleTide(List<AgentStreamEvent> events, AgentSlots slots,
+                                               String originalMessage, String sessionKey,
+                                               String sessionId, String traceId) {
+        Integer walkLimit = slots.value(SlotName.WALK_LIMIT, Integer.class);
+        NearbyQuery query = new NearbyQuery(
+                slots.stringValue(SlotName.START_PLACE),
+                slots.value(SlotName.ARRIVE_AT, OffsetDateTime.class),
+                inferTravelMode(originalMessage, walkLimit),
+                slots.value(SlotName.SAME_BUILDING_ONLY, Boolean.class) != null
+                        && slots.value(SlotName.SAME_BUILDING_ONLY, Boolean.class),
+                sessionId);
+        NearbyResult result;
+        try {
+            result = readOnlyTools.nearbyTide(query, traceId);
+        } catch (BizException ex) {
+            FallbackReason reason = ex.getErrorCode() == ErrorCode.SERVICE_UNAVAILABLE
+                    ? FallbackReason.LLM_UNAVAILABLE : FallbackReason.PARSE_FAILED;
+            sessionCache.remove(sessionKey);
+            return fail(events, sessionCache, sessionKey, sessionId, traceId, reason,
+                    messageFor(reason), keep(slots));
+        } catch (UpstreamUnavailableException ex) {
+            sessionCache.remove(sessionKey);
+            return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                    FallbackReason.LLM_UNAVAILABLE, messageFor(FallbackReason.LLM_UNAVAILABLE), keep(slots));
+        } catch (RuntimeException ex) {
+            sessionCache.remove(sessionKey);
+            return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                    FallbackReason.PARSE_FAILED, messageFor(FallbackReason.PARSE_FAILED), keep(slots));
+        }
+
+        AgentTidePayload payload = result == null ? null : selectTidePayload(AgentTidePayload.from(result), slots);
+        if (payload == null) {
+            sessionCache.remove(sessionKey);
+            return fail(events, sessionCache, sessionKey, sessionId, traceId,
+                    FallbackReason.NO_VALID_DATA, messageFor(FallbackReason.NO_VALID_DATA), keep(slots));
+        }
+        events.add(new AgentStreamEvent(AgentEventName.DELTA, new AgentDeltaPayload(tideDelta(payload))));
+        events.add(new AgentStreamEvent(AgentEventName.TIDE, payload));
+        sessionCache.remove(sessionKey);
+        audit(traceId, sessionId, ALLOWED_ACTION_SEARCH, "INFO", ACTION_AGENT_SEARCH, "OK");
+        events.add(done(sessionId, traceId));
+        return events;
+    }
+
+    private static TravelMode inferTravelMode(String message, Integer walkLimit) {
+        String text = message == null ? "" : message;
+        if (containsAny(text, "骑行", "骑车", "单车", "自行车")) {
+            return TravelMode.RIDE;
+        }
+        if (containsAny(text, "步行", "走路") || walkLimit != null) {
+            return TravelMode.WALK;
+        }
+        return null;
+    }
+
+    private static boolean containsAny(String text, String... values) {
+        for (String value : values) {
+            if (text.contains(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static AgentTidePayload selectTidePayload(AgentTidePayload payload, AgentSlots slots) {
+        List<NearbyBuilding> buildings = payload.targetBuildings() == null ? List.of()
+                : payload.targetBuildings().stream().filter(java.util.Objects::nonNull).toList();
+        List<NearbyRoomItem> items = payload.items() == null ? List.of()
+                : payload.items().stream().filter(java.util.Objects::nonNull).toList();
+
+        Integer walkLimit = slots.value(SlotName.WALK_LIMIT, Integer.class);
+        if (walkLimit != null) {
+            buildings = buildings.stream().filter(b -> b.walkMinutes() <= walkLimit).toList();
+            List<String> allowed = buildings.stream().map(NearbyBuilding::buildingId).toList();
+            items = items.stream().filter(item -> allowed.contains(item.building())).toList();
+            if (buildings.isEmpty() || items.isEmpty()) {
+                return null;
+            }
+        }
+
+        String target = slots.stringValue(SlotName.BUILDING);
+        if (target != null) {
+            NearbyBuilding selected = buildings.stream()
+                    .filter(b -> target.equals(b.buildingId())).findFirst().orElse(null);
+            List<NearbyRoomItem> selectedItems = items.stream()
+                    .filter(item -> target.equals(item.building())).toList();
+            if (selected == null || selectedItems.isEmpty()) {
+                return null;
+            }
+            return payload.withSelection(List.of(selected), selectedItems);
+        }
+        return items.isEmpty() ? null : payload.withSelection(buildings, items);
+    }
+
+    private static String tideDelta(AgentTidePayload payload) {
+        NearbyRoomItem first = payload.items().get(0);
+        StringBuilder text = new StringBuilder("为你找到 ")
+                .append(first.building()).append(' ').append(first.roomNo()).append('。');
+        if (first.freeSeatNow() != null) {
+            text.append("现在有 ").append(first.freeSeatNow()).append(" 个可推荐空座。");
+        } else if (first.freeSeatLow() != null && first.freeSeatHigh() != null) {
+            text.append("到达时预计有 ").append(first.freeSeatLow()).append('~')
+                    .append(first.freeSeatHigh()).append(" 个可推荐空座。");
+        } else {
+            text.append("当前暂无有效实时空座数据。");
+            if (first.freeSeatLow() != null) {
+                text.append("到达时预计空座下界为 ").append(first.freeSeatLow()).append(" 个。");
+            }
+            if (first.freeSeatHigh() != null) {
+                text.append("到达时预计空座上界为 ").append(first.freeSeatHigh()).append(" 个。");
+            }
+        }
+        if ("INSUFFICIENT".equals(first.seatProbability())) {
+            text.append("样本不足，暂无法判断到座概率。");
+        }
+
+        NearbyBuilding path = payload.targetBuildings().stream()
+                .filter(b -> java.util.Objects.equals(b.buildingId(), first.building()))
+                .findFirst().orElse(null);
+        if (path != null) {
+            if (path.buildingName() != null && !path.buildingName().isBlank()) {
+                text.append(path.buildingName()).append('：');
+            }
+            text.append("步行 ").append(path.walkMinutes()).append(" 分钟，骑行 ")
+                    .append(path.rideMinutes()).append(" 分钟");
+            if ("FALLBACK".equals(path.pathSource())) {
+                text.append("（估算）");
+            }
+            text.append('。');
+        }
+
+        List<String> reasons = payload.degradeReason() == null ? List.of() : payload.degradeReason();
+        if (reasons.contains("NO_SAMPLE")) {
+            text.append("历史样本不足，预计结果仅供参考。");
+        }
+        if (reasons.contains("NO_LIVE_STATE") && first.freeSeatNow() != null) {
+            text.append("当前实时空座数据已降级，请以最新监测为准。");
+        }
+        if (reasons.contains("NO_COORD")) {
+            text.append("部分楼栋缺少坐标，路径耗时按估算展示。");
+        }
+        if (reasons.contains("QUOTA_LIMIT")) {
+            text.append("推荐配额已达上限，已为你提供其他可用选择。");
+        }
+        return text.toString();
     }
 
     private void applyParsed(AgentSlots slots, ParsedIntent parsed) {
@@ -459,11 +610,20 @@ public class AgentChatService {
         return ValidationError.NONE;
     }
 
-    private SlotName firstMissing(AgentSlots slots, boolean tide) {
-        List<SlotName> required = tide
-                ? List.of(SlotName.DATE, SlotName.SLOT, SlotName.START_PLACE, SlotName.ARRIVE_AT)
-                : List.of(SlotName.DATE, SlotName.SLOT, SlotName.BUILDING, SlotName.MIN_FREE);
-        for (SlotName name : required) {
+    private SlotName firstMissing(AgentSlots slots, boolean tide, LocalDate today) {
+        if (tide) {
+            if (!slots.has(SlotName.START_PLACE)) {
+                return SlotName.START_PLACE;
+            }
+            LocalDate date = slots.value(SlotName.DATE, LocalDate.class);
+            boolean futureDateWithoutArrival = date != null && !date.equals(today);
+            if (!slots.has(SlotName.ARRIVE_AT)
+                    && (futureDateWithoutArrival || slots.has(SlotName.SLOT))) {
+                return SlotName.ARRIVE_AT;
+            }
+            return null;
+        }
+        for (SlotName name : List.of(SlotName.DATE, SlotName.SLOT, SlotName.BUILDING, SlotName.MIN_FREE)) {
             if (!slots.has(name)) {
                 return name;
             }
@@ -477,7 +637,7 @@ public class AgentChatService {
             case SLOT -> "你想查询哪一节时段的教室？请给出 S1~S12 中的一个，例如 S3。";
             case BUILDING -> "你想查询哪栋教学楼的教室？请给出楼栋编号，例如 J1。";
             case MIN_FREE -> "你至少需要多少个可推荐空座？请给出一个数字（0~200）。";
-            case START_PLACE -> "你现在在哪栋楼或从哪里出发？请给出楼栋编号。";
+            case START_PLACE -> "你现在从哪里出发？可在上方选择区域选择，或提供具体楼栋名称/编号（如 J1）。";
             case ARRIVE_AT -> "你期望什么时候到达？请给出具体时刻，例如 10:00。";
             case SAME_BUILDING_ONLY -> "是否只考虑本楼的教室？请回答是或否。";
             case WALK_LIMIT -> "可接受的步行上限是多少分钟？请给出 1~30 的数字。";
@@ -581,6 +741,7 @@ public class AgentChatService {
                                         FallbackReason reason,
                                         String message,
                                         AgentKeep keep) {
+        sessions.remove(sessionKey);
         audit(traceId, sessionId, "DEGRADE", "WARN", ACTION_AGENT_FALLBACK, reason.name());
         events.add(new AgentStreamEvent(AgentEventName.FALLBACK,
                 new AgentFallbackPayload(reason, message, keep)));
