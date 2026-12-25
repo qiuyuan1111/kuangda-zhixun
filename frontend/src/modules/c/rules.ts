@@ -1,5 +1,12 @@
 import { ApiError } from '@/api/client'
-import type { RoomItem, SortOption, StaleState, UnavailableScope } from './api'
+import type {
+  BuildingItem,
+  NearbyRoomItem,
+  RoomItem,
+  SortOption,
+  StaleState,
+  UnavailableScope,
+} from './api'
 
 const STALE_LABELS: Record<StaleState, string> = {
   FRESH: '新鲜 FRESH',
@@ -144,4 +151,76 @@ export function describeSearchError(error: unknown): string {
     return `${base}${error.traceId ? `（traceId: ${error.traceId}）` : ''}`
   }
   return error instanceof Error ? error.message : '查询失败，请稍后重试'
+}
+
+export function selectableBuildings(buildings: BuildingItem[], teachingOnly = false): BuildingItem[] {
+  return buildings
+    .filter((item) => item.status !== 'DISABLED' && (!teachingOnly || item.buildingType === 'TEACHING'))
+    .sort((a, b) => a.buildingName.localeCompare(b.buildingName, 'zh-CN'))
+}
+
+function buildingAliases(building: BuildingItem): string[] {
+  const name = building.buildingName.trim()
+  return [...new Set([building.buildingId.trim(), name, name.replace(/楼$/, '')].filter(Boolean))]
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function messageMentionsBuilding(message: string, building: BuildingItem): boolean {
+  return buildingAliases(building).some((alias) => {
+    if (/^[A-Za-z]+\d+$/.test(alias)) {
+      return new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(alias)}(?![A-Za-z0-9])`, 'i').test(message)
+    }
+    return message.includes(alias)
+  })
+}
+
+/** 位置选择器只补足原话未明确提到的楼栋，展示与发送均不包含内部位置 ID。 */
+export function buildAgentMessage(
+  message: string,
+  start?: BuildingItem,
+  target?: BuildingItem,
+): string {
+  const original = message.trim()
+  const clauses: string[] = []
+  if (start && !messageMentionsBuilding(original, start)) clauses.push(`从${start.buildingName}出发`)
+  if (target && !messageMentionsBuilding(original, target)) clauses.push(`去${target.buildingName}`)
+  return clauses.length ? `${clauses.join('，')}。${original}` : original
+}
+
+export function nearbySeatNowText(item: Pick<NearbyRoomItem, 'freeSeatNow'>): string {
+  return item.freeSeatNow === null || item.freeSeatNow === undefined
+    ? '未知/样本不足'
+    : `${item.freeSeatNow} 个`
+}
+
+export function nearbySeatRangeText(
+  item: Pick<NearbyRoomItem, 'freeSeatLow' | 'freeSeatHigh'>,
+): string {
+  if (item.freeSeatLow !== null && item.freeSeatLow !== undefined
+    && item.freeSeatHigh !== null && item.freeSeatHigh !== undefined) {
+    return `${item.freeSeatLow}～${item.freeSeatHigh} 个`
+  }
+  if (item.freeSeatLow !== null && item.freeSeatLow !== undefined) return `下界 ${item.freeSeatLow} 个`
+  if (item.freeSeatHigh !== null && item.freeSeatHigh !== undefined) return `上界 ${item.freeSeatHigh} 个`
+  return '未知/样本不足'
+}
+
+export function seatProbabilityText(value: NearbyRoomItem['seatProbability']): string {
+  const labels: Record<NearbyRoomItem['seatProbability'], string> = {
+    HIGH: '高',
+    MEDIUM: '中',
+    LOW: '低',
+    INSUFFICIENT: '样本不足',
+  }
+  return labels[value]
+}
+
+export function describeChatError(error: unknown): string {
+  if (error instanceof ApiError) {
+    return `${error.message}${error.traceId ? `（traceId: ${error.traceId}）` : ''}`
+  }
+  return error instanceof Error ? error.message : '智能寻座失败，请稍后重试'
 }
