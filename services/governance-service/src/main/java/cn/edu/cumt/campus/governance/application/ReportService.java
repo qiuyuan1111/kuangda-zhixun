@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -38,6 +39,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,7 +61,10 @@ public class ReportService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final ReportDocxExporter docxExporter;
+    private final ReportTemplateRenderer templateRenderer;
+    private final Executor reportExecutor;
     private final String storageDir;
+    private final String templateVersion;
 
     public ReportService(
             StudentAuthenticator authenticator,
@@ -65,7 +73,10 @@ public class ReportService {
             ObjectMapper objectMapper,
             Clock clock,
             ReportDocxExporter docxExporter,
-            @Value("${campus.governance.report.storage-dir:target/reports}") String storageDir
+            ReportTemplateRenderer templateRenderer,
+            @Qualifier("reportExecutor") Executor reportExecutor,
+            @Value("${campus.governance.report.storage-dir:target/reports}") String storageDir,
+            @Value("${campus.governance.report.template-version:V1}") String templateVersion
     ) {
         this.authenticator = authenticator;
         this.repository = repository;
@@ -73,7 +84,10 @@ public class ReportService {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.docxExporter = docxExporter;
+        this.templateRenderer = templateRenderer;
+        this.reportExecutor = reportExecutor;
         this.storageDir = storageDir;
+        this.templateVersion = templateVersion;
     }
 
     public ReportView createReport(
@@ -94,7 +108,7 @@ public class ReportService {
             return replay(existing.get(), requestHash);
         }
         try {
-            ReportView result = transactionTemplate.execute(status -> {
+            ReportView result = executeInReportExecutor(() -> transactionTemplate.execute(status -> {
                 Instant now = now();
                 String reportId = generateReportId(now);
                 Map<String, Object> scopeMap = new LinkedHashMap<>();
@@ -150,9 +164,9 @@ public class ReportService {
                 snapshotCanonical.put("missingDataNotes", missingNotes);
                 String snapshotHash = sha256(toJson(snapshotCanonical).getBytes(StandardCharsets.UTF_8));
 
-                List<String> lines = buildDocumentLines(
-                        reportId, now, scopeMap, tickets, health, missingNotes);
-                byte[] docx = docxExporter.export("校园智能寻座平台运营报告", lines);
+                List<String> lines = templateRenderer.render(buildTemplateValues(
+                        reportId, now, scopeMap, tickets, health, missingNotes));
+                byte[] docx = docxExporter.export(lines);
                 String fileHash = sha256(docx);
                 String objectKey = reportId + ".docx";
                 try {
@@ -167,7 +181,7 @@ public class ReportService {
                         reportId,
                         admin.userId(),
                         toJson(scopeMap),
-                        "V1",
+                        templateVersion,
                         "SUCCESS",
                         now,
                         objectKey,
@@ -191,7 +205,7 @@ public class ReportService {
                 repository.insertIdempotency(
                         admin.userId(), OPERATION, idempotencyKey, requestHash, toJson(view), now);
                 return view;
-            });
+            }));
             log.info("event=report_generated route=/api/v1/governance/reports traceId={} status=200 code=0 outcome=SUCCESS",
                     traceId);
             return result;
@@ -272,7 +286,7 @@ public class ReportService {
         }
     }
 
-    private List<String> buildDocumentLines(
+    private Map<String, String> buildTemplateValues(
             String reportId,
             Instant now,
             Map<String, Object> scopeMap,
@@ -280,52 +294,77 @@ public class ReportService {
             Map<String, Object> health,
             List<String> missingNotes
     ) {
-        List<String> lines = new ArrayList<>();
-        lines.add("报告编号：" + reportId);
-        lines.add("生成时间：" + DateTimeFormatter.ISO_INSTANT.format(now));
-        lines.add("统计范围：from=" + valueOrNone(scopeMap.get("from"))
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("reportId", reportId);
+        values.put("generatedAt", DateTimeFormatter.ISO_INSTANT.format(now));
+        values.put("scope", "from=" + valueOrNone(scopeMap.get("from"))
                 + ", to=" + valueOrNone(scopeMap.get("to"))
                 + ", roomId=" + valueOrNone(scopeMap.get("roomId"))
                 + ", prompt=" + valueOrNone(scopeMap.get("prompt")));
-        lines.add("一、工单统计");
-        lines.add("工单总数：" + tickets.get("total"));
-        addCountLines(lines, "状态", castCounts(tickets.get("byStatus")));
-        addCountLines(lines, "类型", castCounts(tickets.get("byType")));
-        lines.add("已修复工单数：" + tickets.get("repaired"));
-        if (((Number) tickets.get("total")).longValue() == 0L) {
-            lines.add("无记录（所选范围内无工单数据）");
-        }
-        lines.add("二、健康事件统计");
-        lines.add("健康事件总数：" + health.get("total"));
-        addCountLines(lines, "状态", castCounts(health.get("byStatus")));
-        addCountLines(lines, "来源", castCounts(health.get("bySource")));
-        addCountLines(lines, "类型", castCounts(health.get("byType")));
-        if (((Number) health.get("total")).longValue() == 0L) {
-            lines.add("无记录（所选范围内无健康事件数据）");
-        }
-        lines.add("三、缺失数据说明");
+        values.put("ticketTotal", String.valueOf(tickets.get("total")));
+        values.put("ticketStatusLines", formatCountLines("状态", castCounts(tickets.get("byStatus"))));
+        values.put("ticketTypeLines", formatCountLines("类型", castCounts(tickets.get("byType"))));
+        values.put("repairedCount", String.valueOf(tickets.get("repaired")));
+        values.put("ticketMissingNote",
+                ((Number) tickets.get("total")).longValue() == 0L ? "无记录（所选范围内无工单数据）" : "");
+        values.put("healthTotal", String.valueOf(health.get("total")));
+        values.put("healthStatusLines", formatCountLines("状态", castCounts(health.get("byStatus"))));
+        values.put("healthSourceLines", formatCountLines("来源", castCounts(health.get("bySource"))));
+        values.put("healthTypeLines", formatCountLines("类型", castCounts(health.get("byType"))));
+        values.put("healthMissingNote",
+                ((Number) health.get("total")).longValue() == 0L ? "无记录（所选范围内无健康事件数据）" : "");
         if (missingNotes.isEmpty()) {
-            lines.add("无缺失数据说明");
+            values.put("missingDataSection", "无缺失数据说明");
         } else {
+            List<String> noteLines = new ArrayList<>();
             for (String note : missingNotes) {
-                lines.add("- " + note);
+                noteLines.add("- " + note);
             }
+            values.put("missingDataSection", String.join("\n", noteLines));
         }
-        lines.add("四、数据来源与生成时间");
-        lines.add("数据来源：campus_governance.feedback_ticket、campus_governance.health_event、campus_governance.report_snapshot");
-        lines.add("生成时间：" + DateTimeFormatter.ISO_INSTANT.format(now));
-        return lines;
+        return values;
     }
 
-    private static void addCountLines(List<String> lines, String label, Map<String, Long> counts) {
+    private static String formatCountLines(String label, Map<String, Long> counts) {
+        List<String> lines = new ArrayList<>();
         for (Map.Entry<String, Long> entry : counts.entrySet()) {
             lines.add(label + " " + entry.getKey() + "：" + entry.getValue());
         }
+        return String.join("\n", lines);
     }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Long> castCounts(Object value) {
         return value instanceof Map<?, ?> map ? (Map<String, Long>) map : Map.of();
+    }
+
+    private <T> T executeInReportExecutor(Callable<T> task) {
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return task.call();
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }, reportExecutor).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof DuplicateKeyException duplicate) {
+                throw duplicate;
+            }
+            if (cause instanceof ApiException apiException) {
+                throw apiException;
+            }
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
     }
 
     private static String valueOrNone(Object value) {

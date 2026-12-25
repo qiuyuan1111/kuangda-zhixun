@@ -107,3 +107,67 @@ mvn test
 ```
 
 测试使用 H2（MySQL 兼容模式）与本地 HTTP 桩，不连接真实 MySQL、A 服务或 CodeArts。真实 MySQL/Flyway、A/D 联调、限流与生产认证尚未验证。
+
+## 独立部署与运维说明（TN-E-012）
+
+治理服务可独立部署：源码位于 `services/governance-service/`，数据库迁移位于 `database/governance/migration/`（共 10 个版本，其中 `V20261225_010__add_ticket_query_indexes.sql` 为 E-API-08 列表排序与 E-API-19 类型统计新增查询索引，不改动已有迁移/字段/约束）。运行时依赖 MySQL 8.0（`campus_governance` 库）与 Java 21 JRE，无需 A/B/C/D 服务即可启动（反馈资格核验通过 `RESOURCE_BASE_URL` 调用 A IF-A-02，未配置/不可达时返回 `503/50301`）。
+
+部署步骤（在干净目录验证）：
+
+```bash
+# 1. 准备空的独立数据库并执行迁移 SQL（生产可由 Flyway 执行；当前版本 FLYWAY_ENABLED=false 仅表示由 DBA 预建）
+mysql -h <MYSQL_HOST> -P <PORT> -u <ADMIN_USER> -p -e "CREATE DATABASE campus_governance CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;"
+for f in database/governance/migration/V*.sql; do mysql -h <MYSQL_HOST> -P <PORT> -u <ADMIN_USER> -p campus_governance < "$f"; done
+
+# 2. 构建与启动（密钥仅通过环境变量提供，不写入仓库）
+cd services/governance-service
+mvn -DskipTests package
+JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.jar
+```
+
+必需环境变量与配置清单：
+
+| 配置项 / 环境变量 | 说明 | 默认 |
+|---|---|---|
+| `SERVER_ADDRESS` / `SERVER_PORT` | 监听地址与端口 | `0.0.0.0` / `8085` |
+| `MYSQL_HOST` / `MYSQL_PORT` | 独立治理库 MySQL 地址 | `127.0.0.1` / `3306` |
+| `GOVERNANCE_DB_NAME` / `GOVERNANCE_DB_USER` / `GOVERNANCE_DB_PASSWORD` | 独立治理库库名与专用账号（只连 `campus_governance`） | `campus_governance` / `svc_governance_app` / 空 |
+| `GOVERNANCE_FEEDBACK_CONTEXT_KEY` | 与模块 D 联合评审的 32 字节 Base64 AES-256-GCM 上下文密钥 | 空 |
+| `GOVERNANCE_SERVICE_TOKEN` | 调用 A `IF-A-02` 的服务令牌 | 空 |
+| `RESOURCE_BASE_URL` / `RESOURCE_ELIGIBILITY_BUDGET_MS` | A 服务地址与资格核验总预算 | `http://127.0.0.1:8081` / `1000` |
+| `GOVERNANCE_RELATION_WINDOW` | 同座位重复反馈关联时间窗（ISO-8601 时长） | `24h` |
+| `GOVERNANCE_HEALTH_STALE_SECONDS` | 健康超时停更阈值 T（秒） | `90` |
+| `campus.governance.health.stale-thresholds` | 按故障类别/来源覆盖 T 的规则表（配置新增，无需改代码） | 空 |
+| `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换） | 空 |
+| `campus.governance.report.template` / `template-version` | Word 报告模板资源位置与版本标识（新增模板仅需新增资源并改配置） | `classpath:report-templates/default-v1.txt` / `V1` |
+| `campus.governance.report.storage-dir` | DOCX 本地存储目录（生产应指向私有对象存储适配） | `target/reports` |
+
+独立部署复现步骤与检查项（`tools/nfr/e012_deploy_check.py` 可自动执行并输出 `tn-e-012.json`）：
+
+1. 新建独立 MySQL 库并按版本顺序执行 `database/governance/migration/*.sql`，确认 10 个迁移文件全部成功；
+2. 以独立端口启动构建产物 JAR，`GET /actuator/health` 返回 `UP`；
+3. 使用治理管理员/学生/服务令牌验证关键接口：`/api/v1/governance/tickets`、`/api/v1/governance/tickets/{ticketNo}`、`/api/v1/governance/statistics`、`/api/v1/governance/health-events`、`/api/v1/governance/feedbacks/mine`；
+4. 核对源码/迁移/README 部署清单齐套，记录 JAR SHA-256 与迁移清单归档（`tn-e-012.json`）。
+
+已知运维边界：当前 `POST /reports` 在独立有界执行器内同步生成并返回 `SUCCESS`（未下沉为 MQ 异步任务）；持久化依赖真实 MySQL 主从/备份策略（由部署平台负责）；Kafka Outbox 投递器/消费者与统一认证解析尚未在本服务内实现，部署时需按架构设计对接。
+
+## NFR 验证工具与证据（TN-E-001 ~ TN-E-012）
+
+`tools/nfr/` 提供可重复执行的 NFR 验证脚本（不参与 `mvn test`，避免长时间压测进入常规质量门禁）：
+
+| 测试 | 工具/用例 | 说明 |
+|---|---|---|
+| TN-E-001 | `tools/nfr/E001LoadTest.mjs` + `seed_tickets.py` + `eligibility_stub.py` | 10000 工单基数、500 并发虚拟用户、10 分钟首轮独立压测（平均 10s 思考时间抖动、15s 爬坡、前 30s 预热不计）；混比 50% 列表/20% 详情/15% 本人列表/5% 分类统计/10% 反馈提交，列表按典型分页分布；输出 `tn-e-001-report.json` 与逐秒原始统计 CSV；二期 30000 QPS 联合混合压测（含十路视频）随 P1 十路就绪后执行 |
+| TN-E-002 | `NfrE002DiagnosisAccuracyTest` | 正常/超时/五类故障 70 样本，分类准确率 100% ≥ 95%，输出混淆矩阵 `tn-e-002.json` |
+| TN-E-003 | `NfrE003DetectionLatencyTest` | 四类故障各重复 3 次，故障发生至健康事件生成最大耗时 ≤ 10s，输出 `tn-e-003.json` |
+| TN-E-004 | `NfrE004RestrictionSyncLatencyTest` | 核实生效/修复解除至 C/D 限制快照可见耗时 ≤ 3s，快照水位与 outbox 一致，输出 `tn-e-004.json` |
+| TN-E-005 | `NfrE005ReportPerformanceTest` + `tools/nfr/e005_e006_real_check.py` | 1000 工单 + 1000 健康事件重复导出 5 次，每次 ≤ 10s；输出 `tn-e-005*.json` |
+| TN-E-006 | `NfrE006ReportCorrectnessTest` + `tools/nfr/e005_e006_real_check.py` | 打开 DOCX 逐项对账源表，一致率 100%，空范围显式“无记录”不编造；输出 `tn-e-006*.json` |
+| TN-E-007 | `NfrE007ReliabilityTest` + `tools/nfr/e007_restart_drill.mjs` | 重复/并发同键幂等、零脏重复；真实停服重启后已确认工单零丢失、重启后同键重放仍返回原工单；输出 `tn-e-007*.json` |
+| TN-E-008 | `NfrE008SecurityAcceptanceTest` | 33 项跨账号/角色/对象级越权用例，拦截率 100%；输出 `tn-e-008.json` |
+| TN-E-009 | `NfrE009AuditTraceabilityTest` | 受理→核实→暂停推荐→修复→关闭 + 诊断/恢复全链路审计字段完整率 100%；输出 `tn-e-009.json` |
+| TN-E-010 | `NfrE010ExtensibilityTest` | 仅通过配置/模板资源新增故障类别 `POWER_FAILURE`、超时规则（30s）与新 Word 模板 V2，核心代码零修改；输出 `tn-e-010.json` |
+| TN-E-011 | `NfrE011LoadIsolationTest` | 核心查询压测并行触发报告导出与健康诊断，核心查询 P95 远低于 300ms SLO、成功率 100%；输出 `tn-e-011.json` |
+| TN-E-012 | `tools/nfr/e012_deploy_check.py` | 独立 MySQL 库 + 迁移 + JAR 部署复现清单检查；输出 `tn-e-012.json` |
+
+运行 `mvn test` 执行 TN-E-002~011 的自动化验收用例（证据目录可通过 `-Dnfr.evidence.dir=<path>` 指定）；TN-E-001/005/006/007/012 的真实进程/MySQL 复现脚本见 `tools/nfr/README.md`。

@@ -14,6 +14,7 @@ public class GovernanceProperties {
     private Duration relationWindow = Duration.ofHours(24);
     private final Auth auth = new Auth();
     private final Eligibility eligibility = new Eligibility();
+    private final Health health = new Health();
 
     public String getContextKey() {
         return contextKey;
@@ -45,6 +46,10 @@ public class GovernanceProperties {
 
     public Eligibility getEligibility() {
         return eligibility;
+    }
+
+    public Health getHealth() {
+        return health;
     }
 
     public static class Auth {
@@ -110,6 +115,28 @@ public class GovernanceProperties {
 
         public void setBudgetMs(long budgetMs) {
             this.budgetMs = budgetMs;
+        }
+    }
+
+    public static class Health {
+
+        private long staleThresholdSeconds = 90;
+        private Map<String, Long> staleThresholds = new LinkedHashMap<>();
+
+        public long getStaleThresholdSeconds() {
+            return staleThresholdSeconds;
+        }
+
+        public void setStaleThresholdSeconds(long staleThresholdSeconds) {
+            this.staleThresholdSeconds = staleThresholdSeconds;
+        }
+
+        public Map<String, Long> getStaleThresholds() {
+            return staleThresholds;
+        }
+
+        public void setStaleThresholds(Map<String, Long> staleThresholds) {
+            this.staleThresholds = staleThresholds == null ? new LinkedHashMap<>() : staleThresholds;
         }
     }
 }
