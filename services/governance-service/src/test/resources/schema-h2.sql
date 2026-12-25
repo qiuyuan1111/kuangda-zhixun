@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS health_event;
 DROP TABLE IF EXISTS ticket_layout_mapping;
 DROP TABLE IF EXISTS ticket_transfer;
 DROP TABLE IF EXISTS outbox_event;
+DROP TABLE IF EXISTS inbox_event;
 DROP TABLE IF EXISTS restriction_snapshot_state;
 DROP TABLE IF EXISTS seat_restriction_case;
 DROP TABLE IF EXISTS seat_restriction;
@@ -205,6 +206,18 @@ CREATE TABLE outbox_event (
   published_at TIMESTAMP(3) NULL,
   trace_id VARCHAR(36) NOT NULL,
   CONSTRAINT uk_outbox_version UNIQUE (event_type, aggregate_key, aggregate_version)
+);
+
+CREATE TABLE inbox_event (
+  consumer_group VARCHAR(128) NOT NULL,
+  source_module VARCHAR(16) NOT NULL,
+  event_id VARCHAR(128) NOT NULL,
+  event_type VARCHAR(64) NOT NULL,
+  aggregate_key VARCHAR(255) NOT NULL,
+  aggregate_version BIGINT NOT NULL,
+  occurred_at TIMESTAMP(3) NOT NULL,
+  processed_at TIMESTAMP(3) NOT NULL,
+  PRIMARY KEY (consumer_group, source_module, event_id)
 );
 
 CREATE TABLE ticket_layout_mapping (
