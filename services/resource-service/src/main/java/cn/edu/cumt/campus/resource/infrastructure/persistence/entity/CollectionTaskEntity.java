@@ -1,12 +1,21 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedSmallIntJdbcType;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.type.UnsignedTinyIntJdbcType;
 import org.hibernate.annotations.JdbcType;
 import java.time.Instant;
 import java.time.LocalDate;
 
+/**
+ * 教务采集任务台账持久化实体（表 {@code collection_task}），记录双阶段状态与续传幂等键。
+ */
 @Entity
 @Table(name = "collection_task")
 public class CollectionTaskEntity {
@@ -150,7 +159,9 @@ public class CollectionTaskEntity {
     public Instant getCapturedAt() { return capturedAt; }
     public void setCapturedAt(Instant capturedAt) { this.capturedAt = capturedAt; }
     public String getUploadIdempotencyKey() { return uploadIdempotencyKey; }
-    public void setUploadIdempotencyKey(String uploadIdempotencyKey) { this.uploadIdempotencyKey = uploadIdempotencyKey; }
+    public void setUploadIdempotencyKey(String uploadIdempotencyKey) {
+        this.uploadIdempotencyKey = uploadIdempotencyKey;
+    }
     public boolean isFallbackHandled() { return fallbackHandled; }
     public void setFallbackHandled(boolean fallbackHandled) { this.fallbackHandled = fallbackHandled; }
     public String getFallbackStrategy() { return fallbackStrategy; }

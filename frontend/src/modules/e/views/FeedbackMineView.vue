@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { ApiError } from '@/api/client'
-import AsyncPanel from '@/components/AsyncPanel.vue'
+import Glyph from '@/studio/Glyph.vue'
+import {shortTime} from '@/studio/context'
 import { listMyFeedbacks, type MyFeedbackItem } from '../api'
 import { problemTypeLabel, ticketStatusLabel } from '../rules'
 
@@ -57,66 +58,31 @@ watch(statusFilter, () => {
 
 onMounted(load)
 </script>
-
 <template>
-  <div class="page-card">
-    <h1 class="page-title">我的反馈</h1>
-    <p class="page-subtitle">查看本人提交的反馈工单和当前处理状态。</p>
-
-    <div class="toolbar">
-      <el-select v-model="statusFilter" placeholder="全部状态" clearable size="small" style="width: 150px">
-        <el-option label="待受理" value="PENDING" />
-        <el-option label="处理中" value="PROCESSING" />
-        <el-option label="已修复" value="REPAIRED" />
-        <el-option label="已关闭" value="CLOSED" />
-      </el-select>
-      <el-button size="small" @click="load">刷新</el-button>
+  <div class="split topline">
+    <div><h1>我的反馈</h1><p class="muted">查看已提交的问题与最新处理进度。</p></div>
+    <div class="row">
+      <select v-model="statusFilter" aria-label="工单状态">
+        <option value="">全部状态</option>
+        <option v-for="s in ['PENDING','PROCESSING','MANUAL_REVIEW','REPAIRED','CLOSED']" :key="s" :value="s">{{ticketStatusLabel(s)}}</option>
+      </select>
+      <button class="btn" @click="load" :disabled="loading"><Glyph name="Refresh" :size="16"/>刷新</button>
     </div>
-
-    <AsyncPanel
-      :loading="loading"
-      :error="errorMessage"
-      :empty="!loading && !errorMessage && items.length === 0"
-      empty-text="暂无反馈记录"
-      @retry="load"
-    >
-      <el-table :data="items" stripe style="width: 100%">
-        <el-table-column prop="ticketNo" label="工单号" min-width="180" />
-        <el-table-column label="问题类型" width="150">
-          <template #default="{ row }">{{ problemTypeLabel(row.type) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="110">
-          <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small">{{ ticketStatusLabel(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="description" label="问题描述" min-width="220" show-overflow-tooltip />
-        <el-table-column label="提交时间" width="170">
-          <template #default="{ row }">{{ row.createdAt }}</template>
-        </el-table-column>
-      </el-table>
-      <div class="pager">
-        <el-pagination
-          layout="total, prev, pager, next"
-          :total="total"
-          :page-size="pageSize"
-          :current-page="page"
-          @current-change="onPageChange"
-        />
-      </div>
-    </AsyncPanel>
+  </div>
+  <div v-if="errorMessage" class="alert">{{errorMessage}}</div>
+  <div v-else-if="!items.length" class="panel blank empty">
+    <Glyph name="ChatDotSquare" :size="42"/>
+    <h2>{{loading?'读取中…':statusFilter?'该状态下暂无反馈':'还没有提交过反馈'}}</h2>
+    <p>遇到座位问题时，可在教室座位图上选择位置并提交反馈。</p>
+    <RouterLink class="btn primary" to="/search">查找教室</RouterLink>
+  </div>
+  <div v-else class="stack">
+    <article class="panel padded" v-for="item in items" :key="item.ticketNo">
+      <div class="split"><h3>{{problemTypeLabel(item.type)}}</h3><el-tag :type="statusTagType(item.status)">{{ticketStatusLabel(item.status)}}</el-tag></div>
+      <p>{{item.description}}</p>
+      <footer class="split muted small"><span>工单 {{item.ticketNo}}</span><span>更新于 {{shortTime(item.updatedAt)}}</span></footer>
+    </article>
+    <el-pagination v-if="total>pageSize" :page-size="pageSize" :total="total" :current-page="page" layout="prev,pager,next" @current-change="onPageChange"/>
   </div>
 </template>
-
-<style scoped>
-.toolbar {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.pager {
-  margin-top: 12px;
-  display: flex;
-  justify-content: flex-end;
-}
-</style>
+<style scoped>.topline p{margin-top:5px}.empty{padding:80px 20px}.empty .el-icon{color:var(--teal)}.empty h2{color:var(--ink)}article p{overflow-wrap:anywhere;margin:18px 0}footer{border-top:1px solid var(--line);padding-top:13px}</style>

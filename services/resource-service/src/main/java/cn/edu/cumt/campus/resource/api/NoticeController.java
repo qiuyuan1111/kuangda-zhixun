@@ -14,7 +14,16 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -31,6 +40,9 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/v1/resource/notices")
 public class NoticeController {
+
+    private static final String DEFAULT_PAGE = "1";
+    private static final String DEFAULT_PAGE_SIZE = "20";
 
     private final NoticeUploadUseCase noticeUploadUseCase;
     private final NoticeReviewUseCase noticeReviewUseCase;
@@ -112,8 +124,8 @@ public class NoticeController {
             @RequestParam(value = "roundId", required = false) String roundId,
             @RequestParam(value = "date", required = false) String date,
             @RequestParam(value = "buildingId", required = false) String buildingId,
-            @RequestParam(value = "page", defaultValue = "1") int page,
-            @RequestParam(value = "pageSize", defaultValue = "20") int pageSize) {
+            @RequestParam(value = "page", defaultValue = DEFAULT_PAGE) int page,
+            @RequestParam(value = "pageSize", defaultValue = DEFAULT_PAGE_SIZE) int pageSize) {
         AuthContext.Principal p = requireAdmin();
         LocalDate parsedDate = (date != null && !date.isBlank()) ? LocalDate.parse(date) : null;
         return ApiResponse.ok(p.traceId(),

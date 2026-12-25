@@ -17,6 +17,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Bearer 认证过滤器：启用 JWKS 时互斥走 RS256 JWT 验签，未启用时仅允许测试配置令牌。
+ */
 @Component
 public class SimpleBearerAuthFilter extends OncePerRequestFilter {
 

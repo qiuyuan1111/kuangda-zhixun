@@ -145,12 +145,14 @@ public final class EligibilityPolicy {
             switch (token) {
                 case PRIORITY_BUILDING_DISABLED -> {
                     if (!buildingEnabled) {
-                        return Decision.unavailable(REASON_DISABLED, activeNoticeVersion, activeValidFrom, activeValidTo);
+                        return Decision.unavailable(REASON_DISABLED,
+                                activeNoticeVersion, activeValidFrom, activeValidTo);
                     }
                 }
                 case PRIORITY_ROOM_DISABLED -> {
                     if (!roomEnabled) {
-                        return Decision.unavailable(REASON_DISABLED, activeNoticeVersion, activeValidFrom, activeValidTo);
+                        return Decision.unavailable(REASON_DISABLED,
+                                activeNoticeVersion, activeValidFrom, activeValidTo);
                     }
                 }
                 case PRIORITY_TEMP_CLOSED -> {

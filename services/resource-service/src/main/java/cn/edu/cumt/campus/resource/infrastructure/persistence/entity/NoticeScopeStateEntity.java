@@ -1,9 +1,18 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.time.LocalDate;
 
+/**
+ * 公告范围现行状态与并发锁锚点实体（表 {@code notice_scope_state}）。
+ */
 @Entity
 @Table(name = "notice_scope_state")
 public class NoticeScopeStateEntity {

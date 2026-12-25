@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AsyncPanel from '@/components/AsyncPanel.vue'
-import SourceBadge from '@/components/SourceBadge.vue'
 import { ApiError, createIdempotencyKey } from '@/api/client'
 import {
   fetchSeatDetail,
@@ -13,8 +11,6 @@ import {
   type SeatStreamEvent,
 } from '../api'
 import {
-  DISPLAY_STATE_ORDER,
-  displayStateMeta,
   feedbackContextIdempotencyKey,
   formatDateTime,
   invalidTypeLabel,
@@ -26,6 +22,7 @@ import {
   type SeatPoint,
 } from '../rules'
 import SeatMapSvg from './SeatMapSvg.vue'
+import { hasLauncher, slotText } from '@/studio/context'
 
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'error'
 
@@ -38,7 +35,7 @@ const roomId = computed(() =>
     : 'B2-B204',
 )
 const date = ref(typeof route.query.date === 'string' ? route.query.date : todayInCampus())
-const slot = ref(typeof route.query.slot === 'string' ? route.query.slot : 'S1')
+const slot = ref(typeof route.query.slot === 'string' ? route.query.slot : 'S3')
 
 const detail = ref<SeatDetailData | null>(null)
 const seats = ref<SeatPoint[]>([])
@@ -76,8 +73,7 @@ const selectedSeat = computed(
 const canFeedback = computed(
   () =>
     Boolean(detail.value) &&
-    connection.value !== 'closed' &&
-    connection.value !== 'error' &&
+    connection.value === 'connected' &&
     Boolean(pageId.value) &&
     isFeedbackEligible(selectedSeat.value),
 )
@@ -85,7 +81,7 @@ const canFeedback = computed(
 const connectionLabel = computed(() => {
   switch (connection.value) {
     case 'connected':
-      return '实时连接中'
+      return '实时更新中'
     case 'connecting':
       return '连接中'
     case 'reconnecting':
@@ -362,6 +358,7 @@ async function openFeedback() {
       path: '/feedback/new',
       query: {
         ctx: result.data.ctx,
+        expiresAt: result.data.expiresAt,
         date: date.value,
         slot: slot.value,
         roomId: roomId.value,
@@ -374,9 +371,10 @@ async function openFeedback() {
   }
 }
 
-watch(roomId, () => {
+watch([roomId, () => route.query.date, () => route.query.slot], () => {
+  if (!route.path.startsWith("/rooms/")) return
   date.value = typeof route.query.date === 'string' ? route.query.date : todayInCampus()
-  slot.value = typeof route.query.slot === 'string' ? route.query.slot : 'S1'
+  slot.value = typeof route.query.slot === 'string' ? route.query.slot : 'S3'
   detail.value = null
   seats.value = []
   selectedKey.value = null
@@ -385,267 +383,57 @@ watch(roomId, () => {
 
 onMounted(startConnection)
 onBeforeUnmount(stopConnection)
+import Glyph from '@/studio/Glyph.vue'
+const free=computed(()=>seats.value.filter(isFeedbackEligible).length)
+function back() {
+  if (String(window.history.state?.back || '').startsWith('/search')) router.back()
+  else void router.push({path:'/search',query:{date:date.value,slot:slot.value}})
+}
 </script>
-
 <template>
-  <div class="seatmap-page">
-    <div class="page-card">
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">座位分布 · {{ roomLabel }}</h1>
-          <p class="page-subtitle">
-            UI-21 实时四态座位图：SSE 增量同步，断线时先重新获取详情快照再重连。
-          </p>
-        </div>
-        <el-tag :type="connectionTagType" size="small">{{ connectionLabel }}</el-tag>
-      </div>
-
-      <div class="toolbar">
-        <span class="muted">日期</span>
-        <el-date-picker
-          v-model="date"
-          type="date"
-          size="small"
-          value-format="YYYY-MM-DD"
-          style="width: 150px"
-        />
-        <span class="muted">时段</span>
-        <el-select v-model="slot" size="small" style="width: 90px">
-          <el-option v-for="n in 12" :key="n" :label="`S${n}`" :value="`S${n}`" />
-        </el-select>
-        <el-button size="small" type="primary" plain :loading="loading" @click="startConnection">
-          刷新并重连
-        </el-button>
-      </div>
-
-      <AsyncPanel
-        v-if="!detail"
-        :loading="loading"
-        :error="errorMessage"
-        :empty="!loading && !errorMessage"
-        empty-text="暂无教室状态"
-        @retry="startConnection"
-      >
-        <span />
-      </AsyncPanel>
-
-      <template v-else>
-        <el-alert
-          v-if="terminalMessage"
-          type="error"
-          :closable="false"
-          show-icon
-          :title="terminalMessage"
-          class="notice"
-        />
-        <el-alert
-          v-else-if="invalid"
-          type="warning"
-          :closable="false"
-          show-icon
-          :title="`当前状态失效：${invalidTypeLabel(invalid.type)}`"
-          :description="`起始时间：${formatDateTime(invalid.since)}。受影响座位已转为“暂未确认”，尚有 ${affectedInvalidKeys.length} 个座位未恢复新有效帧。`"
-          class="notice"
-        />
-        <el-alert
-          v-if="connection === 'reconnecting' && errorMessage"
-          type="warning"
-          :closable="false"
-          show-icon
-          :title="errorMessage"
-          class="notice"
-        />
-        <el-alert
-          v-else-if="connection === 'error' && errorMessage"
-          type="error"
-          :closable="false"
-          show-icon
-          :title="errorMessage"
-          class="notice"
-        />
-
-        <div class="meta-row">
-          <el-tag size="small" type="info">布局版本 v{{ detail.layoutVersion }}</el-tag>
-          <el-tag size="small" type="info">公告时段 {{ detail.noticeSlot }}</el-tag>
-          <SourceBadge
-            :source="source ?? undefined"
-            :capture-time="latestCaptureTime"
-            :stale="invalid ? 'EXPIRED' : 'FRESH'"
-          />
-          <span v-if="!source" class="muted">暂无有效观测来源</span>
-          <el-tag v-if="detail.highlightFlag" size="small" type="success">推荐教室</el-tag>
-        </div>
-
-        <div class="legend" aria-label="四态图例">
-          <div v-for="state in DISPLAY_STATE_ORDER" :key="state" class="legend-item">
-            <span
-              class="legend-chip"
-              :style="{
-                borderColor: displayStateMeta(state).color,
-                color: displayStateMeta(state).color,
-              }"
-            >
-              {{ displayStateMeta(state).icon }}
-            </span>
-            <span>{{ displayStateMeta(state).label }}</span>
-          </div>
-          <span class="muted">未知状态不计为空闲；失效时 1 秒内转为暂未确认</span>
-        </div>
-
-        <div class="seat-stage">
-          <el-empty
-            v-if="connection === 'closed' || seats.length === 0"
-            description="教室当前不可用，座位图已清空并禁用反馈"
-          />
-          <SeatMapSvg
-            v-else
-            :seats="seats"
-            :selected-key="selectedKey"
-            interactive
-            @select="selectSeat"
-          />
-        </div>
-
-        <div class="selected-panel" aria-live="polite">
-          <template v-if="selectedSeat">
-            <div class="selected-head">
-              <strong>已选座位</strong>
-              <el-tag
-                size="small"
-                :style="{
-                  color: seatPresentation(selectedSeat).color,
-                  borderColor: seatPresentation(selectedSeat).color,
-                }"
-              >
-                {{ seatPresentation(selectedSeat).icon }}
-                {{ seatPresentation(selectedSeat).label }}
-              </el-tag>
-              <el-tag v-if="selectedSeat.restricted === true" size="small" type="danger">
-                安全提示：暂停推荐
-              </el-tag>
-              <el-tag v-else-if="selectedSeat.restricted === undefined" size="small" type="warning">
-                限制信息不可用/待核
-              </el-tag>
-            </div>
-            <p v-if="restrictionNote(selectedSeat)" class="selected-note">
-              {{ restrictionNote(selectedSeat) }}
-            </p>
-            <p class="muted">
-              仅展示座位四态与限制提示，不展示内部位置编号；仅空闲且未暂停推荐的座位可进入反馈。
-            </p>
-            <div class="selected-actions">
-              <el-button
-                type="primary"
-                size="small"
-                :disabled="!canFeedback"
-                :loading="feedbackBusy"
-                @click="openFeedback"
-              >
-                反馈该座位
-              </el-button>
-              <span v-if="!canFeedback" class="muted">
-                仅空闲且已确认未受限的座位可进入反馈
-              </span>
-            </div>
-            <el-alert
-              v-if="feedbackError"
-              type="error"
-              :title="feedbackError"
-              :closable="false"
-              show-icon
-              class="notice"
-            />
-          </template>
-          <p v-else class="muted">
-            点击 SVG 座位可查看状态并进入反馈；断线时停止展示旧空闲状态并在重取快照后重连。
-          </p>
-        </div>
-      </template>
+  <button class="back" @click="back"><Glyph name="Back" :size="16"/>返回寻座</button>
+  <div class="split topline">
+    <div><h1>{{roomLabel}}</h1><p class="muted context">{{date}}　{{slotText(slot)}}　·　{{source === 'SIMULATED' ? (hasLauncher ? '实拍推理 · 联调' : '模拟序列') : source === 'LIVE' ? '实时观测' : '等待观测'}}</p></div>
+    <div class="flex">
+      <span class="chip" :class="{warm:connectionTagType!=='success'}"><i class="dot"/>{{connectionLabel}}</span>
+      <button class="btn compact" @click="startConnection"><Glyph name="Refresh" :size="15"/>刷新</button>
     </div>
   </div>
+  <p class="alert" v-if="errorMessage || terminalMessage">{{terminalMessage || errorMessage}}</p>
+  <p class="alert" v-if="invalid">{{invalidTypeLabel(invalid.type)}} · {{formatDateTime(invalid.since)}}</p>
+  <div v-if="loading" class="panel blank">正在获取座位图…</div>
+  <div v-else-if="seats.length && !terminalMessage" class="room-layout">
+    <section class="panel padded">
+      <div class="split seat-heading"><h2>座位分布</h2><span class="muted">共 {{seats.length}} 座</span></div>
+      <SeatMapSvg :seats="seats" :selected-key="selectedKey" interactive @select="selectSeat"/>
+    </section>
+    <aside class="stack">
+      <div class="totals panel">
+        <span>可推荐空座</span>
+        <p><b>{{seats.every(s=>s.displayState==='UNCONFIRMED'||s.restricted===undefined) ? '—' : free}}</b> / {{seats.length}}</p>
+        <div class="flex"><Glyph name="Clock" :size="15"/>{{formatDateTime(latestCaptureTime)}}</div>
+      </div>
+      <section class="panel padded stack">
+        <div class="flex"><Glyph name="Aim"/><h3>座位详情</h3></div>
+        <template v-if="selectedSeat">
+          <div class="split"><b>{{seatPresentation(selectedSeat).label}}</b><button class="back cancel" @click="selectedKey=null">取消选择</button></div>
+          <p v-if="restrictionNote(selectedSeat)" class="alert">{{restrictionNote(selectedSeat)}}</p>
+          <p class="muted">{{canFeedback?'如现场情况与座位图不符，或座椅、设施有损坏，请提交反馈。':'请选择已确认空闲且未暂停推荐的座位反馈。'}}</p>
+          <button class="btn primary" :disabled="!canFeedback || feedbackBusy" @click="openFeedback"><Glyph name="ChatDotSquare"/>反馈此座位</button>
+          <p v-if="feedbackError" class="error-text">{{feedbackError}}</p>
+        </template>
+        <p v-else class="muted">点选座位查看当前状态，选中空闲座位后可以反馈问题。</p>
+      </section>
+      <p class="muted small note">座位图仅供参考，点选不会预留座位。</p>
+    </aside>
+  </div>
 </template>
-
 <style scoped>
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-.notice {
-  margin-bottom: 12px;
-}
-.meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  align-items: center;
-  padding: 10px 12px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius);
-  background: #fbfcfe;
-  margin-bottom: 14px;
-  font-size: 13px;
-}
-.legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.legend-chip {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 2px solid currentColor;
-  border-radius: 6px;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.7);
-}
-.seat-stage {
-  margin-bottom: 14px;
-}
-.selected-panel {
-  border-top: 1px dashed var(--c-border);
-  padding-top: 14px;
-}
-.selected-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 6px;
-}
-.selected-note {
-  color: #b42318;
-  font-size: 13px;
-  margin: 4px 0;
-}
-.selected-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  margin-top: 10px;
-}
-@media (max-width: 720px) {
-  .page-head {
-    flex-direction: column;
-  }
-}
+.room-layout{display:grid;grid-template-columns:minmax(0,1fr) 295px;gap:22px;align-items:start;margin-top:12px}
+.context{margin-top:6px}.seat-heading{margin-bottom:17px}.totals{padding:23px 26px;background:#075e50;color:white;position:relative;overflow:hidden}
+.totals:after{content:'';position:absolute;border:1px solid #ffffff32;border-radius:50%;width:205px;height:205px;right:-103px;top:-62px;box-shadow:0 0 0 16px #fff1,0 0 0 33px #fff1}
+.totals p{font-size:16px;color:#c2ded4;margin:5px 0 11px}.totals b{font-size:44px;color:white;line-height:1.25}.totals .flex{font-size:13px;color:#d1e8e2;gap:7px}
+.note{padding:0 10px}.cancel{margin:0}.alert{margin-bottom:12px}
+@media(max-width:900px){.room-layout{grid-template-columns:1fr;gap:12px}aside{grid-template-columns:1fr 1.6fr}.note{grid-column:1/-1}}
+@media(max-width:600px){aside{grid-template-columns:1fr}.totals{display:flex;align-items:center;gap:10px;padding:10px 13px}.totals .flex{margin-left:auto;font-size:11px;width:108px}.totals b{font-size:23px}.totals p{margin:0;font-size:12px}}
 </style>

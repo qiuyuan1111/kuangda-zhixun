@@ -22,14 +22,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,10 +33,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * 楼栋、教室基础台账与无编号座位布局管理用例（IF-A-03 / 08 / 09 / 12 与 A-API-13~16）。
+ */
 @Service
 public class ResourceManagementUseCase {
 
-    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int MAX_SMALLINT_UNSIGNED = 65535;
     private static final int DECIMAL_8_4_SCALE = 4;
     private static final BigDecimal MAX_DECIMAL_8_4 = new BigDecimal("9999.9999");
@@ -54,7 +52,8 @@ public class ResourceManagementUseCase {
     private static final Set<String> PATCH_BUILDING_FIELDS = Set.of("enabled", "version", "reason");
     private static final Set<String> CREATE_CLASSROOM_FIELDS = Set.of(
             "roomId", "buildingId", "floor", "roomNo", "academicVenueName", "venueCategory");
-    private static final Set<String> PATCH_ROOM_FIELDS = Set.of("enabled", "temporarilyClosed", "closeReason", "version");
+    private static final Set<String> PATCH_ROOM_FIELDS = Set.of(
+            "enabled", "temporarilyClosed", "closeReason", "version");
     private static final Set<String> PUBLISH_LAYOUT_FIELDS = Set.of(
             "baseLayoutVersion", "gridRows", "gridCols", "changeSummary", "seats");
     private static final Set<String> SEAT_POSITION_FIELDS = Set.of("posId", "row", "col", "x", "y", "prevPosId");
@@ -112,7 +111,7 @@ public class ResourceManagementUseCase {
     /**
      * A-API-13：新增楼栋基础信息（带 Idempotency-Key 幂等与审计）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> createBuilding(Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireAdmin();
@@ -186,7 +185,7 @@ public class ResourceManagementUseCase {
     /**
      * IF-A-08：教学楼停用或重新启用（R12 强校验必填 version 乐观锁 + 同事务 Outbox）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> patchBuildingStatus(String buildingId, Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireAdmin();
@@ -242,7 +241,7 @@ public class ResourceManagementUseCase {
     /**
      * A-API-14：新增教室基础台账（校验同楼宇 roomNo 唯一及教务场地名唯一）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> createClassroom(Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireAdmin();
@@ -311,7 +310,7 @@ public class ResourceManagementUseCase {
     /**
      * IF-A-09：教室启停与临时关闭/恢复管理（R12 强校验必填 version + 同事务 Outbox）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> patchRoomStatus(String roomId, Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireAdmin();
@@ -444,7 +443,7 @@ public class ResourceManagementUseCase {
     /**
      * A-API-16：发布新版无编号座位布局（旧版置 ARCHIVED 不覆盖，同事务写 campus.layout.changed.v1 Outbox）。
      */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @SuppressWarnings("unchecked")
     public Map<String, Object> publishRoomLayout(String roomId, Map<String, Object> body, String idempotencyKey) {
         AuthContext.Principal principal = requireAdmin();

@@ -1,8 +1,17 @@
 package cn.edu.cumt.campus.resource.infrastructure.persistence.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 
+/**
+ * 教室基础台账持久化实体（表 {@code classroom}），维护楼层、房间号、教务场地名与临关状态。
+ */
 @Entity
 @Table(name = "classroom")
 public class ClassroomEntity {
@@ -68,7 +77,9 @@ public class ClassroomEntity {
     public String getVenueCategory() { return venueCategory; }
     public void setVenueCategory(String venueCategory) { this.venueCategory = venueCategory; }
     public Integer getCurrentLayoutVersion() { return currentLayoutVersion; }
-    public void setCurrentLayoutVersion(Integer currentLayoutVersion) { this.currentLayoutVersion = currentLayoutVersion; }
+    public void setCurrentLayoutVersion(Integer currentLayoutVersion) {
+        this.currentLayoutVersion = currentLayoutVersion;
+    }
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public boolean isTemporarilyClosed() { return temporarilyClosed; }

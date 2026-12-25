@@ -1,12 +1,12 @@
 {
-  "roomId": "B5-B101",
+  "roomId": "B4-C104",
   "baseLayoutVersion": null,
-  "gridRows": 6,
+  "gridRows": 7,
   "gridCols": 12,
-  "changeSummary": "初始化三区两过道基准布局（教务核定 60 座，6 排）",
+  "changeSummary": "实拍逐室校准布局（平层实测70座（对齐B标定C104-v0.2，教务旧账72座），7排12列）",
   "seats": [
     {
-      "posId": "P-B5B101-V1-0101",
+      "posId": "P-B4C104-V1-0101",
       "row": 1,
       "col": 1,
       "x": 0.06,
@@ -14,7 +14,7 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0102",
+      "posId": "P-B4C104-V1-0102",
       "row": 1,
       "col": 2,
       "x": 0.14,
@@ -22,15 +22,15 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0103",
+      "posId": "P-B4C104-V1-0104",
       "row": 1,
-      "col": 3,
-      "x": 0.22,
+      "col": 4,
+      "x": 0.3,
       "y": 0.1,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0105",
+      "posId": "P-B4C104-V1-0105",
       "row": 1,
       "col": 5,
       "x": 0.38,
@@ -38,7 +38,7 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0106",
+      "posId": "P-B4C104-V1-0106",
       "row": 1,
       "col": 6,
       "x": 0.46,
@@ -46,7 +46,7 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0107",
+      "posId": "P-B4C104-V1-0107",
       "row": 1,
       "col": 7,
       "x": 0.54,
@@ -54,7 +54,7 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0108",
+      "posId": "P-B4C104-V1-0108",
       "row": 1,
       "col": 8,
       "x": 0.62,
@@ -62,15 +62,15 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0110",
+      "posId": "P-B4C104-V1-0109",
       "row": 1,
-      "col": 10,
-      "x": 0.78,
+      "col": 9,
+      "x": 0.7,
       "y": 0.1,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0111",
+      "posId": "P-B4C104-V1-0111",
       "row": 1,
       "col": 11,
       "x": 0.86,
@@ -78,7 +78,7 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0112",
+      "posId": "P-B4C104-V1-0112",
       "row": 1,
       "col": 12,
       "x": 0.94,
@@ -86,400 +86,480 @@
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0201",
+      "posId": "P-B4C104-V1-0201",
       "row": 2,
       "col": 1,
       "x": 0.06,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0202",
+      "posId": "P-B4C104-V1-0202",
       "row": 2,
       "col": 2,
       "x": 0.14,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0203",
+      "posId": "P-B4C104-V1-0204",
       "row": 2,
-      "col": 3,
-      "x": 0.22,
-      "y": 0.264,
+      "col": 4,
+      "x": 0.3,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0205",
+      "posId": "P-B4C104-V1-0205",
       "row": 2,
       "col": 5,
       "x": 0.38,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0206",
+      "posId": "P-B4C104-V1-0206",
       "row": 2,
       "col": 6,
       "x": 0.46,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0207",
+      "posId": "P-B4C104-V1-0207",
       "row": 2,
       "col": 7,
       "x": 0.54,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0208",
+      "posId": "P-B4C104-V1-0208",
       "row": 2,
       "col": 8,
       "x": 0.62,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0210",
+      "posId": "P-B4C104-V1-0209",
       "row": 2,
-      "col": 10,
-      "x": 0.78,
-      "y": 0.264,
+      "col": 9,
+      "x": 0.7,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0211",
+      "posId": "P-B4C104-V1-0211",
       "row": 2,
       "col": 11,
       "x": 0.86,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0212",
+      "posId": "P-B4C104-V1-0212",
       "row": 2,
       "col": 12,
       "x": 0.94,
-      "y": 0.264,
+      "y": 0.2367,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0301",
+      "posId": "P-B4C104-V1-0301",
       "row": 3,
       "col": 1,
       "x": 0.06,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0302",
+      "posId": "P-B4C104-V1-0302",
       "row": 3,
       "col": 2,
       "x": 0.14,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0303",
+      "posId": "P-B4C104-V1-0304",
       "row": 3,
-      "col": 3,
-      "x": 0.22,
-      "y": 0.428,
+      "col": 4,
+      "x": 0.3,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0305",
+      "posId": "P-B4C104-V1-0305",
       "row": 3,
       "col": 5,
       "x": 0.38,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0306",
+      "posId": "P-B4C104-V1-0306",
       "row": 3,
       "col": 6,
       "x": 0.46,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0307",
+      "posId": "P-B4C104-V1-0307",
       "row": 3,
       "col": 7,
       "x": 0.54,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0308",
+      "posId": "P-B4C104-V1-0308",
       "row": 3,
       "col": 8,
       "x": 0.62,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0310",
+      "posId": "P-B4C104-V1-0309",
       "row": 3,
-      "col": 10,
-      "x": 0.78,
-      "y": 0.428,
+      "col": 9,
+      "x": 0.7,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0311",
+      "posId": "P-B4C104-V1-0311",
       "row": 3,
       "col": 11,
       "x": 0.86,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0312",
+      "posId": "P-B4C104-V1-0312",
       "row": 3,
       "col": 12,
       "x": 0.94,
-      "y": 0.428,
+      "y": 0.3733,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0401",
+      "posId": "P-B4C104-V1-0401",
       "row": 4,
       "col": 1,
       "x": 0.06,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0402",
+      "posId": "P-B4C104-V1-0402",
       "row": 4,
       "col": 2,
       "x": 0.14,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0403",
+      "posId": "P-B4C104-V1-0404",
       "row": 4,
-      "col": 3,
-      "x": 0.22,
-      "y": 0.592,
+      "col": 4,
+      "x": 0.3,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0405",
+      "posId": "P-B4C104-V1-0405",
       "row": 4,
       "col": 5,
       "x": 0.38,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0406",
+      "posId": "P-B4C104-V1-0406",
       "row": 4,
       "col": 6,
       "x": 0.46,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0407",
+      "posId": "P-B4C104-V1-0407",
       "row": 4,
       "col": 7,
       "x": 0.54,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0408",
+      "posId": "P-B4C104-V1-0408",
       "row": 4,
       "col": 8,
       "x": 0.62,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0410",
+      "posId": "P-B4C104-V1-0409",
       "row": 4,
-      "col": 10,
-      "x": 0.78,
-      "y": 0.592,
+      "col": 9,
+      "x": 0.7,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0411",
+      "posId": "P-B4C104-V1-0411",
       "row": 4,
       "col": 11,
       "x": 0.86,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0412",
+      "posId": "P-B4C104-V1-0412",
       "row": 4,
       "col": 12,
       "x": 0.94,
-      "y": 0.592,
+      "y": 0.51,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0501",
+      "posId": "P-B4C104-V1-0501",
       "row": 5,
       "col": 1,
       "x": 0.06,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0502",
+      "posId": "P-B4C104-V1-0502",
       "row": 5,
       "col": 2,
       "x": 0.14,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0503",
+      "posId": "P-B4C104-V1-0504",
       "row": 5,
-      "col": 3,
-      "x": 0.22,
-      "y": 0.756,
+      "col": 4,
+      "x": 0.3,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0505",
+      "posId": "P-B4C104-V1-0505",
       "row": 5,
       "col": 5,
       "x": 0.38,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0506",
+      "posId": "P-B4C104-V1-0506",
       "row": 5,
       "col": 6,
       "x": 0.46,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0507",
+      "posId": "P-B4C104-V1-0507",
       "row": 5,
       "col": 7,
       "x": 0.54,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0508",
+      "posId": "P-B4C104-V1-0508",
       "row": 5,
       "col": 8,
       "x": 0.62,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0510",
+      "posId": "P-B4C104-V1-0509",
       "row": 5,
-      "col": 10,
-      "x": 0.78,
-      "y": 0.756,
+      "col": 9,
+      "x": 0.7,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0511",
+      "posId": "P-B4C104-V1-0511",
       "row": 5,
       "col": 11,
       "x": 0.86,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0512",
+      "posId": "P-B4C104-V1-0512",
       "row": 5,
       "col": 12,
       "x": 0.94,
-      "y": 0.756,
+      "y": 0.6467,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0601",
+      "posId": "P-B4C104-V1-0601",
       "row": 6,
+      "col": 1,
+      "x": 0.06,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0602",
+      "row": 6,
+      "col": 2,
+      "x": 0.14,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0604",
+      "row": 6,
+      "col": 4,
+      "x": 0.3,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0605",
+      "row": 6,
+      "col": 5,
+      "x": 0.38,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0606",
+      "row": 6,
+      "col": 6,
+      "x": 0.46,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0607",
+      "row": 6,
+      "col": 7,
+      "x": 0.54,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0608",
+      "row": 6,
+      "col": 8,
+      "x": 0.62,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0609",
+      "row": 6,
+      "col": 9,
+      "x": 0.7,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0611",
+      "row": 6,
+      "col": 11,
+      "x": 0.86,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0612",
+      "row": 6,
+      "col": 12,
+      "x": 0.94,
+      "y": 0.7833,
+      "prevPosId": null
+    },
+    {
+      "posId": "P-B4C104-V1-0701",
+      "row": 7,
       "col": 1,
       "x": 0.06,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0602",
-      "row": 6,
+      "posId": "P-B4C104-V1-0702",
+      "row": 7,
       "col": 2,
       "x": 0.14,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0603",
-      "row": 6,
-      "col": 3,
-      "x": 0.22,
+      "posId": "P-B4C104-V1-0704",
+      "row": 7,
+      "col": 4,
+      "x": 0.3,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0605",
-      "row": 6,
+      "posId": "P-B4C104-V1-0705",
+      "row": 7,
       "col": 5,
       "x": 0.38,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0606",
-      "row": 6,
+      "posId": "P-B4C104-V1-0706",
+      "row": 7,
       "col": 6,
       "x": 0.46,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0607",
-      "row": 6,
+      "posId": "P-B4C104-V1-0707",
+      "row": 7,
       "col": 7,
       "x": 0.54,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0608",
-      "row": 6,
+      "posId": "P-B4C104-V1-0708",
+      "row": 7,
       "col": 8,
       "x": 0.62,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0610",
-      "row": 6,
-      "col": 10,
-      "x": 0.78,
+      "posId": "P-B4C104-V1-0709",
+      "row": 7,
+      "col": 9,
+      "x": 0.7,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0611",
-      "row": 6,
+      "posId": "P-B4C104-V1-0711",
+      "row": 7,
       "col": 11,
       "x": 0.86,
       "y": 0.92,
       "prevPosId": null
     },
     {
-      "posId": "P-B5B101-V1-0612",
-      "row": 6,
+      "posId": "P-B4C104-V1-0712",
+      "row": 7,
       "col": 12,
       "x": 0.94,
       "y": 0.92,
