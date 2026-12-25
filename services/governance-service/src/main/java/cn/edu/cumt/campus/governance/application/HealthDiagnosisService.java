@@ -11,10 +11,12 @@ import cn.edu.cumt.campus.governance.domain.HealthSignal;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.port.HealthEventRepository;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
+import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -28,6 +30,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 
 @Service
 public class HealthDiagnosisService {
@@ -43,20 +48,27 @@ public class HealthDiagnosisService {
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final Clock clock;
-    private final HealthRulePolicy rulePolicy = HealthRulePolicy.defaultPolicy();
+    private final HealthRulePolicy rulePolicy;
+    private final Executor diagnosisExecutor;
 
     public HealthDiagnosisService(
             StudentAuthenticator authenticator,
             HealthEventRepository repository,
             TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper,
-            Clock clock
+            Clock clock,
+            GovernanceProperties properties,
+            @Qualifier("diagnosisExecutor") Executor diagnosisExecutor
     ) {
         this.authenticator = authenticator;
         this.repository = repository;
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.rulePolicy = new HealthRulePolicy(
+                properties.getHealth().getStaleThresholdSeconds(),
+                properties.getHealth().getStaleThresholds());
+        this.diagnosisExecutor = diagnosisExecutor;
     }
 
     public HealthRulePolicy rulePolicy() {
@@ -65,8 +77,24 @@ public class HealthDiagnosisService {
 
     public Optional<HealthEvent> recordSignal(HealthSignal signal) {
         validateSignal(signal);
-        Instant detectedAt = clock.instant().truncatedTo(ChronoUnit.MILLIS);
-        return transactionTemplate.execute(status -> ingest(signal, detectedAt));
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                Instant detectedAt = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+                return transactionTemplate.execute(status -> ingest(signal, detectedAt));
+            }, diagnosisExecutor).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof ApiException apiException) {
+                throw apiException;
+            }
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
     }
 
     public HealthEventPage listEvents(

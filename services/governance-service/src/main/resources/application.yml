@@ -28,6 +28,9 @@ campus:
     service-token: ${GOVERNANCE_SERVICE_TOKEN:}
     # 同座位重复反馈关联的相近时段窗口（ISO-8601 时长），默认 24h。
     relation-window: ${GOVERNANCE_RELATION_WINDOW:24h}
+    health:
+      stale-threshold-seconds: ${GOVERNANCE_HEALTH_STALE_SECONDS:90}
+      stale-thresholds: {}
     auth:
       # 本地开发与自动化测试的轻量 Bearer 令牌占位；生产由认证服务/网关注入真实主体解析。
       tokens: {}

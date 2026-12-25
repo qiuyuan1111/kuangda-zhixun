@@ -1,0 +1,6 @@
+矿大智寻治理运营报告（自定义模板 V2）
+报告编号：{reportId}
+自定义工单总数：{ticketTotal}
+{ticketStatusLines}
+自定义健康事件总数：{healthTotal}
+{missingDataSection}
