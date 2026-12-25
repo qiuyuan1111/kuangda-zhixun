@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -21,13 +22,13 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +37,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /**
  * IF-C-03 讯飞开放平台语音听写（IAT v2 WebSocket）适配器（NFR-C-012）。
@@ -53,10 +55,37 @@ public class IflytekAsrAdapter implements AsrPort {
 
     private final SearchProperties properties;
     private final ObjectMapper objectMapper;
+    private final HttpClient httpClient;
+    private final WebSocketConnector connector;
 
+    @Autowired
     public IflytekAsrAdapter(SearchProperties properties, ObjectMapper objectMapper) {
+        this(properties, objectMapper, buildClient(properties), null);
+    }
+
+    IflytekAsrAdapter(SearchProperties properties, ObjectMapper objectMapper,
+                      HttpClient httpClient, WebSocketConnector connector) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.httpClient = httpClient;
+        this.connector = connector != null ? connector : (uri, listener) -> {
+            int connectMs = Math.max(200, properties.getAsr().getConnectTimeoutMs());
+            return httpClient.newWebSocketBuilder()
+                    .connectTimeout(Duration.ofMillis(Math.max(connectMs, 1500)))
+                    .buildAsync(uri, listener);
+        };
+    }
+
+    private static HttpClient buildClient(SearchProperties properties) {
+        int connectMs = Math.max(200, properties.getAsr().getConnectTimeoutMs());
+        return HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(connectMs))
+                .build();
+    }
+
+    @FunctionalInterface
+    interface WebSocketConnector {
+        CompletableFuture<WebSocket> connect(URI uri, WebSocket.Listener listener) throws Exception;
     }
 
     @Override
@@ -73,19 +102,14 @@ public class IflytekAsrAdapter implements AsrPort {
             throw new AsrUnavailableException("讯飞 ASR 凭据未配置（app-id/api-key/api-secret）");
         }
         byte[] pcm = extractPcm16(audio.audio());
-        String url = buildAuthUrl(baseUrl, apiKey, apiSecret);
+        String url = buildAuthUrl(baseUrl, apiKey, apiSecret, nowDate());
 
-        int connectMs = Math.max(200, config.getConnectTimeoutMs());
-        HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(connectMs))
-                .build();
+        long connectWaitMs = Math.max(Math.max(200, config.getConnectTimeoutMs()), 1500);
         IatListener listener = new IatListener(objectMapper);
         WebSocket webSocket;
         try {
-            webSocket = client.newWebSocketBuilder()
-                    .connectTimeout(Duration.ofMillis(Math.max(connectMs, 1500)))
-                    .buildAsync(URI.create(url), listener)
-                    .get(Math.max(connectMs, 1500) + 1000L, TimeUnit.MILLISECONDS);
+            webSocket = connector.connect(URI.create(url), listener)
+                    .get(connectWaitMs + 1000L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new AsrUnavailableException("讯飞 ASR 连接被中断", ex);
@@ -129,18 +153,67 @@ public class IflytekAsrAdapter implements AsrPort {
 
     private void sendFrames(WebSocket ws, IatListener listener, String appId, byte[] pcm, long deadline)
             throws TimeoutException, InterruptedException {
-        int total = pcm.length;
-        int chunks = Math.max(1, (total + FRAME_BYTES - 1) / FRAME_BYTES);
-        for (int i = 0; i < chunks; i++) {
+        List<String> frames = buildFrames(appId, pcm);
+        for (int i = 0; i < frames.size(); i++) {
             if (listener.isDone()) {
                 return;
             }
-            if (System.nanoTime() > deadline) {
-                throw new TimeoutException("讯飞 ASR 发送超时");
+            sendWithDeadline(ws, frames.get(i), deadline, listener::isDone);
+            if (i < frames.size() - 1) {
+                sleepUntil(deadline, FRAME_INTERVAL_MS);
             }
+        }
+    }
+
+    /**
+     * 按剩余 deadline 等待 WebSocket 发送完成，避免对端停滞时 join() 无限阻塞请求线程。
+     */
+    static void sendWithDeadline(WebSocket ws, String payload, long deadlineNanos, BooleanSupplier listenerDone)
+            throws TimeoutException, InterruptedException {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            throw new TimeoutException("讯飞 ASR 发送超时");
+        }
+        try {
+            ws.sendText(payload, true).get(remaining, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException ex) {
+            throw ex;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw ex;
+        } catch (ExecutionException ex) {
+            if (listenerDone != null && listenerDone.getAsBoolean()) {
+                return;
+            }
+            Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+            throw new AsrUnavailableException("讯飞 ASR 音频发送失败", cause);
+        } catch (RuntimeException ex) {
+            if (listenerDone != null && listenerDone.getAsBoolean()) {
+                return;
+            }
+            throw new AsrUnavailableException("讯飞 ASR 音频发送失败", ex);
+        }
+    }
+
+    private static void sleepUntil(long deadlineNanos, long millis) throws InterruptedException, TimeoutException {
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        if (remainingMs <= 0) {
+            throw new TimeoutException("讯飞 ASR 发送超时");
+        }
+        Thread.sleep(Math.min(millis, remainingMs));
+    }
+
+    /**
+     * 构造讯飞 IAT 请求帧：首帧带 common/business，单帧音频发送 data(status=0) + 空结束帧(status=2)。
+     */
+    List<String> buildFrames(String appId, byte[] pcm) {
+        int total = pcm.length;
+        int chunks = Math.max(1, (total + FRAME_BYTES - 1) / FRAME_BYTES);
+        List<String> frames = new ArrayList<>(chunks + 1);
+        for (int i = 0; i < chunks; i++) {
             int from = i * FRAME_BYTES;
             int to = Math.min(total, from + FRAME_BYTES);
-            byte[] chunk = java.util.Arrays.copyOfRange(pcm, Math.min(from, total), to);
+            byte[] chunk = Arrays.copyOfRange(pcm, Math.min(from, total), to);
             int status;
             if (i == 0) {
                 status = 0;
@@ -164,43 +237,38 @@ public class IflytekAsrAdapter implements AsrPort {
             data.put("format", "audio/L16;rate=16000");
             data.put("encoding", "raw");
             data.put("audio", Base64.getEncoder().encodeToString(chunk));
-            try {
-                ws.sendText(objectMapper.writeValueAsString(frame), true).join();
-            } catch (Exception ex) {
-                if (listener.isDone()) {
-                    return;
-                }
-                throw new AsrUnavailableException("讯飞 ASR 音频发送失败", ex);
-            }
-            if (i < chunks - 1) {
-                Thread.sleep(FRAME_INTERVAL_MS);
-            }
+            frames.add(writeFrame(frame));
         }
-        // 单帧音频发送完毕后补一个结束帧，通知服务端音频结束
-        if (chunks == 1 && !listener.isDone()) {
+        if (chunks == 1) {
             ObjectNode end = objectMapper.createObjectNode();
             ObjectNode data = end.putObject("data");
             data.put("status", 2);
             data.put("format", "audio/L16;rate=16000");
             data.put("encoding", "raw");
             data.put("audio", "");
-            try {
-                ws.sendText(objectMapper.writeValueAsString(end), true).join();
-            } catch (Exception ex) {
-                if (!listener.isDone()) {
-                    throw new AsrUnavailableException("讯飞 ASR 结束帧发送失败", ex);
-                }
-            }
+            frames.add(writeFrame(end));
+        }
+        return frames;
+    }
+
+    private String writeFrame(JsonNode frame) {
+        try {
+            return objectMapper.writeValueAsString(frame);
+        } catch (Exception ex) {
+            throw new AsrUnavailableException("讯飞 ASR 请求构造失败", ex);
         }
     }
 
-    private String buildAuthUrl(String baseUrl, String apiKey, String apiSecret) {
+    private static String nowDate() {
+        return DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC));
+    }
+
+    static String buildAuthUrl(String baseUrl, String apiKey, String apiSecret, String date) {
         URI base = URI.create(baseUrl);
         String host = base.getHost();
         String path = base.getRawPath() == null || base.getRawPath().isBlank() ? "/v2/iat" : base.getRawPath();
-        String date = DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC));
         String signatureOrigin = "host: " + host + "\ndate: " + date + "\nGET " + path + " HTTP/1.1";
-        String signature = base64(hmacSha256(signatureOrigin, apiSecret));
+        String signature = hmacSha256(signatureOrigin, apiSecret);
         String authorizationOrigin = "api_key=\"" + apiKey + "\", algorithm=\"hmac-sha256\", "
                 + "headers=\"host date request-line\", signature=\"" + signature + "\"";
         String authorization = base64(authorizationOrigin.getBytes(StandardCharsets.UTF_8));
@@ -213,7 +281,7 @@ public class IflytekAsrAdapter implements AsrPort {
                 + "&host=" + enc(host);
     }
 
-    private static String hmacSha256(String data, String secret) {
+    static String hmacSha256(String data, String secret) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -221,10 +289,6 @@ public class IflytekAsrAdapter implements AsrPort {
         } catch (Exception ex) {
             throw new AsrUnavailableException("讯飞 ASR 签名失败", ex);
         }
-    }
-
-    private static String base64(String value) {
-        return base64(value.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String base64(byte[] bytes) {
@@ -235,7 +299,7 @@ public class IflytekAsrAdapter implements AsrPort {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
-    private static byte[] extractPcm16(byte[] wav) {
+    static byte[] extractPcm16(byte[] wav) {
         if (wav == null || wav.length < 44
                 || !"RIFF".equals(new String(wav, 0, 4, StandardCharsets.US_ASCII))
                 || !"WAVE".equals(new String(wav, 8, 4, StandardCharsets.US_ASCII))) {
@@ -266,7 +330,7 @@ public class IflytekAsrAdapter implements AsrPort {
                 if (!fmtFound) {
                     throw new AsrInvalidAudioException("音频缺少格式块");
                 }
-                return java.util.Arrays.copyOfRange(wav, (int) body, (int) (body + size));
+                return Arrays.copyOfRange(wav, (int) body, (int) (body + size));
             }
             offset = (int) (body + size + (size & 1L));
         }
@@ -291,6 +355,7 @@ public class IflytekAsrAdapter implements AsrPort {
         private final CompletableFuture<Result> future = new CompletableFuture<>();
         private final AtomicBoolean done = new AtomicBoolean(false);
         private volatile int code = 0;
+        private volatile boolean completed = false;
 
         IatListener(ObjectMapper objectMapper) {
             this.objectMapper = objectMapper;
@@ -301,7 +366,10 @@ public class IflytekAsrAdapter implements AsrPort {
         }
 
         Result await(long deadlineNanos) throws InterruptedException, ExecutionException, TimeoutException {
-            long remainingMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMs <= 0) {
+                throw new TimeoutException("讯飞 ASR 等待结果超时");
+            }
             return future.get(remainingMs, TimeUnit.MILLISECONDS);
         }
 
@@ -344,6 +412,7 @@ public class IflytekAsrAdapter implements AsrPort {
                     }
                 }
                 if (data.path("status").asInt(-1) == 2) {
+                    completed = true;
                     finish(new Result(0, text.toString()));
                 }
             } catch (Exception ex) {
@@ -359,7 +428,8 @@ public class IflytekAsrAdapter implements AsrPort {
 
         @Override
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-            finish(new Result(code == 0 && text.length() > 0 ? 0 : -1, text.toString()));
+            // 必须收到 data.status==2 的最终帧才算完成；提前关闭即使已有部分文本也按未完成失败。
+            finish(new Result(completed ? 0 : -1, text.toString()));
             return null;
         }
 

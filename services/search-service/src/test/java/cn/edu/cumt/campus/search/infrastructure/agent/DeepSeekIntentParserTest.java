@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -101,6 +102,7 @@ class DeepSeekIntentParserTest {
         assertEquals("deepseek-chat", request.path("model").asText());
         assertEquals("json_object", request.path("response_format").path("type").asText());
         assertTrue(request.path("messages").get(1).path("content").asText().contains("教1楼"));
+        assertTrue(request.path("messages").get(0).path("content").asText().contains("潮汐"));
 
         assertEquals(LocalDate.of(2026, 12, 18), parsed.date());
         assertEquals("S3", parsed.slot());
@@ -132,6 +134,54 @@ class DeepSeekIntentParserTest {
     }
 
     @Test
+    void tideFallsBackToKeywordWhenModelReturnsFalse() throws IOException {
+        SearchProperties properties = propertiesFor(200, completion(
+                "{\"tide\":false,\"ambiguousSlots\":[],\"invalidSlots\":[]}"));
+
+        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        ParsedIntent nearby = parser.parse("附近哪里有空的教室", context);
+        assertTrue(nearby.tide(), "“附近”应与 deterministic 一致触发潮汐判定");
+
+        server.removeContext("/chat/completions");
+        server.createContext("/chat/completions", exchange -> {
+            byte[] bytes = completion("{\"tide\":false,\"ambiguousSlots\":[],\"invalidSlots\":[]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        ParsedIntent tideWord = parser.parse("帮我看看潮汐推荐", context);
+        assertTrue(tideWord.tide(), "“潮汐”应触发潮汐判定");
+    }
+
+    @Test
+    void ambiguousSlotsAreClearedBeforeTideDecision() throws IOException {
+        SearchProperties properties = propertiesFor(200, completion(
+                "{\"startPlace\":\"教1楼\",\"sameBuildingOnly\":true,\"tide\":true,"
+                        + "\"ambiguousSlots\":[\"START_PLACE\",\"SAME_BUILDING_ONLY\"],\"invalidSlots\":[]}"));
+
+        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        ParsedIntent parsed = parser.parse("找个空教室", context);
+
+        assertNull(parsed.startPlace());
+        assertNull(parsed.sameBuildingOnly());
+        assertTrue(parsed.ambiguousSlots().contains(cn.edu.cumt.campus.search.domain.model.agent.SlotName.START_PLACE));
+        assertTrue(parsed.ambiguousSlots().contains(
+                cn.edu.cumt.campus.search.domain.model.agent.SlotName.SAME_BUILDING_ONLY));
+        assertFalse(parsed.tide(), "被清空的歧义槽位不应再触发 tide");
+    }
+
+    @Test
+    void nonJsonModelContentMapsToIntentParserUnavailable() throws IOException {
+        SearchProperties properties = propertiesFor(200, completion("not a json object"));
+        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        IntentParserUnavailableException error = assertThrows(IntentParserUnavailableException.class,
+                () -> parser.parse("明天去教1楼", context));
+        assertTrue(error.getMessage().contains("JSON"));
+    }
+
+    @Test
     void missingCredentialsAndUpstreamErrorsMapToUnavailable() throws IOException {
         DeepSeekIntentParser noConfig = new DeepSeekIntentParser(new SearchProperties(), objectMapper);
         assertThrows(IntentParserUnavailableException.class, () -> noConfig.parse("明天去教1楼", context));
@@ -139,5 +189,13 @@ class DeepSeekIntentParserTest {
         SearchProperties properties = propertiesFor(500, "{\"error\":\"boom\"}");
         DeepSeekIntentParser failing = new DeepSeekIntentParser(properties, objectMapper);
         assertThrows(IntentParserUnavailableException.class, () -> failing.parse("明天去教1楼", context));
+    }
+
+    @Test
+    void malformedJsonResponsesAlsoMapToUnavailable() throws IOException {
+        String response = completion("{\"slot\":\"S3\",\"ambiguousSlots\":[}");
+        SearchProperties properties = propertiesFor(200, response);
+        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        assertThrows(IntentParserUnavailableException.class, () -> parser.parse("明天下午3点去教1楼", context));
     }
 }

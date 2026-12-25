@@ -11,8 +11,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -24,11 +22,9 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -40,8 +36,9 @@ import java.util.regex.Pattern;
 @ConditionalOnProperty(prefix = "campus.search.agent", name = "provider", havingValue = "deepseek")
 public class DeepSeekIntentParser implements IntentParserPort {
 
-    private static final Logger log = LoggerFactory.getLogger(DeepSeekIntentParser.class);
     private static final Pattern SLOT_CODE = Pattern.compile("^S([1-9]|1[0-2])$");
+    private static final Pattern TIDE_KEYWORD = Pattern.compile(
+            "潮汐|就近|附近|离我近|离我最近|最近的教学楼|到达前"); // 与 DeterministicIntentParser 保持一致
 
     private final SearchProperties properties;
     private final ObjectMapper objectMapper;
@@ -99,7 +96,7 @@ public class DeepSeekIntentParser implements IntentParserPort {
             throw new IntentParserUnavailableException("DeepSeek 返回非 2xx: " + response.statusCode());
         }
         String content = extractContent(response.body());
-        return parseIntent(content, context);
+        return parseIntent(content, context, message);
     }
 
     private static final String SYSTEM_PROMPT = """
@@ -125,6 +122,8 @@ public class DeepSeekIntentParser implements IntentParserPort {
             4. 用户说的楼栋不在清单中时，building 置 null 并把 BUILDING 放进 invalidSlots。
             5. 没提到且没有默认依据的字段填 null；用户明确要“空一点/人少一点”这类模糊空座要求时，minFree 置 null 并把 MIN_FREE 放进 ambiguousSlots。
             6. 没有任何歧义或非法时，两个数组都输出 []。
+            7. 只在本楼/同楼/不跨楼/限本楼等明确不跨楼要求时 sameBuildingOnly 置 true，否则填 null。
+            8. 用户提到“潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前”，或提供起点楼栋、到达时间、步行时间上限、明确只在本楼时，tide 置 true；普通寻座查询 tide 置 false。
             """;
 
     private String buildPrompt(AgentParseContext context, String message) {
@@ -159,7 +158,7 @@ public class DeepSeekIntentParser implements IntentParserPort {
         return content.asText();
     }
 
-    private ParsedIntent parseIntent(String content, AgentParseContext context) {
+    private ParsedIntent parseIntent(String content, AgentParseContext context, String message) {
         JsonNode json = readJsonObject(content);
         EnumSet<SlotName> ambiguous = EnumSet.noneOf(SlotName.class);
         EnumSet<SlotName> invalid = EnumSet.noneOf(SlotName.class);
@@ -242,10 +241,6 @@ public class DeepSeekIntentParser implements IntentParserPort {
                 invalid.add(SlotName.WALK_LIMIT);
             }
         }
-        boolean tide = json.path("tide").isBoolean() && json.path("tide").asBoolean();
-        if (startPlace != null || arriveAt != null || sameBuildingOnly != null || walkLimit != null) {
-            tide = true;
-        }
         collectSlots(json, "ambiguousSlots", ambiguous);
         collectSlots(json, "invalidSlots", invalid);
         // 模型标记为歧义的槽位不得同时保留值，交由澄清流程重新询问。
@@ -257,28 +252,33 @@ public class DeepSeekIntentParser implements IntentParserPort {
         if (ambiguous.contains(SlotName.ARRIVE_AT)) arriveAt = null;
         if (ambiguous.contains(SlotName.SAME_BUILDING_ONLY)) sameBuildingOnly = null;
         if (ambiguous.contains(SlotName.WALK_LIMIT)) walkLimit = null;
+        // 与 deterministic 保持同一潮汐判定：清空歧义槽位后再计算，并保留关键词兜底，
+        // 避免模型漏标/误标 tide 导致 FR-C-016 行为漂移。
+        boolean tide = startPlace != null || arriveAt != null || sameBuildingOnly != null
+                || walkLimit != null
+                || TIDE_KEYWORD.matcher(message == null ? "" : message).find();
         return new ParsedIntent(date, slot, building, minFree, startPlace, arriveAt,
                 sameBuildingOnly, walkLimit, tide, ambiguous, invalid);
     }
 
     private JsonNode readJsonObject(String content) {
-        String cleaned = content.trim();
+        String cleaned = content == null ? "" : content.trim();
         int start = cleaned.indexOf('{');
         int end = cleaned.lastIndexOf('}');
         if (start < 0 || end <= start) {
-            throw new IllegalArgumentException("模型输出不是 JSON 对象");
+            throw new IntentParserUnavailableException("模型输出不是 JSON 对象");
         }
         try {
             JsonNode node = objectMapper.readTree(cleaned.substring(start, end + 1)
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
             if (node == null || !node.isObject()) {
-                throw new IllegalArgumentException("模型输出不是 JSON 对象");
+                throw new IntentParserUnavailableException("模型输出不是 JSON 对象");
             }
             return node;
-        } catch (IllegalArgumentException ex) {
+        } catch (IntentParserUnavailableException ex) {
             throw ex;
         } catch (Exception ex) {
-            throw new IllegalArgumentException("模型输出 JSON 解析失败", ex);
+            throw new IntentParserUnavailableException("模型输出 JSON 解析失败", ex);
         }
     }
 
