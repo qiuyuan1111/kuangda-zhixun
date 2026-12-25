@@ -77,44 +77,50 @@ def main():
     # 4. 可选真实执行单元测试
     run_tests = os.environ.get("SYS_NFR_RUN_UNIT_TESTS", "0") == "1"
     if run_tests:
-        java_home = os.environ.get("SYS_NFR_JAVA_HOME")
-    if not java_home:
-        cand = Path(r"D:/Soft_Engineering/kuangda-zhixun/.run/jdk-21")
-        java_home = str(cand) if cand.exists() else os.environ.get("JAVA_HOME", "")
-        env = os.environ.copy()
-        env["JAVA_HOME"] = java_home
-        env["PATH"] = str(Path(java_home) / "bin") + os.pathsep + env.get("PATH", "")
-        repo_local = os.environ.get("MAVEN_REPO_LOCAL", r"D:/Soft_Engineering/kuangda-zhixun/.run/m2/repository")
-        results = {}
-        for svc in ["resource-service", "search-service", "seatmap-service", "governance-service"]:
+        java_home = os.environ.get("SYS_NFR_JAVA_HOME") or os.environ.get("JAVA_HOME") or ""
+        if not java_home:
+            cand = ROOT / ".run" / "jdk-21"
+            java_home = str(cand) if cand.exists() else ""
+        if not java_home:
+            add("五大模块单元/回归测试真实执行", "not_executed",
+                "未设置 JAVA_HOME/SYS_NFR_JAVA_HOME，且仓库内无 .run/jdk-21，无法执行 Maven/真实模块回归",
+                ["mvn test", "pytest -q"])
+        else:
+            env = os.environ.copy()
+            env["JAVA_HOME"] = java_home
+            env["PATH"] = str(Path(java_home) / "bin") + os.pathsep + env.get("PATH", "")
+            repo_local = os.environ.get("MAVEN_REPO_LOCAL", str(ROOT / ".run/m2/repository"))
+            results = {}
             mvn_cmd = shutil.which("mvn.cmd") or shutil.which("mvn")
-            if not mvn_cmd:
-                raise RuntimeError("mvn not found")
-            cmd = [mvn_cmd, "-B", "-ntp", f"-Dmaven.repo.local={repo_local}", "-f", str(ROOT / "services" / svc / "pom.xml"), "test"]
+            for svc in ["resource-service", "search-service", "seatmap-service", "governance-service"]:
+                if not mvn_cmd:
+                    results[svc] = {"exit": -1, "error": "mvn not found"}
+                    continue
+                cmd = [mvn_cmd, "-B", "-ntp", f"-Dmaven.repo.local={repo_local}", "-f", str(ROOT / "services" / svc / "pom.xml"), "test"]
+                try:
+                    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=420, cwd=ROOT)
+                    reports = list((ROOT / "services" / svc / "target/surefire-reports").glob("TEST-*.xml"))
+                    t = f = e = s = 0
+                    for rp in reports:
+                        root = ET.parse(rp).getroot()
+                        t += int(root.attrib.get("tests", 0)); f += int(root.attrib.get("failures", 0))
+                        e += int(root.attrib.get("errors", 0)); s += int(root.attrib.get("skipped", 0))
+                    results[svc] = {"exit": r.returncode, "tests": t, "failures": f, "errors": e, "skipped": s}
+                except Exception as exc:  # noqa: BLE001
+                    results[svc] = {"exit": -1, "error": str(exc)}
+            b_py = os.environ.get("B_PYTHON") or sys.executable
+            if not Path(b_py).exists():
+                b_py = sys.executable
             try:
-                r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=420, cwd=ROOT)
-                reports = list((ROOT / "services" / svc / "target/surefire-reports").glob("TEST-*.xml"))
-                t = f = e = s = 0
-                for rp in reports:
-                    root = ET.parse(rp).getroot()
-                    t += int(root.attrib.get("tests", 0)); f += int(root.attrib.get("failures", 0))
-                    e += int(root.attrib.get("errors", 0)); s += int(root.attrib.get("skipped", 0))
-                results[svc] = {"exit": r.returncode, "tests": t, "failures": f, "errors": e, "skipped": s}
+                r = subprocess.run([b_py, "-m", "pytest", "-q"], cwd=ROOT / "services/monitor-service",
+                                   capture_output=True, text=True, timeout=420)
+                tail = (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else ""
+                results["monitor-service"] = {"exit": r.returncode, "summary": tail}
             except Exception as exc:  # noqa: BLE001
-                results[svc] = {"exit": -1, "error": str(exc)}
-        b_py = os.environ.get("B_PYTHON", r"D:/Soft_Engineering/kuangda-zhixun/.run/venv-b/Scripts/python.exe")
-        if not Path(b_py).exists():
-            b_py = sys.executable
-        try:
-            r = subprocess.run([b_py, "-m", "pytest", "-q"], cwd=ROOT / "services/monitor-service",
-                               capture_output=True, text=True, timeout=420)
-            tail = (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else ""
-            results["monitor-service"] = {"exit": r.returncode, "summary": tail}
-        except Exception as exc:  # noqa: BLE001
-            results["monitor-service"] = {"exit": -1, "error": str(exc)}
-        ok = all(v.get("exit") == 0 for v in results.values())
-        add("五大模块单元/回归测试真实执行", "passed" if ok else "failed",
-            json.dumps(results, ensure_ascii=False), ["mvn test", "pytest -q"])
+                results["monitor-service"] = {"exit": -1, "error": str(exc)}
+            ok = all(v.get("exit") == 0 for v in results.values())
+            add("五大模块单元/回归测试真实执行", "passed" if ok else "failed",
+                json.dumps(results, ensure_ascii=False), ["mvn test", "pytest -q"])
     else:
         add("五大模块单元/回归测试真实执行", "not_executed",
             "未设置 SYS_NFR_RUN_UNIT_TESTS=1，本次仅做结构/测试盘点；全量模块回归需在完整构建环境执行",
@@ -140,7 +146,7 @@ def main():
     out = EVID / "tn-sys-006.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"TN-SYS-006 checks={len(checks)} summary={counts} acceptancePassed={report['acceptancePassed']} -> {out}")
-    sys.exit(0)
+    sys.exit(0 if report["acceptancePassed"] else 1)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 5. 恢复库重启与重复提交后再次对账，核验已落盘数据零丢失、无脏重复；
 6. 复用 E 服务重启演练证据（tn-e-007-restart.json）作为常规重启零丢失参考。
 
-环境变量：SYS_NFR_EVIDENCE_DIR、MYSQL_BIN_DIR（默认 C:/Program Files/MySQL/MySQL Server 8.0/bin）
+环境变量：SYS_NFR_EVIDENCE_DIR、MYSQL_BIN_DIR（未设置时从 PATH 自动查找 mysqld；缺失时脚本记录阻塞并返回非 0）
 """
 from __future__ import annotations
 
@@ -25,13 +25,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(os.environ.get("SYS_NFR_EVIDENCE_DIR", "sys_nfr_evidence"))
 EVID.mkdir(parents=True, exist_ok=True)
-BIN = Path(os.environ.get("MYSQL_BIN_DIR", r"C:/Program Files/MySQL/MySQL Server 8.0/bin"))
-BASEDIR = BIN.parent.as_posix()
-MYSQLD = str(BIN / "mysqld.exe")
-MYSQL = str(BIN / "mysql.exe")
-MYSQLADMIN = str(BIN / "mysqladmin.exe")
-MYSQLDUMP = str(BIN / "mysqldump.exe")
-MYSQLBINLOG = str(BIN / "mysqlbinlog.exe")
+def _resolve_mysql_bin():
+    env_dir = os.environ.get("MYSQL_BIN_DIR")
+    if env_dir:
+        return Path(env_dir)
+    for name in ("mysqld", "mysqld.exe"):
+        exe = shutil.which(name)
+        if exe:
+            return Path(exe).resolve().parent
+    return None
+
+
+BIN = _resolve_mysql_bin()
+BASEDIR = BIN.parent.as_posix() if BIN else ""
+_EXE = ".exe" if os.name == "nt" else ""
+MYSQLD = str(BIN / ("mysqld" + _EXE)) if BIN else "mysqld"
+MYSQL = str(BIN / ("mysql" + _EXE)) if BIN else "mysql"
+MYSQLADMIN = str(BIN / ("mysqladmin" + _EXE)) if BIN else "mysqladmin"
+MYSQLDUMP = str(BIN / ("mysqldump" + _EXE)) if BIN else "mysqldump"
+MYSQLBINLOG = str(BIN / ("mysqlbinlog" + _EXE)) if BIN else "mysqlbinlog"
 
 
 def wait_port(port, timeout=45):
@@ -80,8 +92,8 @@ class Instance:
                 f"--log-error={self.datadir.parent / (self.name + '.err.log')}",
                 "--innodb-buffer-pool-size=128M", "--max-connections=50"] + self.extra
         out = open(log, "ab")
-        self.proc = subprocess.Popen(args, env=self.env, stdout=out, stderr=subprocess.STDOUT,
-                                     creationflags=0x08000000 | 0x00000200)
+        popen_kwargs = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {}
+        self.proc = subprocess.Popen(args, env=self.env, stdout=out, stderr=subprocess.STDOUT, **popen_kwargs)
         if not wait_port(self.port, 60):
             raise RuntimeError(f"{self.name} mysql not ready")
 
@@ -127,6 +139,8 @@ def main():
               "executedAt": datetime.now(timezone.utc).isoformat(),
               "primaryPort": port1, "restorePort": port2}
     try:
+        if BIN is None:
+            raise RuntimeError("未找到 MySQL 8 二进制目录：请设置 MYSQL_BIN_DIR 或确保 mysqld/mysql/mysqldump/mysqlbinlog 在 PATH 中")
         # baseline
         p1.init()
         p1.start()
@@ -249,7 +263,7 @@ def main():
             "zeroDirtyDuplicates": counts_after_dup == pre_counts.split("\t")[0],
             "passed": passed,
         })
-        ref = Path(os.environ.get("E_NFR_EVIDENCE_DIR", r"D:/Soft_Engineering/.qoder_state/e_nfr_evidence")) / "tn-e-007-restart.json"
+        ref = Path(os.environ.get("E_NFR_EVIDENCE_DIR", str(ROOT.parent / ".qoder_state" / "e_nfr_evidence"))) / "tn-e-007-restart.json"
         if ref.exists():
             d = json.loads(ref.read_text(encoding="utf-8"))
             report["eServiceRestartReference"] = {

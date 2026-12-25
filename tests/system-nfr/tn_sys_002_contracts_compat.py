@@ -135,7 +135,7 @@ def main():
     out = EVID / "tn-sys-002.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"TN-SYS-002 checks={len(checks)} summary={counts} acceptancePassed={report['acceptancePassed']} -> {out}")
-    sys.exit(0)
+    sys.exit(0 if report["acceptancePassed"] else 1)
 
 
 if __name__ == "__main__":

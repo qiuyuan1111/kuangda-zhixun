@@ -14,8 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(os.environ.get("SYS_NFR_EVIDENCE_DIR", "sys_nfr_evidence"))
 EVID.mkdir(parents=True, exist_ok=True)
-WORKSPACE = Path(os.environ.get("WORKSPACE_DIR", r"D:/Soft_Engineering/code"))
-E_EVID = Path(os.environ.get("E_NFR_EVIDENCE_DIR", r"D:/Soft_Engineering/.qoder_state/e_nfr_evidence"))
+WORKSPACE = Path(os.environ.get("WORKSPACE_DIR", str(ROOT.parent / "code")))
+DEFAULT_E_EVID = ROOT.parent / ".qoder_state" / "e_nfr_evidence"
+E_EVID = Path(os.environ.get("E_NFR_EVIDENCE_DIR", str(DEFAULT_E_EVID)))
 
 
 def find_any(base: Path, patterns):
@@ -103,7 +104,7 @@ def main():
     out = EVID / "tn-sys-008.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"TN-SYS-008 items={len(items)} present={present} missing={missing} -> {out}")
-    sys.exit(0)
+    sys.exit(0 if report["acceptancePassed"] else 1)
 
 
 if __name__ == "__main__":

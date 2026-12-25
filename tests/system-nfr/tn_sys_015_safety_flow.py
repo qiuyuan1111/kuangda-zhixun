@@ -21,7 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(os.environ.get("SYS_NFR_EVIDENCE_DIR", "sys_nfr_evidence"))
 EVID.mkdir(parents=True, exist_ok=True)
-E_EVID = Path(os.environ.get("E_NFR_EVIDENCE_DIR", r"D:/Soft_Engineering/.qoder_state/e_nfr_evidence"))
+DEFAULT_E_EVID = ROOT.parent / ".qoder_state" / "e_nfr_evidence"
+E_EVID = Path(os.environ.get("E_NFR_EVIDENCE_DIR", str(DEFAULT_E_EVID)))
 
 
 def read(p: Path) -> str:
@@ -63,11 +64,11 @@ def main():
         f"policy={policy.exists()} test={test.exists()} restrictedCase={'restrictedSeatIsExcludedFromCount' in read(test)}",
         [str(policy.relative_to(ROOT)), str(test.relative_to(ROOT))])
 
-    java_home = os.environ.get("SYS_NFR_JAVA_HOME")
+    java_home = os.environ.get("SYS_NFR_JAVA_HOME") or os.environ.get("JAVA_HOME") or ""
     if not java_home:
-        cand = Path(r"D:/Soft_Engineering/kuangda-zhixun/.run/jdk-21")
-        java_home = str(cand) if cand.exists() else os.environ.get("JAVA_HOME", "")
-    repo_local = os.environ.get("MAVEN_REPO_LOCAL", r"D:/Soft_Engineering/kuangda-zhixun/.run/m2/repository")
+        cand = ROOT / ".run" / "jdk-21"
+        java_home = str(cand) if cand.exists() else ""
+    repo_local = os.environ.get("MAVEN_REPO_LOCAL", str(ROOT / ".run/m2/repository"))
     mvn_ok = False
     mvn_detail = ""
     if Path(java_home).exists():
@@ -117,7 +118,7 @@ def main():
     out = EVID / "tn-sys-015.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"TN-SYS-015 checks={len(checks)} summary={counts} acceptancePassed={report['acceptancePassed']} -> {out}")
-    sys.exit(0)
+    sys.exit(0 if report["acceptancePassed"] else 1)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(os.environ.get("SYS_NFR_EVIDENCE_DIR", "sys_nfr_evidence"))
 EVID.mkdir(parents=True, exist_ok=True)
-WORKSPACE = Path(os.environ.get("WORKSPACE_DIR", r"D:/Soft_Engineering/code"))
+WORKSPACE = Path(os.environ.get("WORKSPACE_DIR", str(ROOT.parent / "code")))
 SERVICES = ["resource-service", "monitor-service", "search-service", "seatmap-service", "governance-service"]
 
 
@@ -112,7 +112,7 @@ def main():
     out = EVID / "tn-sys-013.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"TN-SYS-013 checks={len(checks)} summary={counts} acceptancePassed={report['acceptancePassed']} -> {out}")
-    sys.exit(0)
+    sys.exit(0 if report["acceptancePassed"] else 1)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 - 复用并校验 E 模块真实越权测试证据 tn-e-008.json（33/33 拦截）与审计证据 tn-e-009.json；
 - 如实登记需要五服务实时联调环境才能完成的跨模块越权实测为未执行，不伪造通过。
 
-环境变量：SYS_NFR_EVIDENCE_DIR、E_NFR_EVIDENCE_DIR（默认 D:/Soft_Engineering/.qoder_state/e_nfr_evidence）
+环境变量：SYS_NFR_EVIDENCE_DIR、E_NFR_EVIDENCE_DIR（默认 ROOT.parent/.qoder_state/e_nfr_evidence，仓库相对推断）
 """
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(os.environ.get("SYS_NFR_EVIDENCE_DIR", "sys_nfr_evidence"))
 EVID.mkdir(parents=True, exist_ok=True)
-E_EVID = Path(os.environ.get("E_NFR_EVIDENCE_DIR", "D:/Soft_Engineering/.qoder_state/e_nfr_evidence"))
+DEFAULT_E_EVID = ROOT.parent / ".qoder_state" / "e_nfr_evidence"
+E_EVID = Path(os.environ.get("E_NFR_EVIDENCE_DIR", str(DEFAULT_E_EVID)))
 
 
 def read(p: Path) -> str:
@@ -139,7 +140,7 @@ def main():
     out = EVID / "tn-sys-004.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"TN-SYS-004 checks={len(checks)} summary={counts} acceptancePassed={report['acceptancePassed']} -> {out}")
-    sys.exit(0)
+    sys.exit(0 if report["acceptancePassed"] else 1)
 
 
 if __name__ == "__main__":
