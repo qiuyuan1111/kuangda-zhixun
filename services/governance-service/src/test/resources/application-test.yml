@@ -42,6 +42,11 @@ campus:
         test-service-a-token:
           user-id: service-a-001
           role: SERVICE_A
+        test-external-token:
+          user-id: external-01
+          role: EXTERNAL
+          allowed-rooms:
+            - B2-A302
     eligibility:
       base-url: http://127.0.0.1:1
       connect-timeout-ms: 200
