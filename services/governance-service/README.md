@@ -25,12 +25,12 @@
 
 Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 
-- `POST /api/v1/governance/reports`（IF-E-07a）：仅 `GOVERNANCE_ADMIN`；支持结构化 `from/to/roomId` 或自然语言 `prompt`（解析 ISO 日期与 `roomId=`/`教室` 标识；无法解析或无范围返回 `400/40001`）；校验 `from<=to`，同 `Idempotency-Key` 同请求重放原报告、异请求 `409/40901`。
+- `POST /api/v1/governance/reports`（IF-E-07a）：仅 `GOVERNANCE_ADMIN`；支持结构化 `from/to/roomId` 或自然语言 `prompt`（解析 ISO 日期与 `roomId=`/`教室` 标识；无法解析或无范围返回 `400/40001`）；校验 `from<=to`，同 `Idempotency-Key` 同请求重放原结果、异请求 `409/40901`。生产默认异步（`campus.governance.report.async-enabled=true`）：校验通过后落库 `PENDING` 并返回 `PENDING`，由 `ReportTaskWorker` 在有界 `reportExecutor` 中 CAS 领取（`PENDING→RUNNING`）、生成快照与 DOCX、写私有存储并更新为 `SUCCESS/FAILED`，失败记录脱敏 `error_message`；定时恢复扫描重新调度 `PENDING` 并回收超时 `RUNNING`。测试/兼容模式可设 `async-enabled=false` 保持同步返回 `SUCCESS`。
 - 统计口径：按范围（`feedback_ticket.created_at` / `health_event.occurred_at`）与 `roomId` 过滤，统计工单总数/按状态/按类型/已修复数、健康事件总数/按状态/按来源/按类型；保存 `report_snapshot`（statistics、source_records、missing_data_notes、snapshot_hash）。
 - 缺失数据：范围内无工单或无健康事件时，快照 `missing_data_notes` 与 DOCX 均明确写“无记录（所选范围内无…数据）”，不编造数据。
-- DOCX 导出：`ReportDocxExporter` 用 ZIP/OOXML 生成含标题、报告编号、统计范围、工单与健康事件统计、缺失说明、数据来源与生成时间的 `.docx`，写入本地存储目录并记录 `object_key/file_hash`（SHA-256）。
-- `GET /api/v1/governance/reports/{id}`（IF-E-07b）：仅报告 requester 本人可读，返回 `reportId/status/createdAt`。
-- 契约对齐说明：冻结契约未定义下载 HTTP 路径且未接入 OBS，当前响应不返回可选 `downloadUrl`，DOCX 生成服务与文件哈希已落库；下载接口/私有桶短期链接待组长确认。当前在请求内同步生成并返回 `SUCCESS`，后续可替换异步 worker。
+- DOCX 导出：`ReportDocxExporter` 用 ZIP/OOXML 生成含标题、报告编号、统计范围、工单与健康事件统计、缺失说明、数据来源与生成时间的 `.docx`；`ReportFileStorage` 抽象支持 `local` 私有目录（默认）与 `obs` 私有桶（禁止公开桶/公开对象），写入记录 `object_key/file_hash`（SHA-256）。
+- `GET /api/v1/governance/reports/{id}`（IF-E-07b）：仅报告 requester 本人可读，返回 `reportId/status/createdAt`；`SUCCESS` 时返回短期授权下载链接 `downloadUrl`（`expires` + HMAC-SHA256 `signature`，默认 5 分钟，密钥仅环境注入），其他状态不返回。
+- `GET /api/v1/governance/reports/{id}/download?expires=&signature=`（IF-E-07c，组长 2026-12-25 授权新增）：需同时携带同一请求人的 `GOVERNANCE_ADMIN` Bearer 令牌与有效签名；下载时再次鉴权，校验签名/过期/任务归属/成功状态，读取私有存储并校验 SHA-256 后以 `application/vnd.openxmlformats-officedocument.wordprocessingml.document` 流返回（`Content-Disposition: attachment`、`Cache-Control: no-store`）；未认证 401、参数缺失 400、越权/篡改/过期 403、任务不存在 404、未成功 409。
 ## 已实现切片（US-E-006 / TASK-71279129）
 
 健康事件落库、去重合并与查询追踪（Issue #340）：
@@ -156,7 +156,13 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 | `campus.governance.health.stale-thresholds` | 按故障类别/来源覆盖 T 的规则表（配置新增，无需改代码） | 空 |
 | `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换）；`EXTERNAL` 令牌可配 `allowed-rooms` | 空 |
 | `campus.governance.report.template` / `template-version` | Word 报告模板资源位置与版本标识（新增模板仅需新增资源并改配置） | `classpath:report-templates/default-v1.txt` / `V1` |
-| `campus.governance.report.storage-dir` | DOCX 本地存储目录（生产应指向私有对象存储适配） | `target/reports` |
+| `GOVERNANCE_REPORT_STORAGE_TYPE` / `GOVERNANCE_REPORT_STORAGE_DIR` | 报告存储类型 `local`/`obs` 与本地私有目录 | `local` / `target/reports` |
+| `GOVERNANCE_REPORT_ASYNC_ENABLED` | 报告异步 worker 开关（默认开启；测试/兼容可关闭为同步） | `true` |
+| `GOVERNANCE_REPORT_RECOVERY_INTERVAL_MS` / `GOVERNANCE_REPORT_RUNNING_STALE` | 恢复扫描间隔与 `RUNNING` 超时回收阈值 | `5000` / `10m` |
+| `GOVERNANCE_REPORT_DOWNLOAD_TTL` / `GOVERNANCE_REPORT_DOWNLOAD_SECRET` | 短期下载链接有效期与 HMAC 密钥（仅环境注入；未配置时启动生成临时随机密钥并告警） | `5m` / 空 |
+| `GOVERNANCE_REPORT_DOWNLOAD_BASE_URL` | 下载链接外部基准地址（空则返回相对路径） | 空 |
+| `GOVERNANCE_REPORT_OBS_ENDPOINT` / `GOVERNANCE_REPORT_OBS_BUCKET` / `GOVERNANCE_REPORT_OBS_ACCESS_KEY` / `GOVERNANCE_REPORT_OBS_SECRET_KEY` | OBS 私有桶模式必填项（`storage-type=obs`，仅环境注入；禁止写入仓库/日志） | 空 |
+| `GOVERNANCE_REPORT_OBS_CONNECTION_TIMEOUT_MS` / `GOVERNANCE_REPORT_OBS_SOCKET_TIMEOUT_MS` | OBS 客户端连接/读取超时 | `3000` / `10000` |
 
 独立部署复现步骤与检查项（`tools/nfr/e012_deploy_check.py` 可自动执行并输出 `tn-e-012.json`）：
 
@@ -165,7 +171,7 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 3. 使用治理管理员/学生/服务令牌验证关键接口：`/api/v1/governance/tickets`、`/api/v1/governance/tickets/{ticketNo}`、`/api/v1/governance/statistics`、`/api/v1/governance/health-events`、`/api/v1/governance/feedbacks/mine`；
 4. 核对源码/迁移/README 部署清单齐套，记录 JAR SHA-256 与迁移清单归档（`tn-e-012.json`）。
 
-已知运维边界：当前 `POST /reports` 在独立有界执行器内同步生成并返回 `SUCCESS`（未下沉为 MQ 异步任务）；持久化依赖真实 MySQL 主从/备份策略（由部署平台负责）；Kafka Outbox 投递中继（`OutboxKafkaRelay`，默认关闭）与健康事件 Kafka 消费（`HealthEventMessageListener`，默认关闭）已实现，生产按环境变量开启；统一认证解析尚未在本服务内实现，部署时需按架构设计对接。
+已知运维边界：报告默认由进程内有界 `reportExecutor` 异步 worker 生成（任务状态与恢复扫描持久化在 `report_task`，未引入独立 MQ 消费者）；OBS 私有桶适配器已实现并通过模拟客户端单测，但本机无云 AK/SK 未连接真实桶，本地隔离验证使用私有目录存储；生产需注入 OBS/下载签名密钥并确保桶私有；持久化依赖真实 MySQL 主从/备份策略（由部署平台负责）；Kafka Outbox 投递中继（`OutboxKafkaRelay`，默认关闭）与健康事件 Kafka 消费（`HealthEventMessageListener`，默认关闭）已实现，生产按环境变量开启；统一认证解析尚未在本服务内实现，部署时需按架构设计对接。
 
 ## NFR 验证工具与证据（TN-E-001 ~ TN-E-012）
 

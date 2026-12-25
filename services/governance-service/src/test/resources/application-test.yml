@@ -52,4 +52,8 @@ campus:
       connect-timeout-ms: 200
       budget-ms: 500
     report:
+      storage-type: local
       storage-dir: target/test-reports
+      async-enabled: false
+      download-secret: test-report-download-secret
+      download-ttl: PT5M

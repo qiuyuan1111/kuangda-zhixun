@@ -64,3 +64,24 @@ campus:
       base-url: ${RESOURCE_BASE_URL:http://127.0.0.1:8081}
       connect-timeout-ms: 200
       budget-ms: ${RESOURCE_ELIGIBILITY_BUDGET_MS:1000}
+    report:
+      # DOCX 报告存储：local 私有目录（默认）或 obs 私有桶；OBS 需注入 endpoint/bucket/AK/SK
+      storage-type: ${GOVERNANCE_REPORT_STORAGE_TYPE:local}
+      storage-dir: ${GOVERNANCE_REPORT_STORAGE_DIR:target/reports}
+      template: ${GOVERNANCE_REPORT_TEMPLATE:classpath:report-templates/default-v1.txt}
+      template-version: ${GOVERNANCE_REPORT_TEMPLATE_VERSION:V1}
+      # 生产默认异步 worker：POST 返回 PENDING，GET 返回当前状态与成功后的短期下载链接
+      async-enabled: ${GOVERNANCE_REPORT_ASYNC_ENABLED:true}
+      recovery-interval-ms: ${GOVERNANCE_REPORT_RECOVERY_INTERVAL_MS:5000}
+      recovery-batch-size: ${GOVERNANCE_REPORT_RECOVERY_BATCH_SIZE:20}
+      running-stale: ${GOVERNANCE_REPORT_RUNNING_STALE:10m}
+      # 短期授权下载链接：HMAC-SHA256 签名，下载时再次 Bearer 鉴权；密钥仅环境注入
+      download-ttl: ${GOVERNANCE_REPORT_DOWNLOAD_TTL:5m}
+      download-secret: ${GOVERNANCE_REPORT_DOWNLOAD_SECRET:}
+      download-base-url: ${GOVERNANCE_REPORT_DOWNLOAD_BASE_URL:}
+      obs-endpoint: ${GOVERNANCE_REPORT_OBS_ENDPOINT:}
+      obs-bucket: ${GOVERNANCE_REPORT_OBS_BUCKET:}
+      obs-access-key: ${GOVERNANCE_REPORT_OBS_ACCESS_KEY:}
+      obs-secret-key: ${GOVERNANCE_REPORT_OBS_SECRET_KEY:}
+      obs-connection-timeout-ms: ${GOVERNANCE_REPORT_OBS_CONNECTION_TIMEOUT_MS:3000}
+      obs-socket-timeout-ms: ${GOVERNANCE_REPORT_OBS_SOCKET_TIMEOUT_MS:10000}
