@@ -29,6 +29,9 @@ CAMERA_VERIFIED_TIERS: frozenset[int] = frozenset({60, 70, 72, 110, 140, 141, 17
 # 需通过补足座/补足排对齐教务核定额的未拍教室档位（changeSummary 显式区分）
 SUPPLEMENT_ROW_TIERS: frozenset[int] = frozenset({72, 140})
 
+# 配合 --rooms 时默认一并写入的非教学楼类型（供模块 C 通过 IF-A-12 读取与地理编码）
+NON_TEACHING_BUILDING_TYPES: frozenset[str] = frozenset({"DORM", "CANTEEN"})
+
 # 契约允许的布局顶层字段（对齐 A-API-16 additionalProperties: false）
 LAYOUT_CONTRACT_KEYS: frozenset[str] = frozenset({
     "baseLayoutVersion",
@@ -734,7 +737,12 @@ def main() -> int:
     parser.add_argument(
         "--rooms",
         default="",
-        help="仅初始化指定 roomId 列表（逗号分隔），默认全部；同时仅写入这些教室所属楼栋",
+        help="仅初始化指定 roomId 列表（逗号分隔），默认全部；教学楼仅写入这些教室所属楼栋，宿舍/食堂等非教学楼默认一并写入",
+    )
+    parser.add_argument(
+        "--only-room-buildings",
+        action="store_true",
+        help="配合 --rooms 使用，仅写入所选教室所属教学楼，跳过宿舍/食堂等非教学楼",
     )
     parser.add_argument(
         "--replay-layouts",
@@ -781,7 +789,15 @@ def main() -> int:
         needed_building_ids = {
             room["buildingId"] for room in classrooms if room["roomId"] in target_rooms
         }
-        target_buildings = [b for b in buildings if b["buildingId"] in needed_building_ids]
+        target_buildings = [
+            b
+            for b in buildings
+            if b["buildingId"] in needed_building_ids
+            or (
+                not args.only_room_buildings
+                and b.get("buildingType") in NON_TEACHING_BUILDING_TYPES
+            )
+        ]
 
     generated: dict[str, dict[str, Any]] = {}
     tier_counter: Counter[int] = Counter()
