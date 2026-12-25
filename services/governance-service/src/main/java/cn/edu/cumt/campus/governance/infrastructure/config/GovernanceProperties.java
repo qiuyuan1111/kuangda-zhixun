@@ -3,7 +3,9 @@ package cn.edu.cumt.campus.governance.infrastructure.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @ConfigurationProperties(prefix = "campus.governance")
@@ -69,6 +71,7 @@ public class GovernanceProperties {
 
         private String userId = "";
         private String role = "";
+        private List<String> allowedRooms = new ArrayList<>();
 
         public String getUserId() {
             return userId;
@@ -84,6 +87,14 @@ public class GovernanceProperties {
 
         public void setRole(String role) {
             this.role = role;
+        }
+
+        public List<String> getAllowedRooms() {
+            return allowedRooms;
+        }
+
+        public void setAllowedRooms(List<String> allowedRooms) {
+            this.allowedRooms = allowedRooms == null ? new ArrayList<>() : allowedRooms;
         }
     }
 

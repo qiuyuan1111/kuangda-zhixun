@@ -49,7 +49,7 @@ public class ConfiguredBearerStudentAuthenticator implements StudentAuthenticato
                 if (userId == null || userId.isBlank() || role == null || role.isBlank()) {
                     throw new ApiException(ErrorCode.UNAUTHENTICATED);
                 }
-                return new StudentPrincipal(userId, role);
+                return new StudentPrincipal(userId, role, identity.getAllowedRooms());
             }
         }
         throw new ApiException(ErrorCode.UNAUTHENTICATED);
