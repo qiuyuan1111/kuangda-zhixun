@@ -38,7 +38,8 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - `HealthDiagnosisService.recordSignal(HealthSignal)`：接收 A `health.notice` / B `monitor.invalid` 语义的异常与恢复信号（来源、类型、作用域键、JSON 作用域、房间、严重度、发生/最后有效/恢复时间校验）；同一 `sourceModule + healthType + scopeKey` 的 `OPEN` 事件再次上报时合并更新原事件并追加 `DEDUP_MERGE` 日志（不新增事件）；恢复信号（`healthType=RECOVERED` 或带 `recoveredAt`）将匹配的 `OPEN` 事件置为 `RECOVERED` 并写 `RECOVER` 日志；恢复后再次异常上报创建新事件。
 - `GET /api/v1/governance/health-events`（E-API-20）：`GOVERNANCE_ADMIN` 分页筛选（`page/pageSize/roomId/status`），返回 `items[eventId,sourceModule,healthType,status,occurredAt,detectedAt]`、`page`、`pageSize`、`total`。
 - `GET /api/v1/governance/health-events/{eventId}`（E-API-21）：返回事件 `eventId/healthType/status` 与日志 `logs[action,occurredAt,evidence]`，证据为 JSON 对象。
-- `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；Kafka 消费/定时巡检调度器与 A/B 实际信号接入待联调配置。
+- `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；并支持 `campus.governance.health.stale-thresholds` 按故障类别/来源覆盖阈值。
+- Kafka 消费（`HealthEventMessageListener`，`campus.governance.health.kafka-enabled=true` 开启）：消费 A `campus.health.notice.v1`（health.notice）与 B `campus.monitor.invalid.v1`（monitor.invalid），映射为 `HealthSignal` 写入健康事件（含恢复信号），通过 `inbox_event` 按 `consumerGroup+sourceModule+eventId` 去重；未开启/无 Kafka 时测试与本地可继续使用内部 `recordSignal`。定时巡检调度器仍需 A/B 业务健康查询接口（当前冻结契约未定义），待联调补充。
 ## 已实现切片（US-E-003 / TASK-71279120）
 
 管理员工单受理与状态流转（Issue #328），要求 `GOVERNANCE_ADMIN` 角色：
@@ -50,7 +51,7 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - `POST /api/v1/governance/tickets/{ticketNo}/repair`（E-API-12）：仅解除指定故障项；全部活动故障清零才解除 `seat_restriction` 限制，并写 `outbox_event`；不改写 B 观测。
 - `POST /api/v1/governance/tickets/{ticketNo}/layout-mapping`（E-API-16）：保留工单原布局/位置；可靠映射写 `CONFIRMED` 并记录 `new_pos_id`，不可靠映射写 `PENDING` 且工单标记 `MANUAL_REVIEW`。
 - 所有写接口校验 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）与版本乐观锁（`409/40901`）；参数错误 `400/40001`、不存在 `404/40401`、非管理员 `403/40301`、未认证 `401/40101`。
-- 本切片不包含 `close/handover`（US-E-004）、`restrictions` 对外接口（US-E-005）及外部维修回传（IF-E-06）；测试使用 H2 兼容 schema 与 `test-governance-admin-token` 占位令牌，真实 MySQL/outbox 投递/联调尚未验证。
+- 本切片不包含 `close/handover`（US-E-004）、`restrictions` 对外接口（US-E-005）；外部维修接口 IF-E-05/IF-E-06 见后续切片；测试使用 H2 兼容 schema 与 `test-governance-admin-token` 占位令牌，真实 MySQL/outbox 投递/联调尚未验证。
 ## 已实现切片（IF-E-02）
 
 `GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：
@@ -69,7 +70,7 @@ C/D 推荐限制同步快照（Issue #336）：
 - 仅返回 `restricted=true` 的生效限制，已解除限制不返回；`items=[]` 表示已确认无生效限制。
 - 快照水位读取 `restriction_snapshot_state`，与核实（`verify`）和修复（`repair`）同事务递增；无快照水位记录时返回 `503/50301`，不得将未知视作无故障。
 - `restriction.changed` outbox 载荷的 `snapshotVersion` 与快照接口水位一致；核实/修复仍由既有管理员工单接口完成。
-- 本切片不包含 IF-E-05/IF-E-06 外部维修授权查询与维修回传（工作区详细设计注明 IF-E-06 可选、首版可延期），待后续任务/联调确认；测试占位新增 `test-service-c-token`/`test-service-d-token` 仅用于测试配置。
+- 外部维修接口 IF-E-05/IF-E-06 已由后续切片补齐（见下方“外部维修接口”）；测试占位新增 `test-service-c-token`/`test-service-d-token` 仅用于测试配置。
 
 ## 已实现切片（US-E-004 / TASK-71279123）
 
@@ -108,6 +109,17 @@ mvn test
 
 测试使用 H2（MySQL 兼容模式）与本地 HTTP 桩，不连接真实 MySQL、A 服务或 CodeArts。真实 MySQL/Flyway、A/D 联调、限流与生产认证尚未验证。
 
+## 已实现切片（IF-E-05 / IF-E-06 外部维修接口）
+
+- `GET /open/v1/seat-conditions?roomId=&from=&to=`（IF-E-05，仅 `EXTERNAL` 角色且令牌 `allowed-rooms` 包含 `roomId`）：按 `seat_restriction_case` 已核实记录与时间区间返回座位完好状态时间线——已核实故障区间返回 `condition=FAULTY` 及授权 `conditionId`/`faultType`，管理员确认修复后返回 `condition=GOOD`（`conditionId/faultType=null`）；没有核实记录不推断 `GOOD`（结果为空）；`seatLabel` 通过 A `IF-A-03` 布局行列映射生成（A 不可用时使用不可逆摘要标签），不返回内部 `posId`、工单号或学生信息；`from > to`/非法时间返回 `400/40001`，未授权教室返回 `403/40301`。
+- `POST /open/v1/seat-conditions/{conditionId}/repaired`（IF-E-06，仅授权 `EXTERNAL`，必填 `Idempotency-Key`）：校验 `conditionId` 存在且属于授权教室、`repairedAt >= verified_at`、工单未处于已修复状态；仅在 `ticket_audit_log` 记录 `EXTERNAL_REPAIR_REPORTED` 审计（含操作人、时间、结论/证据与快照）并写幂等记录，**不修改 `seat_restriction`/`seat_restriction_case`，不写 outbox，不直接解除限制**，须治理管理员核实后按既有 repair 流程解除；同键同请求重放原结果、同键异请求 `409/40901`、已修复/重复回传 `409/40901`。
+- 配置：`campus.governance.auth.tokens.<token>.allowed-rooms` 声明外部维修方可访问教室白名单（测试配置 `test-external-token` 授权 `B2-A302`）。
+
+## 事务性发件箱 Kafka 投递（IF-E-04 / restriction.changed）
+
+- `OutboxKafkaRelay`（`campus.governance.outbox.kafka-enabled=true` 开启，默认关闭）：定时轮询 `outbox_event` 中到期 `PENDING` 或租约过期的 `SENDING` 事件，使用 `SENDING + lease_token + 租约时间` CAS 认领后通过 `KafkaTemplate<String,String>` 投递给 `campus.restriction.changed.v1`（key 为 `aggregateKey`，payload 为完整事件信封，broker 确认后标记 `PUBLISHED` 并写 `published_at`）；发送失败按指数退避递增 `retry_count`/`next_retry_at` 并记录 `last_error`，达到 `max-retries` 转 `FAILED`；外部 Kafka I/O 不持有数据库事务。
+- 配置：`KAFKA_BOOTSTRAP_SERVERS`（默认 `127.0.0.1:9092`）、`GOVERNANCE_OUTBOX_KAFKA_ENABLED`、`GOVERNANCE_OUTBOX_POLL_INTERVAL_MS`（默认 1000，满足 3 秒同步窗口）、`GOVERNANCE_OUTBOX_BATCH_SIZE`、`GOVERNANCE_OUTBOX_CLAIM_LEASE_SECONDS`、`GOVERNANCE_OUTBOX_MAX_RETRIES`。
+
 ## 独立部署与运维说明（TN-E-012）
 
 治理服务可独立部署：源码位于 `services/governance-service/`，数据库迁移位于 `database/governance/migration/`（共 10 个版本，其中 `V20261225_010__add_ticket_query_indexes.sql` 为 E-API-08 列表排序与 E-API-19 类型统计新增查询索引，不改动已有迁移/字段/约束）。运行时依赖 MySQL 8.0（`campus_governance` 库）与 Java 21 JRE，无需 A/B/C/D 服务即可启动（反馈资格核验通过 `RESOURCE_BASE_URL` 调用 A IF-A-02，未配置/不可达时返回 `503/50301`）。
@@ -137,8 +149,12 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 | `RESOURCE_BASE_URL` / `RESOURCE_ELIGIBILITY_BUDGET_MS` | A 服务地址与资格核验总预算 | `http://127.0.0.1:8081` / `1000` |
 | `GOVERNANCE_RELATION_WINDOW` | 同座位重复反馈关联时间窗（ISO-8601 时长） | `24h` |
 | `GOVERNANCE_HEALTH_STALE_SECONDS` | 健康超时停更阈值 T（秒） | `90` |
+| `KAFKA_BOOTSTRAP_SERVERS` | Kafka 地址（Outbox 投递/健康事件消费） | `127.0.0.1:9092` |
+| `GOVERNANCE_OUTBOX_KAFKA_ENABLED` / `GOVERNANCE_HEALTH_KAFKA_ENABLED` | 开启 restriction.changed Outbox 投递中继 / A、B 健康事件 Kafka 消费 | `false` |
+| `GOVERNANCE_KAFKA_GROUP_ID` | 健康事件消费组 | `campus-e-governance-v1` |
+| `GOVERNANCE_HEALTH_NOTICE_TOPIC` / `GOVERNANCE_MONITOR_INVALID_TOPIC` | 健康事件订阅 Topic | `campus.health.notice.v1` / `campus.monitor.invalid.v1` |
 | `campus.governance.health.stale-thresholds` | 按故障类别/来源覆盖 T 的规则表（配置新增，无需改代码） | 空 |
-| `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换） | 空 |
+| `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换）；`EXTERNAL` 令牌可配 `allowed-rooms` | 空 |
 | `campus.governance.report.template` / `template-version` | Word 报告模板资源位置与版本标识（新增模板仅需新增资源并改配置） | `classpath:report-templates/default-v1.txt` / `V1` |
 | `campus.governance.report.storage-dir` | DOCX 本地存储目录（生产应指向私有对象存储适配） | `target/reports` |
 
@@ -149,7 +165,7 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 3. 使用治理管理员/学生/服务令牌验证关键接口：`/api/v1/governance/tickets`、`/api/v1/governance/tickets/{ticketNo}`、`/api/v1/governance/statistics`、`/api/v1/governance/health-events`、`/api/v1/governance/feedbacks/mine`；
 4. 核对源码/迁移/README 部署清单齐套，记录 JAR SHA-256 与迁移清单归档（`tn-e-012.json`）。
 
-已知运维边界：当前 `POST /reports` 在独立有界执行器内同步生成并返回 `SUCCESS`（未下沉为 MQ 异步任务）；持久化依赖真实 MySQL 主从/备份策略（由部署平台负责）；Kafka Outbox 投递器/消费者与统一认证解析尚未在本服务内实现，部署时需按架构设计对接。
+已知运维边界：当前 `POST /reports` 在独立有界执行器内同步生成并返回 `SUCCESS`（未下沉为 MQ 异步任务）；持久化依赖真实 MySQL 主从/备份策略（由部署平台负责）；Kafka Outbox 投递中继（`OutboxKafkaRelay`，默认关闭）与健康事件 Kafka 消费（`HealthEventMessageListener`，默认关闭）已实现，生产按环境变量开启；统一认证解析尚未在本服务内实现，部署时需按架构设计对接。
 
 ## NFR 验证工具与证据（TN-E-001 ~ TN-E-012）
 
