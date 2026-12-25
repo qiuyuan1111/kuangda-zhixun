@@ -80,6 +80,23 @@ C/D 推荐限制同步快照（Issue #336）：
 - `POST /api/v1/governance/tickets/{ticketNo}/handover-receipt`（E-API-15）：仅 `SERVICE_A` 回执，锁定工单与移交记录，校验请求版本与工单当前版本及移交期望版本一致，登记 `receiverId/receivedAt/conclusion/newNoticeVersion`，移交状态置为 `COMPLETED`（更新时原子校验移交版本与工单期望版本）；版本冲突返回 `409/40901` 且不覆盖、不写成功审计。
 - 写接口均支持 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）；本切片不实际调用 A 服务 HTTP，A-API-23 联调在跨模块集成阶段验证；测试占位新增 `test-service-a-token`（`SERVICE_A`）仅用于 `application-test.yml`。
 
+## 已实现切片（US-E-008 / TASK-71279134、TASK-71279135）
+
+同座位重复反馈关联与布局版本隔离（Issue 待关联，FR-E-007 / TC-E-011）：
+
+- 识别规则（TASK-71279134 交付口径）：仅当两条工单满足 **同一教室 `room_id` + 同一布局版本 `layout_version` + 同一内部位置 `pos_id` + 同一问题类型 `problem_type`**，且 `created_at` 相差不超过可配置时间窗 `campus.governance.relation-window`（默认 `24h`，环境变量 `GOVERNANCE_RELATION_WINDOW`）时，才建立 `ticket_relation` 候选关联；跨布局版本、不同位置、不同教室、不同问题类型一律不关联，绝不自动合并或删除原工单。时间窗为可配置参数，调整需在变更记录中说明。
+- `GET /api/v1/governance/tickets/{ticketNo}/relations`（E-API-17，仅 `GOVERNANCE_ADMIN`）：按上述规则计算并在同一事务内幂等补齐 `PENDING` 关联（工单号按字典序 `ticket_no < related_ticket_no` 规范化，`relation_type=SAME_SEAT_SAME_TYPE`），返回 `items[{relationId, relatedTicketNo, status}]`，重复查询不重复写入；工单不存在返回 `404/40401`。
+- `POST /api/v1/governance/relations/{relationId}/decision`（E-API-18，仅 `GOVERNANCE_ADMIN`，必填 `Idempotency-Key`）：`action=CONFIRM|REJECT` 将 `PENDING` 关联置为 `CONFIRMED|REJECTED`，记录 `operator_id/confirmed_at`，对关联双方工单写入 `RELATION_CONFIRMED`/`RELATION_REJECTED` 审计（含操作人、时间、结论与关联快照）；仅 `PENDING` 可处置，重复处置或同键异请求返回 `409/40901`，同键同请求重放原结果；不修改或删除任何工单。
+- 已知口径：V0.2 冻结契约未给出时间窗数值，当前实现默认 `PT24H` 且可配置，如评审要求其他值仅需调整配置并记录变更。
+
+## 已实现切片（US-E-009 / TASK-71279137、TASK-71279138）
+
+故障与异常分类统计（FR-E-008 / TC-E-012）：
+
+- 聚合口径（TASK-71279137 交付口径）：`GET /api/v1/governance/statistics`（E-API-19，仅 `GOVERNANCE_ADMIN`）按 `groupBy` 聚合 `feedback_ticket`：`roomId -> room_id`、`type -> problem_type`、`status -> ticket_status`；可选 `roomId` 精确过滤；时间范围 `from`/`to` 为 ISO-8601 带时区 date-time，按 `created_at` 闭区间 `[from, to]` 过滤；`from > to`、非法枚举、缺 `groupBy` 或非法时间返回 `400/40001`；`items` 按 `key` 升序，`key` 取原始字段值（教室 ID、`DAMAGED/FACILITY/STATE_MISMATCH`、`PENDING/PROCESSING/MANUAL_REVIEW/REPAIRED/CLOSED`）。
+- 响应 `data[{snapshotAt, items[{key,count}]}]`，`snapshotAt` 为统计读取时刻（UTC ISO-8601）；统计在单个事务内完成分组计数并复核 `sum(count) == 明细总数`，不一致时返回 `500/50001` 而不输出错误统计（TASK-71279138 内置一致性校验）。
+- `TcE012AcceptanceTest` 对账：三种 `groupBy` 与过滤组合的统计结果逐项比对工单列表明细与源表 SQL 计数，一致率 100%。
+
 ## 配置与验证
 
 本地需配置数据库、测试/运行令牌与上下文密钥，密钥与口令仅放在本机环境变量或系统凭据管理器中，不提交仓库：
