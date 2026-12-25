@@ -7198,7 +7198,7 @@ paths:
     post:
       operationId: IF_E_07a
       summary: IF-E-07a reports
-      description: 异步任务（默认异步 worker：创建返回 PENDING，完成后由 IF-E-07b 返回短期下载链接；同步兼容模式可配置返回 SUCCESS）；结构化范围或自然语言至少一项；解析后校验授权范围，缺失数据标记，不编造。
+      description: 异步任务；结构化范围或自然语言至少一项；解析后校验授权范围，缺失数据标记，不编造。
       security:
       - bearerAuth: []
       parameters:
@@ -7357,7 +7357,7 @@ paths:
     get:
       operationId: IF_E_07b
       summary: IF-E-07b {id}
-      description: 仅授权任务可读；成功时返回短期授权下载链接（仅授权任务、短有效期，下载时再次鉴权，指向 IF-E-07c），禁止公开OBS对象。
+      description: 仅授权任务可读；成功时返回短期授权下载链接（仅授权任务、短有效期，下载时再次鉴权），禁止公开OBS对象。
       security:
       - bearerAuth: []
       parameters:
@@ -7474,131 +7474,6 @@ paths:
       x-allowed-principals:
       - GOVERNANCE_ADMIN
       x-review-status: 已批准并冻结（规范对齐，V0.2）
-      tags:
-      - E
-  /api/v1/governance/reports/{id}/download:
-    get:
-      operationId: IF_E_07c
-      summary: IF-E-07c {id}/download
-      description: 短期授权下载 DOCX 报告：校验 Bearer 授权（仅报告请求人）与短时 HMAC 签名（含过期时间），从私有存储读取并校验 SHA-256；禁止公开 OBS 对象。
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema: *id006
-      - name: expires
-        in: query
-        required: true
-        schema:
-          type: integer
-          format: int64
-        description: 短期链接过期时间（Unix 秒）。
-      - name: signature
-        in: query
-        required: true
-        schema:
-          type: string
-          pattern: '^[0-9a-f]{64}$'
-        description: HMAC-SHA256 签名（绑定报告编号、请求人与过期时间，密钥仅环境注入）。
-      - name: X-Trace-Id
-        in: header
-        required: false
-        schema: *id005
-        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
-      responses:
-        '200':
-          description: DOCX 二进制流
-          content:
-            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
-              schema:
-                type: string
-                format: binary
-          headers:
-            Content-Disposition:
-              schema:
-                type: string
-            X-Trace-Id:
-              schema: *id005
-        '400':
-          description: '40001'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '401':
-          description: '40101'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '403':
-          description: '40301'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '404':
-          description: '40401'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '409':
-          description: '40901'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '429':
-          description: '42901'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '500':
-          description: '50001'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-        '503':
-          description: '50301'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/E_Error'
-          headers:
-            X-Trace-Id:
-              schema: *id005
-      x-requirements:
-      - FR-E-010
-      x-interface-id: IF-E-07c
-      x-allowed-principals:
-      - GOVERNANCE_ADMIN
-      x-review-status: 组长 2026-12-25 授权新增（短期授权下载链接，R12 冻结口径）
       tags:
       - E
   /api/v1/governance/tickets:

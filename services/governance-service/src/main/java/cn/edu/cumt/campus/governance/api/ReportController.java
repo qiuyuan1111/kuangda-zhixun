@@ -81,7 +81,6 @@ public class ReportController {
                         "attachment; filename=\"" + download.filename() + "\"")
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("X-Content-Type-Options", "nosniff")
-                .header("X-Trace-Id", traceId)
                 .contentLength(download.content().length)
                 .body(download.content());
     }

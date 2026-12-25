@@ -172,34 +172,57 @@ class ReportAsyncDownloadIntegrationTest {
                 .andExpect(content().contentType(
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
                 .andReturn();
+        assertSingleTraceHeader(download);
         byte[] downloaded = download.getResponse().getContentAsByteArray();
         assertArrayEquals(stored, downloaded);
 
         // 下载时再次鉴权：无令牌/学生/其他管理员/篡改签名/过期均拒绝
-        mockMvc.perform(get(pathAndQuery).header("X-Trace-Id", TRACE))
-                .andExpect(status().isUnauthorized());
-        mockMvc.perform(get(pathAndQuery).header("Authorization", STUDENT_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(get(pathAndQuery).header("Authorization", ADMIN2_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isForbidden());
+        assertSingleTraceHeader(mockMvc.perform(get(pathAndQuery).header("X-Trace-Id", TRACE))
+                .andExpect(status().isUnauthorized()).andReturn());
+        assertSingleTraceHeader(mockMvc.perform(get(pathAndQuery).header("Authorization", STUDENT_TOKEN)
+                        .header("X-Trace-Id", TRACE))
+                .andExpect(status().isForbidden()).andReturn());
+        assertSingleTraceHeader(mockMvc.perform(get(pathAndQuery).header("Authorization", ADMIN2_TOKEN)
+                        .header("X-Trace-Id", TRACE))
+                .andExpect(status().isForbidden()).andReturn());
         String tampered = pathAndQuery.replaceAll("signature=([0-9a-f])", "signature=0");
         if (tampered.equals(pathAndQuery)) {
             tampered = pathAndQuery.substring(0, pathAndQuery.length() - 1)
                     + (pathAndQuery.endsWith("0") ? "1" : "0");
         }
-        mockMvc.perform(get(tampered).header("Authorization", ADMIN_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(get(uri.getRawPath() + "?expires=1&signature=" + "0".repeat(64))
+        assertSingleTraceHeader(mockMvc.perform(get(tampered).header("Authorization", ADMIN_TOKEN)
+                        .header("X-Trace-Id", TRACE))
+                .andExpect(status().isForbidden()).andReturn());
+        assertSingleTraceHeader(mockMvc.perform(get(uri.getRawPath() + "?expires=1&signature=" + "0".repeat(64))
                         .header("Authorization", ADMIN_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(get(uri.getRawPath()).header("Authorization", ADMIN_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isBadRequest());
-        mockMvc.perform(get(REPORTS + "/" + reportId + "/download?expires=9999999999&signature=x")
+                .andExpect(status().isForbidden()).andReturn());
+        assertSingleTraceHeader(mockMvc.perform(get(uri.getRawPath()).header("Authorization", ADMIN_TOKEN)
+                        .header("X-Trace-Id", TRACE))
+                .andExpect(status().isBadRequest()).andReturn());
+        assertSingleTraceHeader(mockMvc.perform(get(REPORTS + "/" + reportId + "/download"
+                        + "?expires=9999999999&signature=x")
                         .header("Authorization", ADMIN_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(get("/api/v1/governance/reports/RPT-MISSING/download?expires=9999999999&signature="
-                        + "0".repeat(64))
+                .andExpect(status().isForbidden()).andReturn());
+        assertSingleTraceHeader(mockMvc.perform(get("/api/v1/governance/reports/RPT-MISSING/download"
+                        + "?expires=9999999999&signature=" + "0".repeat(64))
                         .header("Authorization", ADMIN_TOKEN).header("X-Trace-Id", TRACE))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound()).andReturn());
+
+        jdbcTemplate.update("""
+                        INSERT INTO report_task
+                            (report_id, requester_id, report_scope, template_version, status, created_at, version)
+                        VALUES ('RPT-CONFLICT-1', 'gov-admin-001', '{}', 'v1', 'PENDING', ?, 1)
+                        """,
+                LocalDateTime.ofInstant(T0, ZoneOffset.UTC));
+        assertSingleTraceHeader(mockMvc.perform(get(REPORTS + "/RPT-CONFLICT-1/download"
+                        + "?expires=9999999999&signature=" + "0".repeat(64))
+                        .header("Authorization", ADMIN_TOKEN).header("X-Trace-Id", TRACE))
+                .andExpect(status().isConflict()).andReturn());
+    }
+
+    private void assertSingleTraceHeader(MvcResult result) {
+        var traceHeaders = result.getResponse().getHeaders("X-Trace-Id");
+        assertEquals(1, traceHeaders.size());
+        assertEquals(TRACE, traceHeaders.get(0));
     }
 }
