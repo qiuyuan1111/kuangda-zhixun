@@ -296,7 +296,9 @@ class ReportGenerationIntegrationTest {
         assertEquals(reportId, fetched.get("reportId").asText());
         assertEquals("SUCCESS", fetched.get("status").asText());
         assertNotNull(fetched.get("createdAt").asText());
-        assertFalse(fetched.has("downloadUrl"));
+        String downloadUrl = fetched.get("downloadUrl").asText();
+        assertTrue(downloadUrl.startsWith(REPORTS + "/" + reportId + "/download?expires="));
+        assertTrue(downloadUrl.contains("&signature="));
         assertError(getJson(REPORTS + "/" + reportId, ADMIN2_TOKEN, TRACE_1), 403, 40301, TRACE_1);
         assertError(getJson(REPORTS + "/" + reportId, STUDENT_TOKEN, TRACE_1), 403, 40301, TRACE_1);
         assertError(getJson(REPORTS + "/RPT-NOT-EXIST", ADMIN_TOKEN, TRACE_1), 404, 40401, TRACE_1);

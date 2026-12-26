@@ -2,26 +2,26 @@ package cn.edu.cumt.campus.governance.application;
 
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
+import cn.edu.cumt.campus.governance.domain.GeneratedReport;
+import cn.edu.cumt.campus.governance.domain.ReportDownload;
 import cn.edu.cumt.campus.governance.domain.ReportIdempotency;
+import cn.edu.cumt.campus.governance.domain.ReportScope;
 import cn.edu.cumt.campus.governance.domain.ReportTask;
 import cn.edu.cumt.campus.governance.domain.ReportView;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.port.ReportRepository;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
+import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
@@ -38,6 +38,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,8 +59,11 @@ public class ReportService {
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final Clock clock;
-    private final ReportDocxExporter docxExporter;
-    private final String storageDir;
+    private final ReportGenerator generator;
+    private final ReportTaskWorker worker;
+    private final ReportDownloadUrlSigner downloadUrlSigner;
+    private final GovernanceProperties properties;
+    private final Executor reportExecutor;
 
     public ReportService(
             StudentAuthenticator authenticator,
@@ -64,16 +71,22 @@ public class ReportService {
             TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper,
             Clock clock,
-            ReportDocxExporter docxExporter,
-            @Value("${campus.governance.report.storage-dir:target/reports}") String storageDir
+            ReportGenerator generator,
+            ReportTaskWorker worker,
+            ReportDownloadUrlSigner downloadUrlSigner,
+            GovernanceProperties properties,
+            @Qualifier("reportExecutor") Executor reportExecutor
     ) {
         this.authenticator = authenticator;
         this.repository = repository;
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
         this.clock = clock;
-        this.docxExporter = docxExporter;
-        this.storageDir = storageDir;
+        this.generator = generator;
+        this.worker = worker;
+        this.downloadUrlSigner = downloadUrlSigner;
+        this.properties = properties;
+        this.reportExecutor = reportExecutor;
     }
 
     public ReportView createReport(
@@ -87,111 +100,78 @@ public class ReportService {
     ) {
         StudentPrincipal admin = requireAdmin(authorization);
         validateIdempotencyKey(idempotencyKey);
-        Scope scope = parseScope(fromText, toText, roomIdText, promptText);
+        ReportScope scope = parseScope(fromText, toText, roomIdText, promptText);
         String requestHash = hashRequest(scope);
         Optional<ReportIdempotency> existing = repository.findIdempotency(admin.userId(), OPERATION, idempotencyKey);
         if (existing.isPresent()) {
             return replay(existing.get(), requestHash);
         }
+        boolean asyncEnabled = properties.getReport().isAsyncEnabled();
         try {
-            ReportView result = transactionTemplate.execute(status -> {
-                Instant now = now();
-                String reportId = generateReportId(now);
-                Map<String, Object> scopeMap = new LinkedHashMap<>();
-                scopeMap.put("from", scope.from() == null ? null : DateTimeFormatter.ISO_INSTANT.format(scope.from()));
-                scopeMap.put("to", scope.to() == null ? null : DateTimeFormatter.ISO_INSTANT.format(scope.to()));
-                scopeMap.put("roomId", scope.roomId());
-                scopeMap.put("prompt", scope.prompt());
-
-                long ticketTotal = repository.countTickets(scope.from(), scope.to(), scope.roomId());
-                Map<String, Long> ticketByStatus = repository.countTicketsBy(
-                        "ticket_status", scope.from(), scope.to(), scope.roomId());
-                Map<String, Long> ticketByType = repository.countTicketsBy(
-                        "problem_type", scope.from(), scope.to(), scope.roomId());
-                long healthTotal = repository.countHealthEvents(scope.from(), scope.to(), scope.roomId());
-                Map<String, Long> healthByStatus = repository.countHealthEventsBy(
-                        "status", scope.from(), scope.to(), scope.roomId());
-                Map<String, Long> healthBySource = repository.countHealthEventsBy(
-                        "source_module", scope.from(), scope.to(), scope.roomId());
-                Map<String, Long> healthByType = repository.countHealthEventsBy(
-                        "health_type", scope.from(), scope.to(), scope.roomId());
-
-                Map<String, Object> tickets = new LinkedHashMap<>();
-                tickets.put("total", ticketTotal);
-                tickets.put("byStatus", ticketByStatus);
-                tickets.put("byType", ticketByType);
-                tickets.put("repaired", ticketByStatus.getOrDefault("REPAIRED", 0L));
-                Map<String, Object> health = new LinkedHashMap<>();
-                health.put("total", healthTotal);
-                health.put("byStatus", healthByStatus);
-                health.put("bySource", healthBySource);
-                health.put("byType", healthByType);
-                Map<String, Object> statistics = new LinkedHashMap<>();
-                statistics.put("scope", scopeMap);
-                statistics.put("tickets", tickets);
-                statistics.put("healthEvents", health);
-                statistics.put("generatedAt", DateTimeFormatter.ISO_INSTANT.format(now));
-
-                Map<String, Object> sourceRecords = new LinkedHashMap<>();
-                sourceRecords.put("ticketNos",
-                        repository.findTicketNumbers(scope.from(), scope.to(), scope.roomId()));
-                sourceRecords.put("healthEventIds",
-                        repository.findHealthEventIds(scope.from(), scope.to(), scope.roomId()));
-                List<String> missingNotes = new ArrayList<>();
-                if (ticketTotal == 0L) {
-                    missingNotes.add("工单：所选范围内无记录（无工单数据）");
-                }
-                if (healthTotal == 0L) {
-                    missingNotes.add("健康事件：所选范围内无记录（无健康事件数据）");
-                }
-                Map<String, Object> snapshotCanonical = new LinkedHashMap<>();
-                snapshotCanonical.put("statistics", statistics);
-                snapshotCanonical.put("sourceRecords", sourceRecords);
-                snapshotCanonical.put("missingDataNotes", missingNotes);
-                String snapshotHash = sha256(toJson(snapshotCanonical).getBytes(StandardCharsets.UTF_8));
-
-                List<String> lines = buildDocumentLines(
-                        reportId, now, scopeMap, tickets, health, missingNotes);
-                byte[] docx = docxExporter.export("校园智能寻座平台运营报告", lines);
-                String fileHash = sha256(docx);
-                String objectKey = reportId + ".docx";
-                try {
-                    Path dir = Paths.get(storageDir);
-                    Files.createDirectories(dir);
-                    Files.write(dir.resolve(objectKey), docx);
-                } catch (IOException e) {
+            if (asyncEnabled) {
+                ReportView pending = transactionTemplate.execute(status -> {
+                    Instant now = now();
+                    String reportId = generateReportId(now);
+                    repository.insertTask(new ReportTask(
+                            reportId,
+                            admin.userId(),
+                            generator.encodeScope(scope),
+                            properties.getReport().getTemplateVersion(),
+                            "PENDING",
+                            null,
+                            null,
+                            null,
+                            null,
+                            now,
+                            null,
+                            null,
+                            1));
+                    ReportView view = new ReportView(reportId, "PENDING",
+                            DateTimeFormatter.ISO_INSTANT.format(now), null);
+                    repository.insertIdempotency(
+                            admin.userId(), OPERATION, idempotencyKey, requestHash, toJson(view), now);
+                    return view;
+                });
+                if (pending == null) {
                     throw new ApiException(ErrorCode.INTERNAL_ERROR);
                 }
-
-                ReportTask task = new ReportTask(
+                worker.dispatch(pending.reportId());
+                log.info("event=report_generated route=/api/v1/governance/reports traceId={} "
+                        + "reportId={} async=true outcome=ACCEPTED", traceId, pending.reportId());
+                return pending;
+            }
+            ReportView result = executeInReportExecutor(() -> transactionTemplate.execute(status -> {
+                Instant now = now();
+                String reportId = generateReportId(now);
+                GeneratedReport generated = generator.generate(reportId, scope, now);
+                repository.insertTask(new ReportTask(
                         reportId,
                         admin.userId(),
-                        toJson(scopeMap),
-                        "V1",
+                        generator.encodeScope(scope),
+                        properties.getReport().getTemplateVersion(),
                         "SUCCESS",
                         now,
-                        objectKey,
-                        fileHash,
+                        generated.objectKey(),
+                        generated.fileHash(),
                         null,
                         now,
                         now,
                         now,
-                        1);
-                repository.insertTask(task);
+                        1));
                 repository.insertSnapshot(
                         reportId,
                         now,
-                        toJson(statistics),
-                        toJson(sourceRecords),
-                        toJson(missingNotes),
-                        snapshotHash,
+                        generated.statisticsJson(),
+                        generated.sourceRecordsJson(),
+                        generated.missingDataNotesJson(),
+                        generated.snapshotHash(),
                         now);
                 ReportView view = new ReportView(reportId, "SUCCESS",
                         DateTimeFormatter.ISO_INSTANT.format(now), null);
                 repository.insertIdempotency(
                         admin.userId(), OPERATION, idempotencyKey, requestHash, toJson(view), now);
                 return view;
-            });
+            }));
             log.info("event=report_generated route=/api/v1/governance/reports traceId={} status=200 code=0 outcome=SUCCESS",
                     traceId);
             return result;
@@ -210,16 +190,53 @@ public class ReportService {
         if (!task.requesterId().equals(admin.userId())) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
+        String downloadUrl = null;
+        if ("SUCCESS".equals(task.status()) && task.objectKey() != null) {
+            downloadUrl = downloadUrlSigner.createSignedUrl(task.reportId(), task.requesterId());
+        }
         log.info("event=report_queried route=/api/v1/governance/reports/{id} traceId={} status=200 code=0 outcome=SUCCESS",
                 traceId);
         return new ReportView(
                 task.reportId(),
                 task.status(),
                 DateTimeFormatter.ISO_INSTANT.format(task.createdAt()),
-                null);
+                downloadUrl);
     }
 
-    private Scope parseScope(String fromText, String toText, String roomIdText, String promptText) {
+    public ReportDownload downloadReport(
+            String authorization,
+            String reportId,
+            Long expires,
+            String signature,
+            String traceId
+    ) {
+        StudentPrincipal admin = requireAdmin(authorization);
+        requireText(reportId, 64);
+        if (expires == null || signature == null || signature.isBlank() || signature.length() > 256) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        ReportTask task = repository.findById(reportId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        if (!task.requesterId().equals(admin.userId())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        if (!"SUCCESS".equals(task.status()) || task.objectKey() == null || task.fileHash() == null) {
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
+        if (!downloadUrlSigner.verify(reportId, task.requesterId(), expires, signature)) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        byte[] content = generator.loadDocument(task.objectKey());
+        if (!ReportGenerator.sha256(content).equals(task.fileHash())) {
+            log.error("event=report_download_integrity_failed reportId={} traceId={}", reportId, traceId);
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+        log.info("event=report_downloaded reportId={} traceId={} status=200 code=0 outcome=SUCCESS",
+                reportId, traceId);
+        return new ReportDownload(task.reportId() + ".docx", content);
+    }
+
+    private ReportScope parseScope(String fromText, String toText, String roomIdText, String promptText) {
         Instant from = parseOptionalInstant(fromText, 64);
         Instant to = parseOptionalInstant(toText, 64);
         String roomId = normalizeText(roomIdText, 64);
@@ -257,7 +274,7 @@ public class ReportService {
         if (from != null && to != null && from.isAfter(to)) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
-        return new Scope(from, to, roomId, prompt);
+        return new ReportScope(from, to, roomId, prompt);
     }
 
     private Instant parseOptionalInstant(String value, int maxLength) {
@@ -272,64 +289,33 @@ public class ReportService {
         }
     }
 
-    private List<String> buildDocumentLines(
-            String reportId,
-            Instant now,
-            Map<String, Object> scopeMap,
-            Map<String, Object> tickets,
-            Map<String, Object> health,
-            List<String> missingNotes
-    ) {
-        List<String> lines = new ArrayList<>();
-        lines.add("报告编号：" + reportId);
-        lines.add("生成时间：" + DateTimeFormatter.ISO_INSTANT.format(now));
-        lines.add("统计范围：from=" + valueOrNone(scopeMap.get("from"))
-                + ", to=" + valueOrNone(scopeMap.get("to"))
-                + ", roomId=" + valueOrNone(scopeMap.get("roomId"))
-                + ", prompt=" + valueOrNone(scopeMap.get("prompt")));
-        lines.add("一、工单统计");
-        lines.add("工单总数：" + tickets.get("total"));
-        addCountLines(lines, "状态", castCounts(tickets.get("byStatus")));
-        addCountLines(lines, "类型", castCounts(tickets.get("byType")));
-        lines.add("已修复工单数：" + tickets.get("repaired"));
-        if (((Number) tickets.get("total")).longValue() == 0L) {
-            lines.add("无记录（所选范围内无工单数据）");
-        }
-        lines.add("二、健康事件统计");
-        lines.add("健康事件总数：" + health.get("total"));
-        addCountLines(lines, "状态", castCounts(health.get("byStatus")));
-        addCountLines(lines, "来源", castCounts(health.get("bySource")));
-        addCountLines(lines, "类型", castCounts(health.get("byType")));
-        if (((Number) health.get("total")).longValue() == 0L) {
-            lines.add("无记录（所选范围内无健康事件数据）");
-        }
-        lines.add("三、缺失数据说明");
-        if (missingNotes.isEmpty()) {
-            lines.add("无缺失数据说明");
-        } else {
-            for (String note : missingNotes) {
-                lines.add("- " + note);
+    private <T> T executeInReportExecutor(Callable<T> task) {
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return task.call();
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }, reportExecutor).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof DuplicateKeyException duplicate) {
+                throw duplicate;
             }
+            if (cause instanceof ApiException apiException) {
+                throw apiException;
+            }
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
-        lines.add("四、数据来源与生成时间");
-        lines.add("数据来源：campus_governance.feedback_ticket、campus_governance.health_event、campus_governance.report_snapshot");
-        lines.add("生成时间：" + DateTimeFormatter.ISO_INSTANT.format(now));
-        return lines;
-    }
-
-    private static void addCountLines(List<String> lines, String label, Map<String, Long> counts) {
-        for (Map.Entry<String, Long> entry : counts.entrySet()) {
-            lines.add(label + " " + entry.getKey() + "：" + entry.getValue());
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Long> castCounts(Object value) {
-        return value instanceof Map<?, ?> map ? (Map<String, Long>) map : Map.of();
-    }
-
-    private static String valueOrNone(Object value) {
-        return value == null ? "（无）" : value.toString();
     }
 
     private ReportView replay(ReportIdempotency stored, String requestHash) {
@@ -394,7 +380,7 @@ public class ReportService {
         return value;
     }
 
-    private String hashRequest(Scope scope) {
+    private String hashRequest(ReportScope scope) {
         Map<String, Object> canonical = new LinkedHashMap<>();
         canonical.put("action", "report");
         canonical.put("from", scope.from() == null ? null : DateTimeFormatter.ISO_INSTANT.format(scope.from()));
@@ -419,17 +405,10 @@ public class ReportService {
     }
 
     private static String sha256(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (Exception e) {
-            throw new ApiException(ErrorCode.INTERNAL_ERROR);
-        }
+        return ReportGenerator.sha256(bytes);
     }
 
     private Instant now() {
         return clock.instant().truncatedTo(ChronoUnit.MILLIS);
-    }
-
-    private record Scope(Instant from, Instant to, String roomId, String prompt) {
     }
 }
