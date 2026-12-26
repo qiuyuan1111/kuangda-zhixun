@@ -295,7 +295,7 @@ def test_worker_version_pin_matches_server_release():
     ecs = canonical_bytes((root / "remote_server/worker/ecs_vision.py").read_bytes())
     bindings = canonical_bytes((root / "remote/bindings.json").read_bytes())
     expected = "vision-" + hashlib.sha256(ecs + bindings).hexdigest()[:16]
-    assert DEFAULT_WORKER_VERSION == expected == "vision-9ceefb59ec0751ba"
+    assert DEFAULT_WORKER_VERSION == expected == "vision-565bcfc61806abea"
     assert "ab-4c6fb1431bd3ec" in DEFAULT_CODE_RELEASE
     for path in ("remote_server/serve.py", "remote_server/setup.py", "remote_server/campus-ten.service"):
         assert expected in (root / path).read_text(encoding="utf-8")

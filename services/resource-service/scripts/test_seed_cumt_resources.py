@@ -305,6 +305,72 @@ class SeedConflictVerificationTest(unittest.TestCase):
         )
         self.assertEqual(1, len(layout_posts))
 
+    def test_rooms_scope_includes_non_teaching_buildings_by_default(self) -> None:
+        dataset = copy.deepcopy(BASE_DATASET)
+        dataset["buildings"].extend([
+            {
+                "buildingId": "DORM-MEI",
+                "buildingName": "梅苑学生公寓",
+                "buildingType": "DORM",
+                "academicBuildingCode": None,
+                "campus": "南湖校区",
+            },
+            {
+                "buildingId": "CAN-01",
+                "buildingName": "第一食堂",
+                "buildingType": "CANTEEN",
+                "academicBuildingCode": None,
+                "campus": "南湖校区",
+            },
+        ])
+        code, out, err, posts = self._run(
+            "rooms_scope", dataset=dataset, extra_args=("--rooms", "B3-A101")
+        )
+        self.assertEqual(0, code, err)
+        building_ids = [
+            p["payload"]["buildingId"]  # type: ignore[index]
+            for p in posts
+            if p["path"] == "/api/v1/resource/buildings"
+        ]
+        room_ids = [
+            p["payload"]["roomId"]  # type: ignore[index]
+            for p in posts
+            if p["path"] == "/api/v1/resource/rooms"
+        ]
+        self.assertEqual(["B3", "DORM-MEI", "CAN-01"], building_ids)
+        self.assertEqual(["B3-A101"], room_ids)
+
+    def test_rooms_scope_only_room_buildings_excludes_non_teaching(self) -> None:
+        dataset = copy.deepcopy(BASE_DATASET)
+        dataset["buildings"].extend([
+            {
+                "buildingId": "DORM-MEI",
+                "buildingName": "梅苑学生公寓",
+                "buildingType": "DORM",
+                "academicBuildingCode": None,
+                "campus": "南湖校区",
+            },
+            {
+                "buildingId": "CAN-01",
+                "buildingName": "第一食堂",
+                "buildingType": "CANTEEN",
+                "academicBuildingCode": None,
+                "campus": "南湖校区",
+            },
+        ])
+        code, out, err, posts = self._run(
+            "rooms_scope",
+            dataset=dataset,
+            extra_args=("--rooms", "B3-A101", "--only-room-buildings"),
+        )
+        self.assertEqual(0, code, err)
+        building_ids = [
+            p["payload"]["buildingId"]  # type: ignore[index]
+            for p in posts
+            if p["path"] == "/api/v1/resource/buildings"
+        ]
+        self.assertEqual(["B3"], building_ids)
+
 
 class RealLayoutCalibrationTest(unittest.TestCase):
     dataset: dict[str, Any]
@@ -618,6 +684,58 @@ class ReplayLayoutPortTest(unittest.TestCase):
             self.assertEqual(
                 "seed-layout-B3-A101-v1",
                 layout_keys["/api/v1/resource/rooms/B3-A101/layouts"],
+            )
+
+    def test_replay_layouts_apply_keeps_non_teaching_buildings(self) -> None:
+        dataset = copy.deepcopy(BASE_DATASET)
+        dataset["buildings"].extend([
+            {
+                "buildingId": "DORM-MEI",
+                "buildingName": "梅苑学生公寓",
+                "buildingType": "DORM",
+                "academicBuildingCode": None,
+                "campus": "南湖校区",
+            },
+            {
+                "buildingId": "CAN-01",
+                "buildingName": "第一食堂",
+                "buildingType": "CANTEEN",
+                "academicBuildingCode": None,
+                "campus": "南湖校区",
+            },
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            data_path = Path(tmp) / "data.json"
+            replay_file = Path(tmp) / "replay.json"
+            data_path.write_text(json.dumps(dataset, ensure_ascii=False), encoding="utf-8")
+            replay_file.write_text(json.dumps({"B2-A302": [[6, 2, 6, 2]]}), encoding="utf-8")
+            os.environ["RESOURCE_ADMIN_TOKEN"] = "test-token"
+            code, _, err, posts = self._run_cli([
+                "--apply",
+                "--data",
+                str(data_path),
+                "--replay-layouts",
+                str(replay_file),
+                "--rooms",
+                "B2-A302",
+                "--base-url",
+                self.base_url,
+            ])
+            self.assertEqual(0, code, err)
+            building_ids = [
+                p["payload"]["buildingId"]  # type: ignore[index]
+                for p in posts
+                if p["path"] == "/api/v1/resource/buildings"
+            ]
+            self.assertEqual(["B2", "DORM-MEI", "CAN-01"], building_ids)
+            layout_keys = {
+                str(p["path"]): str(p["idempotencyKey"])
+                for p in posts
+                if str(p["path"]).endswith("/layouts")
+            }
+            self.assertEqual(
+                {"/api/v1/resource/rooms/B2-A302/layouts": "seed-replay-layout-B2-A302-v1"},
+                layout_keys,
             )
 
 
