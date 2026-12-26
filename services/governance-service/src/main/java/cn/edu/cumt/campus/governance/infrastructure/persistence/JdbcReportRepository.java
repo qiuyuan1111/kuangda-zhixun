@@ -110,6 +110,67 @@ public class JdbcReportRepository implements ReportRepository {
     }
 
     @Override
+    public boolean claimPending(String reportId, Instant startedAt) {
+        return jdbcTemplate.update("""
+                        UPDATE report_task
+                        SET status = 'RUNNING', started_at = ?, version = version + 1
+                        WHERE report_id = ? AND status = 'PENDING'
+                        """,
+                toUtcDateTime(startedAt), reportId) == 1;
+    }
+
+    @Override
+    public boolean completeSuccess(
+            String reportId, Instant snapshotAt, String objectKey, String fileHash, Instant finishedAt) {
+        return jdbcTemplate.update("""
+                        UPDATE report_task
+                        SET status = 'SUCCESS', snapshot_at = ?, object_key = ?, file_hash = ?,
+                            error_message = NULL, finished_at = ?, version = version + 1
+                        WHERE report_id = ? AND status = 'RUNNING'
+                        """,
+                toUtcDateTime(snapshotAt), objectKey, fileHash, toUtcDateTime(finishedAt), reportId) == 1;
+    }
+
+    @Override
+    public boolean completeFailed(String reportId, String errorMessage, Instant finishedAt) {
+        return jdbcTemplate.update("""
+                        UPDATE report_task
+                        SET status = 'FAILED', error_message = ?, finished_at = ?, version = version + 1
+                        WHERE report_id = ? AND status = 'RUNNING'
+                        """,
+                errorMessage, toUtcDateTime(finishedAt), reportId) == 1;
+    }
+
+    @Override
+    public int resetStaleRunning(Instant startedBefore) {
+        return jdbcTemplate.update("""
+                        UPDATE report_task
+                        SET status = 'PENDING', started_at = NULL, version = version + 1
+                        WHERE status = 'RUNNING' AND started_at < ?
+                        """,
+                toUtcDateTime(startedBefore));
+    }
+
+    @Override
+    public List<String> findPendingIds(int limit) {
+        return jdbcTemplate.query("""
+                        SELECT report_id FROM report_task
+                        WHERE status = 'PENDING'
+                        ORDER BY created_at, report_id
+                        LIMIT ?
+                        """,
+                (rs, rowNum) -> rs.getString("report_id"),
+                Math.max(1, limit));
+    }
+
+    @Override
+    public boolean hasSnapshot(String reportId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM report_snapshot WHERE report_id = ?", Integer.class, reportId);
+        return count != null && count > 0;
+    }
+
+    @Override
     public Optional<ReportIdempotency> findIdempotency(String callerId, String operation, String idempotencyKey) {
         List<ReportIdempotency> rows = jdbcTemplate.query("""
                         SELECT request_hash, response_data

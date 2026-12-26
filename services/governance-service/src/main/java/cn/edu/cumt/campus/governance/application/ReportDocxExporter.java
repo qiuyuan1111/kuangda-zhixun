@@ -28,11 +28,12 @@ public class ReportDocxExporter {
             </Relationships>
             """;
 
-    public byte[] export(String title, List<String> lines) {
+    public byte[] export(List<String> lines) {
         StringBuilder body = new StringBuilder();
-        body.append(paragraph(title, true));
+        boolean first = true;
         for (String line : lines) {
-            body.append(paragraph(line, false));
+            body.append(paragraph(line, first));
+            first = false;
         }
         String document = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
