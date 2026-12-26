@@ -34,6 +34,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TcE005E008AcceptanceTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -48,14 +51,22 @@ class TcE005E008AcceptanceTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440701";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440702";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    TcE005E008AcceptanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -287,7 +298,10 @@ class TcE005E008AcceptanceTest {
         assertEquals(3, firstHandover.get("version").asLong());
 
         Map<String, Object> transfer = jdbcTemplate.queryForMap(
-                "SELECT * FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
+                "SELECT transfer_id, ticket_no, room_id, target_date, slot, notice_version, transfer_reason, " +
+                        "sender_id, receiver_id, transfer_status, transferred_at, received_at, result, " +
+                        "new_notice_version, completed_at, version, expected_ticket_version FROM ticket_transfer " +
+                        "WHERE ticket_no = ?", ticketNo);
         assertEquals(ticketNo, transfer.get("ticket_no"));
         assertEquals("B2-A302", transfer.get("room_id"));
         assertEquals("2026-12-16", jdbcTemplate.queryForObject(
@@ -387,7 +401,8 @@ class TcE005E008AcceptanceTest {
         assertError(postJson(TICKETS + "/" + ticketNo + "/handover-receipt", SERVICE_A_TOKEN,
                 "tc8v-receipt", TRACE_1, receiptBody), 409, 40901, TRACE_1);
         Map<String, Object> transfer = jdbcTemplate.queryForMap(
-                "SELECT transfer_status, receiver_id, result, new_notice_version FROM ticket_transfer WHERE ticket_no = ?",
+                "SELECT transfer_status, receiver_id, result, new_notice_version FROM ticket_transfer WHERE " +
+                        "ticket_no = ?",
                 ticketNo);
         assertEquals("PENDING", transfer.get("transfer_status"));
         assertNull(transfer.get("receiver_id"));

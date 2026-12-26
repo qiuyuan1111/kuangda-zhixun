@@ -27,30 +27,43 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 
+/**
+ * HealthEventMessageListenerTransactionTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("健康事件 Kafka 消费事务：失败回滚 inbox，重试成功，重复跳过")
 class HealthEventMessageListenerTransactionTest {
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
-    @Autowired
-    private InboxRepository inboxRepository;
+    private final InboxRepository inboxRepository;
 
-    @Autowired
-    private TransactionTemplate transactionTemplate;
+    private final TransactionTemplate transactionTemplate;
 
-    @Autowired
-    private Clock clock;
+    private final Clock clock;
 
     @MockBean
     private HealthDiagnosisService healthDiagnosisService;
 
     private HealthEventMessageListener listener;
+
+    @Autowired
+    HealthEventMessageListenerTransactionTest(
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            InboxRepository inboxRepository,
+            TransactionTemplate transactionTemplate,
+            Clock clock
+    ) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.inboxRepository = inboxRepository;
+        this.transactionTemplate = transactionTemplate;
+        this.clock = clock;
+    }
 
     @BeforeEach
     void resetState() {

@@ -31,6 +31,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TcE006AcceptanceTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -46,14 +49,22 @@ class TcE006AcceptanceTest {
     private static final Instant OBSERVED_AT = Instant.parse("2026-12-16T09:55:00Z");
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440901";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    TcE006AcceptanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -146,7 +157,8 @@ class TcE006AcceptanceTest {
     private void verifyWithRestriction(String ticketNo, long version) throws Exception {
         assertSuccess(postJson(TICKETS + "/" + ticketNo + "/verify", ADMIN_TOKEN,
                 "verify-" + ticketNo, TRACE_1,
-                "{\"version\":" + version + ",\"affectsUse\":true,\"conclusion\":\"确认损坏影响使用\",\"evidence\":\"现场核实证据\"}"),
+                "{\"version\":" + version + ",\"affectsUse\":true,\"conclusion\":\"确认损坏影响使用\"," +
+                        "\"evidence\":\"现场核实证据\"}"),
                 TRACE_1);
     }
 
@@ -193,7 +205,9 @@ class TcE006AcceptanceTest {
         }
 
         assertEquals(1, count("outbox_event"));
-        Map<String, Object> outbox = jdbcTemplate.queryForMap("SELECT * FROM outbox_event");
+        Map<String, Object> outbox = jdbcTemplate.queryForMap("SELECT event_id, event_type, aggregate_key, " +
+                "aggregate_version, topic, payload, status, retry_count, next_retry_at, lease_until, lease_token, " +
+                "last_error, created_at, published_at, trace_id FROM outbox_event");
         assertEquals("restriction.changed", outbox.get("event_type"));
         assertEquals("PENDING", outbox.get("status"));
         assertEquals("B2-A302:1:P-901", outbox.get("aggregate_key"));

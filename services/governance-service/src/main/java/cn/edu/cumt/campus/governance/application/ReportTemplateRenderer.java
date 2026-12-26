@@ -14,6 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 加载并渲染报告文本模板占位符。
+ */
 @Component
 public class ReportTemplateRenderer {
 
@@ -21,6 +24,9 @@ public class ReportTemplateRenderer {
 
     private final String templateLocation;
 
+    /**
+     * 创建 {@link ReportTemplateRenderer} 实例并注入所需依赖。
+     */
     public ReportTemplateRenderer(
             @Value("${campus.governance.report.template:classpath:report-templates/default-v1.txt}")
             String templateLocation
@@ -28,6 +34,12 @@ public class ReportTemplateRenderer {
         this.templateLocation = templateLocation;
     }
 
+    /**
+     * 按占位符渲染报告模板并返回非空行文本。
+     *
+     * @param values 入参 {@code values}
+     * @return 处理结果或查询结果
+     */
     public List<String> render(Map<String, String> values) {
         String template = loadTemplate();
         List<String> rendered = new ArrayList<>();
@@ -37,7 +49,8 @@ public class ReportTemplateRenderer {
             }
             String expanded = line;
             for (Map.Entry<String, String> entry : values.entrySet()) {
-                expanded = expanded.replace("{" + entry.getKey() + "}", entry.getValue() == null ? "" : entry.getValue());
+                String replacement = entry.getValue() == null ? "" : entry.getValue();
+                expanded = expanded.replace("{" + entry.getKey() + "}", replacement);
             }
             for (String part : expanded.split("\\R")) {
                 if (!part.isBlank()) {
@@ -48,6 +61,11 @@ public class ReportTemplateRenderer {
         return rendered;
     }
 
+    /**
+     * 返回当前报告模板位置配置。
+     *
+     * @return 处理结果或查询结果
+     */
     public String templateLocation() {
         return templateLocation;
     }

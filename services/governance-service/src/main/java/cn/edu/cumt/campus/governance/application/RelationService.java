@@ -3,16 +3,20 @@ package cn.edu.cumt.campus.governance.application;
 import cn.edu.cumt.campus.governance.domain.AdminTicket;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.RelationDecisionResult;
 import cn.edu.cumt.campus.governance.domain.RelationItem;
 import cn.edu.cumt.campus.governance.domain.RelationPage;
+import cn.edu.cumt.campus.governance.domain.RelationStatus;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.TicketRelation;
+import cn.edu.cumt.campus.governance.domain.TicketStatus;
 import cn.edu.cumt.campus.governance.domain.port.RelationRepository;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
 import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
 import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -23,6 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,13 +39,26 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_ACTION_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDEMPOTENCY_KEY_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDENTIFIER_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_RELATION_ID_LENGTH;
+
+/**
+ * 同座位重复反馈关联生成、查询与人工处置用例。
+ */
 @Service
 public class RelationService {
 
     private static final Logger log = LoggerFactory.getLogger(RelationService.class);
-    private static final String ADMIN_ROLE = "GOVERNANCE_ADMIN";
     private static final String OPERATION = "POST:relations:decision";
-    private static final Set<String> DECISION_STATUSES = Set.of("CONFIRMED", "REJECTED");
+    private static final String ACTION_CONFIRM = "CONFIRM";
+    private static final String ACTION_REJECT = "REJECT";
+    private static final String RELATION_TYPE_SAME_SEAT = "SAME_SEAT_SAME_TYPE";
+    private static final String AUDIT_RELATION_CONFIRMED = "RELATION_CONFIRMED";
+    private static final String AUDIT_RELATION_REJECTED = "RELATION_REJECTED";
+    private static final Set<String> DECISION_STATUSES = Set.of(
+            RelationStatus.CONFIRMED.name(), RelationStatus.REJECTED.name());
 
     private final StudentAuthenticator authenticator;
     private final TicketWorkflowRepository ticketRepository;
@@ -50,6 +68,17 @@ public class RelationService {
     private final Clock clock;
     private final Duration relationWindow;
 
+    /**
+     * 创建 {@link RelationService} 实例并注入所需依赖。
+     *
+     * @param authenticator 入参 {@code authenticator}
+     * @param ticketRepository 入参 {@code ticketRepository}
+     * @param relationRepository 入参 {@code relationRepository}
+     * @param transactionTemplate 入参 {@code transactionTemplate}
+     * @param objectMapper 入参 {@code objectMapper}
+     * @param clock 入参 {@code clock}
+     * @param properties 入参 {@code properties}
+     */
     public RelationService(
             StudentAuthenticator authenticator,
             TicketWorkflowRepository ticketRepository,
@@ -68,9 +97,17 @@ public class RelationService {
         this.relationWindow = properties.getRelationWindow();
     }
 
+    /**
+     * 查询并幂等补齐工单的同座位重复反馈关联。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param ticketNo 工单号
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     */
     public RelationPage getRelations(String authorization, String ticketNo, String traceId) {
         requireAdmin(authorization);
-        requireText(ticketNo, 64);
+        requireText(ticketNo, MAX_IDENTIFIER_LENGTH);
         RelationPage result = transactionTemplate.execute(status -> {
             AdminTicket ticket = ticketRepository.findTicket(ticketNo)
                     .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
@@ -85,7 +122,7 @@ public class RelationService {
                 String smaller = ticketNo.compareTo(candidate) < 0 ? ticketNo : candidate;
                 String larger = ticketNo.compareTo(candidate) < 0 ? candidate : ticketNo;
                 relationRepository.insertPendingIfAbsent(
-                        smaller, larger, "SAME_SEAT_SAME_TYPE", reason, now);
+                        smaller, larger, RELATION_TYPE_SAME_SEAT, reason, now);
             }
             List<RelationItem> items = relationRepository.findRelationsForTicket(ticketNo).stream()
                     .map(relation -> new RelationItem(
@@ -95,11 +132,23 @@ public class RelationService {
                     .toList();
             return new RelationPage(items);
         });
-        log.info("event=ticket_relations route=/api/v1/governance/tickets/{ticketNo}/relations traceId={} status=200 code=0 outcome=SUCCESS",
-                traceId);
+        log.info("event=ticket_relations route=/api/v1/governance/tickets/{ticketNo}/relations "
+                + "traceId={} status=200 code=0 outcome=SUCCESS", traceId);
         return result == null ? new RelationPage(List.of()) : result;
     }
 
+    /**
+     * 处置待确认的工单关联（E-18），支持幂等重放。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param idempotencyKey Idempotency-Key 幂等键
+     * @param relationIdText 关联记录编号文本
+     * @param action 处置动作（CONFIRM/REJECT）
+     * @param reason 原因说明
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public RelationDecisionResult decide(
             String authorization,
             String idempotencyKey,
@@ -111,8 +160,8 @@ public class RelationService {
         StudentPrincipal admin = requireAdmin(authorization);
         validateIdempotencyKey(idempotencyKey);
         long relationId = parseRelationId(relationIdText);
-        requireText(action, 16);
-        if (!"CONFIRM".equals(action) && !"REJECT".equals(action)) {
+        requireText(action, MAX_ACTION_LENGTH);
+        if (!ACTION_CONFIRM.equals(action) && !ACTION_REJECT.equals(action)) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
         requireText(reason, Integer.MAX_VALUE);
@@ -126,10 +175,11 @@ public class RelationService {
             RelationDecisionResult result = transactionTemplate.execute(status -> {
                 TicketRelation relation = relationRepository.findRelationForUpdate(relationId)
                         .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
-                if (!"PENDING".equals(relation.relationStatus())) {
+                if (!RelationStatus.PENDING.name().equals(relation.relationStatus())) {
                     throw new ApiException(ErrorCode.CONFLICT);
                 }
-                String newStatus = "CONFIRM".equals(action) ? "CONFIRMED" : "REJECTED";
+                String newStatus = ACTION_CONFIRM.equals(action)
+                        ? RelationStatus.CONFIRMED.name() : RelationStatus.REJECTED.name();
                 Instant now = now();
                 if (!relationRepository.decideRelation(relationId, newStatus, admin.userId(), now)) {
                     throw new ApiException(ErrorCode.CONFLICT);
@@ -142,8 +192,8 @@ public class RelationService {
                         serializeResult(decision), now);
                 return decision;
             });
-            log.info("event=relation_decision route=/api/v1/governance/relations/{relationId}/decision traceId={} status=200 code=0 outcome=SUCCESS",
-                    traceId);
+            log.info("event=relation_decision route=/api/v1/governance/relations/{relationId}/decision "
+                    + "traceId={} status=200 code=0 outcome=SUCCESS", traceId);
             return result;
         } catch (DuplicateKeyException duplicate) {
             StoredIdempotency stored = ticketRepository.findIdempotency(
@@ -161,7 +211,8 @@ public class RelationService {
             Instant now,
             String traceId
     ) {
-        String action = "CONFIRMED".equals(newStatus) ? "RELATION_CONFIRMED" : "RELATION_REJECTED";
+        String action = RelationStatus.CONFIRMED.name().equals(newStatus)
+                ? AUDIT_RELATION_CONFIRMED : AUDIT_RELATION_REJECTED;
         insertAudit(relation, relation.ticketNo(), relation.relatedTicketNo(), action,
                 operatorId, newStatus, reason, now, traceId);
         insertAudit(relation, relation.relatedTicketNo(), relation.ticketNo(), action,
@@ -181,10 +232,10 @@ public class RelationService {
     ) {
         String status = ticketRepository.findTicket(ticketNo)
                 .map(AdminTicket::status)
-                .orElse("PENDING");
+                .orElse(TicketStatus.PENDING.name());
         String beforeSnapshot = jsonMap(
                 "relationId", String.valueOf(relation.relationId()),
-                "status", "PENDING");
+                "status", RelationStatus.PENDING.name());
         String afterSnapshot = jsonMap(
                 "relationId", String.valueOf(relation.relationId()),
                 "status", newStatus,
@@ -196,20 +247,21 @@ public class RelationService {
 
     private StudentPrincipal requireAdmin(String authorization) {
         StudentPrincipal principal = authenticator.authenticate(authorization);
-        if (!ADMIN_ROLE.equals(principal.role())) {
+        if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(principal.role())) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         return principal;
     }
 
     private void validateIdempotencyKey(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isEmpty() || idempotencyKey.length() > 128) {
+        if (idempotencyKey == null || idempotencyKey.isEmpty()
+                || idempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
     }
 
     private long parseRelationId(String relationIdText) {
-        requireText(relationIdText, 19);
+        requireText(relationIdText, MAX_RELATION_ID_LENGTH);
         for (int i = 0; i < relationIdText.length(); i++) {
             if (!Character.isDigit(relationIdText.charAt(i))) {
                 throw new ApiException(ErrorCode.BAD_REQUEST);
@@ -241,9 +293,9 @@ public class RelationService {
         canonical.put("reason", reason);
         try {
             byte[] payload = objectMapper.writeValueAsString(canonical).getBytes(StandardCharsets.UTF_8);
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(payload);
+            byte[] digest = MessageDigest.getInstance(GovernanceConstants.SHA_256).digest(payload);
             return HexFormat.of().formatHex(digest);
-        } catch (Exception e) {
+        } catch (JsonProcessingException | NoSuchAlgorithmException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -266,7 +318,7 @@ public class RelationService {
     private String jsonMap(Map<String, Object> map) {
         try {
             return objectMapper.writeValueAsString(map);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -290,7 +342,7 @@ public class RelationService {
                     root.get("relationId").asText(), root.get("status").asText());
         } catch (ApiException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }

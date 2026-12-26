@@ -1,15 +1,19 @@
 package cn.edu.cumt.campus.governance.infrastructure.eligibility;
 
 import cn.edu.cumt.campus.governance.domain.FeedbackContext;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.port.EligibilityOutcome;
 import cn.edu.cumt.campus.governance.domain.port.EligibilityVerifier;
 import cn.edu.cumt.campus.governance.domain.port.ServiceTokenProvider;
 import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -27,10 +31,29 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_NOTICE_VERSION_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_PERIOD_PAIR_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_REASON_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_RULE_VERSION_LENGTH;
+
+/**
+ * A 模块 IF-A-02 开放资格 HTTP 客户端，含超时预算、有限重试与降级。
+ */
 @Component
 public class ResourceEligibilityClient implements EligibilityVerifier {
 
+    private static final Logger log = LoggerFactory.getLogger(ResourceEligibilityClient.class);
     private static final String ELIGIBILITY_PATH = "/api/v1/resource/rooms/{roomId}/eligibility";
+    private static final int MAX_ATTEMPTS = 2;
+    private static final int HTTP_OK = 200;
+    private static final int HTTP_BAD_REQUEST = 400;
+    private static final int HTTP_NOT_FOUND = 404;
+    private static final int HTTP_SERVICE_UNAVAILABLE = 503;
+    private static final int RESPONSE_ENVELOPE_FIELD_COUNT = 4;
+    private static final int RESPONSE_DATA_FIELD_COUNT = 10;
+    private static final String CONTENT_TYPE_JSON = "application/json";
+    private static final String ELIGIBILITY_AVAILABLE = "AVAILABLE";
+    private static final String ELIGIBILITY_UNAVAILABLE = "UNAVAILABLE";
     private static final Set<String> UNAVAILABLE_REASONS = Set.of(
             "NO_NOTICE", "EXPIRED", "DISABLED", "CLOSED", "NOT_LISTED", "SOURCE_UNAVAILABLE");
 
@@ -40,6 +63,12 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
     private final HttpClient httpClient;
     private final ObjectMapper strictMapper;
 
+    /**
+     * 创建 {@link ResourceEligibilityClient} 实例并注入所需依赖。
+     *
+     * @param properties 入参 {@code properties}
+     * @param serviceTokenProvider 入参 {@code serviceTokenProvider}
+     */
     public ResourceEligibilityClient(
             GovernanceProperties properties,
             ServiceTokenProvider serviceTokenProvider
@@ -55,6 +84,13 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
         this.strictMapper = strictMapper();
     }
 
+    /**
+     * 调用 A IF-A-02 核验开放资格，在总预算内有限重试并降级。
+     *
+     * @param context 入参 {@code context}
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     */
     @Override
     public EligibilityOutcome verify(FeedbackContext context, String traceId) {
         Optional<String> token = serviceTokenProvider.token();
@@ -70,12 +106,14 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
                     .buildAndExpand(context.roomId())
                     .encode()
                     .toUri();
-        } catch (RuntimeException e) {
+        } catch (IllegalArgumentException e) {
+            log.warn("event=eligibility_degrade reason=uri_build traceId={} error={}",
+                    traceId, e.getClass().getSimpleName());
             return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
         }
 
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             long remainingMs = remainingMillis(deadlineNanos);
             if (remainingMs <= 0) {
                 return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
@@ -84,7 +122,7 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
             try {
                 HttpRequest request = HttpRequest.newBuilder(uri)
                         .timeout(Duration.ofMillis(remainingMs))
-                        .header("Authorization", "Bearer " + token.get())
+                        .header("Authorization", GovernanceConstants.BEARER_PREFIX + token.get())
                         .header("Accept", "application/json")
                         .header("X-Trace-Id", traceId)
                         .GET()
@@ -93,13 +131,16 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | IllegalArgumentException e) {
                 if (attempt == 0 && remainingMillis(deadlineNanos) > 0) {
                     continue;
                 }
+                log.warn("event=eligibility_degrade reason=call_failed traceId={} error={}",
+                        traceId, e.getClass().getSimpleName());
                 return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
             }
-            if (response.statusCode() == 503 && attempt == 0 && remainingMillis(deadlineNanos) > 0) {
+            if (response.statusCode() == HTTP_SERVICE_UNAVAILABLE && attempt == 0
+                    && remainingMillis(deadlineNanos) > 0) {
                 continue;
             }
             return interpret(context, traceId, response);
@@ -109,13 +150,13 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
 
     private EligibilityOutcome interpret(FeedbackContext context, String traceId, HttpResponse<String> response) {
         int status = response.statusCode();
-        if (status == 200) {
+        if (status == HTTP_OK) {
             return parseSuccess(context, traceId, response);
         }
-        if (status == 400) {
+        if (status == HTTP_BAD_REQUEST) {
             return EligibilityOutcome.INVALID_REQUEST;
         }
-        if (status == 404) {
+        if (status == HTTP_NOT_FOUND) {
             return EligibilityOutcome.ROOM_NOT_FOUND;
         }
         return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
@@ -128,7 +169,7 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
     ) {
         try {
             String contentType = response.headers().firstValue("Content-Type").orElse("");
-            if (!contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+            if (!contentType.toLowerCase(Locale.ROOT).startsWith(CONTENT_TYPE_JSON)) {
                 return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
             }
             String responseTraceId = response.headers().firstValue("X-Trace-Id").orElse(null);
@@ -136,8 +177,9 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
                 return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
             }
             JsonNode root = strictMapper.readTree(response.body());
-            if (root == null || !root.isObject() || root.size() != 4
-                    || !root.has("code") || !root.has("message") || !root.has("traceId") || !root.has("data")) {
+            if (root == null || !root.isObject() || root.size() != RESPONSE_ENVELOPE_FIELD_COUNT
+                    || !root.has("code") || !root.has("message")
+                    || !root.has("traceId") || !root.has("data")) {
                 throw new InvalidResponse();
             }
             JsonNode code = root.get("code");
@@ -149,7 +191,7 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
                 throw new InvalidResponse();
             }
             JsonNode data = root.get("data");
-            if (data.size() != 10
+            if (data.size() != RESPONSE_DATA_FIELD_COUNT
                     || !data.has("roomId") || !data.has("date") || !data.has("slot")
                     || !data.has("periodPair") || !data.has("eligibility") || !data.has("reason")
                     || !data.has("noticeVersion") || !data.has("ruleVersion")
@@ -161,31 +203,34 @@ public class ResourceEligibilityClient implements EligibilityVerifier {
                     || !textEquals(data, "slot", context.slot())) {
                 throw new InvalidResponse();
             }
-            requireText(data, "periodPair", 1, 16);
-            String eligibility = requireText(data, "eligibility", 1, 16);
+            requireText(data, "periodPair", 1, MAX_PERIOD_PAIR_LENGTH);
+            String eligibility = requireText(data, "eligibility", 1, MAX_PERIOD_PAIR_LENGTH);
             JsonNode reasonNode = data.get("reason");
-            if (!reasonNode.isNull() && (!reasonNode.isTextual() || reasonNode.asText().length() > 64)) {
+            if (!reasonNode.isNull()
+                    && (!reasonNode.isTextual() || reasonNode.asText().length() > MAX_REASON_LENGTH)) {
                 throw new InvalidResponse();
             }
-            optionalText(data, "noticeVersion", 36);
-            requireText(data, "ruleVersion", 1, 24);
+            optionalText(data, "noticeVersion", MAX_NOTICE_VERSION_LENGTH);
+            requireText(data, "ruleVersion", 1, MAX_RULE_VERSION_LENGTH);
             optionalDateTime(data, "validFrom");
             optionalDateTime(data, "validTo");
 
-            if ("AVAILABLE".equals(eligibility)) {
+            if (ELIGIBILITY_AVAILABLE.equals(eligibility)) {
                 if (!reasonNode.isNull()) {
                     throw new InvalidResponse();
                 }
                 return EligibilityOutcome.AVAILABLE;
             }
-            if ("UNAVAILABLE".equals(eligibility)) {
+            if (ELIGIBILITY_UNAVAILABLE.equals(eligibility)) {
                 if (!reasonNode.isTextual() || !UNAVAILABLE_REASONS.contains(reasonNode.asText())) {
                     throw new InvalidResponse();
                 }
                 return EligibilityOutcome.ROOM_UNAVAILABLE;
             }
             return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
-        } catch (IOException | RuntimeException e) {
+        } catch (JsonProcessingException | InvalidResponse e) {
+            log.warn("event=eligibility_degrade reason=invalid_response traceId={} error={}",
+                    traceId, e.getClass().getSimpleName());
             return EligibilityOutcome.DEPENDENCY_UNAVAILABLE;
         }
     }

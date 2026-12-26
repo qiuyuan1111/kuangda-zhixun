@@ -35,6 +35,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * ExternalSeatConditionIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -46,17 +49,25 @@ class ExternalSeatConditionIntegrationTest {
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655442105";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
     @MockBean
     private SeatLayoutLookup seatLayoutLookup;
+
+    @Autowired
+    ExternalSeatConditionIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -128,7 +139,8 @@ class ExternalSeatConditionIntegrationTest {
 
     private JsonNode assertSuccess(ResultActions result) throws Exception {
         result.andExpect(status().isOk());
-        JsonNode root = objectMapper.readTree(result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        JsonNode root = objectMapper.readTree(
+                result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertEquals(4, root.size());
         assertEquals(0, root.get("code").asInt());
         assertEquals(TRACE, root.get("traceId").asText());
@@ -137,7 +149,8 @@ class ExternalSeatConditionIntegrationTest {
 
     private void assertError(ResultActions result, int httpStatus, int code) throws Exception {
         result.andExpect(status().is(httpStatus));
-        JsonNode root = objectMapper.readTree(result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        JsonNode root = objectMapper.readTree(
+                result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertEquals(4, root.size());
         assertEquals(code, root.get("code").asInt());
         assertTrue(root.get("data").isNull());
@@ -206,12 +219,19 @@ class ExternalSeatConditionIntegrationTest {
     @DisplayName("IF-E-05 仅授权教室可访问，未认证/错误角色/非法时间参数被拒绝")
     void seatConditionsEnforceAuthorizationAndValidation() throws Exception {
         seedCases();
-        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:00Z", null), 401, 40101);
-        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:00Z", STUDENT_TOKEN), 403, 40301);
-        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:00Z", ADMIN_TOKEN), 403, 40301);
-        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A303&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:00Z", EXTERNAL_TOKEN), 403, 40301);
-        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=bad&to=2026-12-16T12:00:00Z", EXTERNAL_TOKEN), 400, 40001);
-        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T13:00:00Z&to=2026-12-16T12:00:00Z", EXTERNAL_TOKEN), 400, 40001);
+        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:0" +
+                "0Z", null), 401, 40101);
+        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:0" +
+                "0Z", STUDENT_TOKEN), 403, 40301);
+        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:0" +
+                "0Z", ADMIN_TOKEN), 403, 40301);
+        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A303&from=2026-12-16T08:00:00Z&to=2026-12-16T12:00:0" +
+                "0Z", EXTERNAL_TOKEN), 403, 40301);
+        assertError(getJson(
+                "/open/v1/seat-conditions?roomId=B2-A302&from=bad&to=2026-12-16T12:00:00Z",
+                EXTERNAL_TOKEN), 400, 40001);
+        assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302&from=2026-12-16T13:00:00Z&to=2026-12-16T12:00:0" +
+                "0Z", EXTERNAL_TOKEN), 400, 40001);
         assertError(getJson("/open/v1/seat-conditions?roomId=B2-A302", EXTERNAL_TOKEN), 400, 40001);
     }
 
@@ -225,8 +245,12 @@ class ExternalSeatConditionIntegrationTest {
         assertError(postJson(path, STUDENT_TOKEN, "ext-student", body), 403, 40301);
         assertError(postJson(path, ADMIN_TOKEN, "ext-admin", body), 403, 40301);
         assertError(postJson(path, EXTERNAL_TOKEN, null, body), 400, 40001);
-        assertError(postJson("/open/v1/seat-conditions/cond-missing/repaired", EXTERNAL_TOKEN, "ext-missing", body), 404, 40401);
-        assertError(postJson("/open/v1/seat-conditions/cond-other-room-3/repaired", EXTERNAL_TOKEN, "ext-other-room", body), 403, 40301);
+        assertError(postJson(
+                "/open/v1/seat-conditions/cond-missing/repaired",
+                EXTERNAL_TOKEN, "ext-missing", body), 404, 40401);
+        assertError(postJson(
+                "/open/v1/seat-conditions/cond-other-room-3/repaired",
+                EXTERNAL_TOKEN, "ext-other-room", body), 403, 40301);
         assertError(postJson(path, EXTERNAL_TOKEN, "ext-early",
                 "{\"repairedAt\":\"2026-12-16T09:00:00Z\",\"evidence\":\"时间早于核实\"}"), 400, 40001);
         assertError(postJson(path, EXTERNAL_TOKEN, "ext-blank",
@@ -239,12 +263,15 @@ class ExternalSeatConditionIntegrationTest {
         assertEquals(true, jdbcTemplate.queryForObject(
                 "SELECT restricted FROM seat_restriction_case WHERE condition_id = 'cond-active-1'", Boolean.class));
         assertEquals(null, jdbcTemplate.queryForObject(
-                "SELECT repaired_at FROM seat_restriction_case WHERE condition_id = 'cond-active-1'", LocalDateTime.class));
+                "SELECT repaired_at FROM seat_restriction_case WHERE condition_id = 'cond-active-1'",
+                LocalDateTime.class));
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_event", Integer.class));
         assertEquals("PENDING", jdbcTemplate.queryForObject(
-                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = 'FB-20261216-0000000000010501'", String.class));
+                "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = 'FB-20261216-0000000000010501'",
+                String.class));
         List<Map<String, Object>> audits = jdbcTemplate.queryForList(
-                "SELECT operator_id, action, after_snapshot, conclusion FROM ticket_audit_log WHERE ticket_no = 'FB-20261216-0000000000010501'");
+                "SELECT operator_id, action, after_snapshot, conclusion FROM ticket_audit_log WHERE ticket_no = " +
+                        "'FB-20261216-0000000000010501'");
         assertEquals(1, audits.size());
         assertEquals("external-01", audits.get(0).get("operator_id"));
         assertEquals("EXTERNAL_REPAIR_REPORTED", audits.get(0).get("action"));

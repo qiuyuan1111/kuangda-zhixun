@@ -6,6 +6,7 @@ import cn.edu.cumt.campus.governance.domain.FeedbackContext;
 import cn.edu.cumt.campus.governance.domain.FeedbackSource;
 import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
 import cn.edu.cumt.campus.governance.support.TestFeedbackContexts;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -19,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+/**
+ * AesGcmFeedbackContextDecoderTest 自动化测试类。
+ */
 class AesGcmFeedbackContextDecoderTest {
 
     private static final Instant NOW = Instant.parse("2026-12-16T10:00:00Z");
@@ -56,6 +60,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("解密并校验合法上下文令牌")
     void decodesValidContext() {
         FeedbackContext context = decoder().decode(token(baseClaims()));
 
@@ -72,6 +77,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("接受 observation/source 为空的上下文")
     void acceptsNullObservationAndSource() {
         Map<String, Object> claims = baseClaims();
         claims.put("observedAt", null);
@@ -84,6 +90,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("接受 ISO 时间声明与双节次时段")
     void acceptsIsoDateTimeClaimsAndDoubleSlot() {
         Map<String, Object> claims = baseClaims();
         claims.put("observedAt", "2026-12-16T18:00:00+08:00");
@@ -98,6 +105,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝已过期上下文")
     void rejectsExpiredContext() {
         Map<String, Object> claims = baseClaims();
         claims.put("iat", NOW.minusSeconds(600).getEpochSecond());
@@ -107,6 +115,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝有效期早于当前时间的上下文")
     void rejectsContextExpiringInPast() {
         Map<String, Object> claims = baseClaims();
         claims.put("iat", NOW.minusSeconds(120).getEpochSecond());
@@ -116,6 +125,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝 audience 非 E 的上下文")
     void rejectsWrongAudience() {
         Map<String, Object> claims = baseClaims();
         claims.put("aud", "D");
@@ -124,6 +134,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝被篡改的密文")
     void rejectsTamperedCiphertext() {
         String valid = token(baseClaims());
 
@@ -131,6 +142,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝格式错误的令牌")
     void rejectsMalformedTokens() {
         assertInvalid("");
         assertInvalid("abc");
@@ -140,6 +152,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝缺失或非法字段的声明")
     void rejectsMissingOrInvalidFields() {
         Map<String, Object> missingDate = baseClaims();
         missingDate.remove("date");
@@ -171,6 +184,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝非法时段编码")
     void rejectsInvalidSlots() {
         for (String slot : new String[]{"S13", "S0", "3-3", "4-3", "abc", "1-2-3"}) {
             Map<String, Object> claims = baseClaims();
@@ -180,6 +194,7 @@ class AesGcmFeedbackContextDecoderTest {
     }
 
     @Test
+    @DisplayName("拒绝非法有效期时间窗")
     void rejectsInvalidTimeWindow() {
         Map<String, Object> tooLong = baseClaims();
         tooLong.put("exp", NOW.plusSeconds(601).getEpochSecond());

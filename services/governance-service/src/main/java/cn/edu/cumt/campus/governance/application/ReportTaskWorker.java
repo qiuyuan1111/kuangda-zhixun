@@ -20,6 +20,9 @@ import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
+/**
+ * 异步报告任务领取、生成、失败回写与超时恢复调度。
+ */
 @Component
 public class ReportTaskWorker {
 
@@ -32,6 +35,16 @@ public class ReportTaskWorker {
     private final Clock clock;
     private final Executor reportExecutor;
 
+    /**
+     * 创建 {@link ReportTaskWorker} 实例并注入所需依赖。
+     *
+     * @param repository 入参 {@code repository}
+     * @param generator 入参 {@code generator}
+     * @param transactionTemplate 入参 {@code transactionTemplate}
+     * @param properties 入参 {@code properties}
+     * @param clock 入参 {@code clock}
+     * @param reportExecutor 入参 {@code reportExecutor}
+     */
     public ReportTaskWorker(
             ReportRepository repository,
             ReportGenerator generator,
@@ -48,6 +61,11 @@ public class ReportTaskWorker {
         this.reportExecutor = reportExecutor;
     }
 
+    /**
+     * 异步模式下将报告任务提交到有界线程池，拒绝时留待恢复扫描重试。
+     *
+     * @param reportId 报告编号
+     */
     public void dispatch(String reportId) {
         if (!properties.getReport().isAsyncEnabled()) {
             return;
@@ -59,6 +77,9 @@ public class ReportTaskWorker {
         }
     }
 
+    /**
+     * 定时回收超时 RUNNING 任务并重新调度 PENDING 任务。
+     */
     @Scheduled(fixedDelayString = "${campus.governance.report.recovery-interval-ms:5000}")
     public void recoverAndDispatch() {
         if (!properties.getReport().isAsyncEnabled()) {
@@ -75,6 +96,12 @@ public class ReportTaskWorker {
         }
     }
 
+    /**
+     * 领取并执行单个报告任务，回写成功或失败状态。
+     *
+     * @param reportId 报告编号
+     * @return 处理结果或查询结果
+     */
     public boolean process(String reportId) {
         Instant startedAt = now();
         if (!repository.claimPending(reportId, startedAt)) {

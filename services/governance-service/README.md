@@ -193,3 +193,18 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 | TN-E-012 | `tools/nfr/e012_deploy_check.py` | 独立 MySQL 库 + 迁移 + JAR 部署复现清单检查；输出 `tn-e-012.json` |
 
 运行 `mvn test` 执行 TN-E-002~011 的自动化验收用例（证据目录可通过 `-Dnfr.evidence.dir=<path>` 指定）；TN-E-001/005/006/007/012 的真实进程/MySQL 复现脚本见 `tools/nfr/README.md`。
+
+## 编码规范落实（《编程规范说明》V1.0）
+
+模块 E 按工作区《编程规范说明》V1.0（Java 依据阿里巴巴《Java 开发手册》，安全依据腾讯《代码安全指南》，测试依据 Microsoft Unit Testing Best Practices）完成代码规范化，主要落实项如下：
+
+- **命名与常量**：新增 `domain/GovernanceConstants`、`ReportStatus`、`RelationStatus`、`HealthEventStatus`，集中管理分页默认值/上限、字段长度上限、角色码、摘要算法与默认严重度；分页、状态、角色、`SHA-256`、`Bearer ` 等魔法值改用常量/枚举；`ApiResponse.ok(...)` 抽取统一成功信封构造。
+- **注释与文档**：全部主代码类型与公共方法、端口接口方法、嵌套请求 DTO/配置类及测试类补充 Javadoc（职责、参数、返回值、业务异常）；测试用例统一补充中文 `@DisplayName` 场景说明。
+- **格式与导入**：Java 源码统一 LF、4 空格缩进、行宽 ≤120（DOCX 命名空间 URI 等不可拆分的 XML 文本块除外）；移除未使用/重复导入，修正错误合并行。
+- **异常与日志**：收窄 `catch (Exception)` 为 `JsonProcessingException`、`NoSuchAlgorithmException`、`GeneralSecurityException`、`DateTimeParseException` 等具体异常；降级/解析失败路径记录脱敏日志；测试中的 `System.out` 证据输出改为 SLF4J 日志占位符。
+- **分层与注入**：保持 `api → application → domain ← infrastructure` 依赖方向；测试类全部由 `@Autowired` 字段注入改为构造器注入（含 `@Qualifier` 线程池注入），主代码配置类集中管理。
+- **并发与持久化**：测试不再使用 `Executors` 工厂，新增 `TestThreadPools` 显式创建有界 `ThreadPoolExecutor`（命名线程、有界队列、调用方运行策略）；测试 SQL 全部移除 `SELECT *`，显式列出查询列。
+- **测试代码**：JUnit 5 + Mockito + 可注入 `MutableClock`/`Clock`；单元测试类与被测类同包；外部 HTTP/Kafka/存储边界使用替身；NFR 证据结构保持不变。
+- **脚本工具**：`tools/nfr/` 下 Python 脚本补充 Google 风格 docstring 与类型标注、移除未使用导入并收窄异常；Python/Node 脚本行宽分别 ≤100 字符且保持 CLI 行为不变。
+
+验证方式：`mvn test`（JDK 21，H2 + 本地桩）共 124 项用例通过；`tools/nfr/*.py` 通过 `python -m py_compile` 语法检查，`tools/nfr/*.mjs` 通过 `node --check` 语法检查。

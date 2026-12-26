@@ -22,6 +22,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * ObsReportFileStorageTest 自动化测试类。
+ */
 @DisplayName("OBS 私有桶报告存储适配器单元测试")
 class ObsReportFileStorageTest {
 
@@ -60,7 +63,9 @@ class ObsReportFileStorageTest {
         ApiException loadError = assertThrows(ApiException.class, () -> storage.load("other.docx"));
         assertEquals(ErrorCode.DEPENDENCY_UNAVAILABLE, loadError.errorCode());
 
-        when(client.putObject(eq("campus-private-bucket"), eq("RPT-2.docx"), org.mockito.ArgumentMatchers.any(InputStream.class)))
+        when(client.putObject(
+                eq("campus-private-bucket"), eq("RPT-2.docx"),
+                org.mockito.ArgumentMatchers.any(InputStream.class)))
                 .thenThrow(serverError);
         ApiException storeError = assertThrows(ApiException.class,
                 () -> storage.store("RPT-2.docx", new byte[]{1}));

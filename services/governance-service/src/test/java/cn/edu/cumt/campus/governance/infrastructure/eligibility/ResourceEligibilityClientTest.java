@@ -10,6 +10,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -24,6 +25,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * ResourceEligibilityClientTest 自动化测试类。
+ */
 class ResourceEligibilityClientTest {
 
     private static final String TRACE_ID = "550e8400-e29b-41d4-a716-446655440001";
@@ -122,6 +126,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("开放资格可用时调用 IF-A-02 并携带服务令牌与追踪标识")
     void availableResponseCallsIfA02WithServiceTokenAndTrace() {
         AtomicReference<String> method = new AtomicReference<>();
         AtomicReference<String> path = new AtomicReference<>();
@@ -153,6 +158,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("资格不可用映射为教室不可用（40302）")
     void unavailableEligibilityReturnsRoomUnavailable() {
         handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
                 successBody("UNAVAILABLE", "\"CLOSED\"", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
@@ -161,6 +167,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("资格可用时要求 reason 为空")
     void availableEligibilityRequiresNullReason() {
         handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
                 successBody("AVAILABLE", "\"OPEN\"", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
@@ -170,6 +177,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("资格不可用时要求原因在白名单内")
     void unavailableEligibilityRequiresKnownReason() {
         handler.set(exchange -> respond(exchange, 200, "application/json", TRACE_ID,
                 successBody("UNAVAILABLE", "null", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
@@ -183,6 +191,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("映射 A 服务 400/404 客户端错误")
     void mapsClientErrors() {
         handler.set(exchange -> respond(exchange, 404, "application/json", TRACE_ID, "{}"));
         assertEquals(EligibilityOutcome.ROOM_NOT_FOUND, client("service-secret", 5000).verify(context(), TRACE_ID));
@@ -192,6 +201,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("预算内对 503 重试一次")
     void retries503OnceWithinBudget() {
         AtomicInteger attempts = new AtomicInteger();
         handler.set(exchange -> {
@@ -208,6 +218,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("持续 503 重试一次后返回依赖不可用")
     void persistent503ReturnsDependencyUnavailableAfterOneRetry() {
         handler.set(exchange -> respond(exchange, 503, "application/json", TRACE_ID, "{}"));
 
@@ -217,6 +228,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("缺失服务令牌时跳过远程调用")
     void missingServiceTokenSkipsRemoteCall() {
         assertEquals(EligibilityOutcome.DEPENDENCY_UNAVAILABLE,
                 client("", 500).verify(context(), TRACE_ID));
@@ -224,6 +236,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("响应格式错误或不匹配时返回依赖不可用")
     void malformedOrMismatchedResponsesReturnDependencyUnavailable() {
         handler.set(exchange -> respond(exchange, 200, "application/json", null,
                 successBody("AVAILABLE", TRACE_ID, "B2-A302", "2026-12-16", "S3")));
@@ -251,6 +264,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("调用超时返回依赖不可用")
     void timeoutReturnsDependencyUnavailable() {
         handler.set(exchange -> {
             try {
@@ -267,6 +281,7 @@ class ResourceEligibilityClientTest {
     }
 
     @Test
+    @DisplayName("网络失败返回依赖不可用")
     void networkFailureReturnsDependencyUnavailable() {
         ResourceEligibilityClient client = client("http://127.0.0.1:1", "service-secret", 300);
 
