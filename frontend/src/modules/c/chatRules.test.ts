@@ -15,14 +15,15 @@ const teaching: BuildingItem = { buildingId: 'J1', buildingName: '教1楼', buil
 const disabled: BuildingItem = { buildingId: 'J2', buildingName: '教2楼', buildingType: 'TEACHING', status: 'DISABLED' }
 
 describe('C 智能寻座对话规则', () => {
-  it('当前位置仅含启用楼栋，目标楼仅含启用教学楼', () => {
+  it('当前位置仅含启用宿舍楼，目标楼仅含启用教学楼', () => {
+    expect(selectableBuildings([dorm, teaching, disabled], 'DORM')).toEqual([dorm])
+    expect(selectableBuildings([dorm, teaching, disabled], 'TEACHING')).toEqual([teaching])
     expect(selectableBuildings([dorm, teaching, disabled])).toEqual([teaching, dorm])
-    expect(selectableBuildings([dorm, teaching, disabled], true)).toEqual([teaching])
   })
 
   it('兼容 IF-A-12 不返回 status 的启用楼栋清单', () => {
     const briefDorm = { buildingId: 'D2', buildingName: '宿舍2', buildingType: 'DORM' as const }
-    expect(selectableBuildings([briefDorm])).toEqual([briefDorm])
+    expect(selectableBuildings([briefDorm], 'DORM')).toEqual([briefDorm])
   })
 
   it('按固定前缀拼接楼栋名称，原话提到对应楼栋时不重复拼接', () => {

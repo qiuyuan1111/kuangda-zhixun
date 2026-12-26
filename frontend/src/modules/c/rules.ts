@@ -153,9 +153,12 @@ export function describeSearchError(error: unknown): string {
   return error instanceof Error ? error.message : '查询失败，请稍后重试'
 }
 
-export function selectableBuildings(buildings: BuildingItem[], teachingOnly = false): BuildingItem[] {
+export function selectableBuildings(
+  buildings: BuildingItem[],
+  buildingType?: BuildingItem['buildingType'],
+): BuildingItem[] {
   return buildings
-    .filter((item) => item.status !== 'DISABLED' && (!teachingOnly || item.buildingType === 'TEACHING'))
+    .filter((item) => item.status !== 'DISABLED' && (!buildingType || item.buildingType === buildingType))
     .sort((a, b) => a.buildingName.localeCompare(b.buildingName, 'zh-CN'))
 }
 

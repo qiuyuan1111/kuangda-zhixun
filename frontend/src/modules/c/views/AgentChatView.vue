@@ -57,8 +57,8 @@ let audioChunks: Blob[] = []
 let recordTimer: number | undefined
 let unmounted = false
 
-const startOptions = computed(() => selectableBuildings(buildings.value))
-const targetOptions = computed(() => selectableBuildings(buildings.value, true))
+const startOptions = computed(() => selectableBuildings(buildings.value, 'DORM'))
+const targetOptions = computed(() => selectableBuildings(buildings.value, 'TEACHING'))
 
 function selectedBuilding(id: string): BuildingItem | undefined {
   return buildings.value.find((item) => item.buildingId === id)
@@ -128,7 +128,9 @@ async function loadBuildings() {
   buildingError.value = ''
   try {
     buildings.value = await listBuildings(controller.signal)
-    if (startBuildingId.value && !selectedBuilding(startBuildingId.value)) startBuildingId.value = ''
+    if (startBuildingId.value && !startOptions.value.some((b) => b.buildingId === startBuildingId.value)) {
+      startBuildingId.value = ''
+    }
     if (targetBuildingId.value && !targetOptions.value.some((b) => b.buildingId === targetBuildingId.value)) {
       targetBuildingId.value = ''
     }
@@ -267,7 +269,7 @@ onBeforeUnmount(() => {
       <label>
         <span>当前位置</span>
         <select v-model="startBuildingId" :disabled="streaming" aria-label="当前位置">
-          <option value="">不指定，由原话或后续澄清确定</option>
+          <option value="">不指定宿舍楼，由原话或后续澄清确定</option>
           <option v-for="item in startOptions" :key="item.buildingId" :value="item.buildingId">
             {{ item.buildingName }}
           </option>
