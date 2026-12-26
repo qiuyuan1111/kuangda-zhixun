@@ -13,7 +13,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 release = "vision-565bcfc61806abea"
-limit = threading.BoundedSemaphore(10)
+limit = threading.BoundedSemaphore(24)
 log = logging.getLogger("campus-ten")
 
 
@@ -164,7 +164,9 @@ def main():
     ):
         raise SystemExit("Requires the local systemd socket")
     sys.path.insert(0, str(root / release))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import ecs_vision
+    from cycle import SharedCycle
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -193,7 +195,7 @@ def main():
     with Service("/run/campus-ten.sock", Peer, bind_and_activate=False) as server:
         server.socket.close()
         server.socket = socket.socket(fileno=3)
-        server.gateway = Gateway(ecs_vision.load())
+        server.gateway = SharedCycle(Gateway(ecs_vision.load(), lookahead=False)).start()
         try:
             server.serve_forever()
         finally:

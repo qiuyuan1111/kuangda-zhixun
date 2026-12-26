@@ -35,6 +35,7 @@ def apply():
     targets = {
         service / "relay.py": 0o755,
         service / "serve.py": 0o644,
+        service / "cycle.py": 0o644,
         system / "campus-ten.socket": 0o644,
         system / "campus-ten.service": 0o644,
     }
@@ -103,7 +104,7 @@ def apply():
         os.chown(d, 0, account.pw_gid)
         d.chmod(0o750)
     sp.run(["systemctl", "daemon-reload"], check=True)
-    sp.run(["systemctl", "enable", "--now", "campus-ten.socket"], check=True)
+    sp.run(["systemctl", "enable", "--now", "campus-ten.socket", "campus-ten.service"], check=True)
     sp.run(["systemctl", "is-active", "campus-ten.socket"], check=True)
     print("Recognition socket ready. SSH configuration for existing users is unchanged.")
 
