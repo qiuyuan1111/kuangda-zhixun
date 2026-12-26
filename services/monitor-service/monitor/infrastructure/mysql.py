@@ -1,8 +1,9 @@
 """仅访问 campus_monitor。并发同键由冻结迁移的 uk_b_idempotency 串行化。"""
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC
+from threading import BoundedSemaphore, Lock
 
 import pymysql
 from pymysql.cursors import DictCursor
@@ -27,6 +28,64 @@ def _existing(record, digest):
     return None
 
 
+class ReadPool:
+    """每进程一个小池，仅供 FrameReader 使用。每次借用仍执行独立事务。"""
+
+    def __init__(self, db, *, capacity=8, timeout=0.2):
+        self.db = db
+        self._slots = BoundedSemaphore(capacity)
+        self._timeout = timeout
+        self._lock = Lock()
+        self._idle = []
+        self._closed = False
+
+    @staticmethod
+    def _discard(conn):
+        with suppress(pymysql.MySQLError, OSError):
+            conn.close()
+
+    def _take(self):
+        with self._lock:
+            if self._closed:
+                raise Fault(50301)
+            conn = self._idle.pop() if self._idle else None
+        if conn is not None:
+            try:
+                conn.ping(reconnect=False)
+                return conn
+            except (pymysql.MySQLError, OSError):
+                self._discard(conn)
+        return self.db._connect()
+
+    @contextmanager
+    def _lease(self):
+        if not self._slots.acquire(timeout=self._timeout):
+            raise Fault(50301)
+        conn = None
+        try:
+            conn = self._take()
+            yield conn
+            # Only a successfully committed transaction may return to the pool.
+            with self._lock:
+                if not self._closed:
+                    self._idle.append(conn)
+                    conn = None
+        finally:
+            if conn is not None:
+                self._discard(conn)
+            self._slots.release()
+
+    def transaction(self):
+        return self.db._transaction(self._lease)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            idle, self._idle = self._idle, []
+        for conn in idle:
+            self._discard(conn)
+
+
 class MySQL:
     def __init__(self, config: dict, retention_hours: int):
         self.config = config
@@ -34,25 +93,34 @@ class MySQL:
             raise ValueError("幂等保留时长须为正数")
         self.retention_hours = retention_hours
 
-    @contextmanager
+    def _connect(self):
+        return pymysql.connect(
+            **self.config,
+            charset="utf8mb4",
+            autocommit=False,
+            cursorclass=DictCursor,
+            init_command="SET time_zone='+00:00', innodb_lock_wait_timeout=2",
+            connect_timeout=2,
+            read_timeout=3,
+            write_timeout=3,
+        )
+
     def transaction(self):
+        return self._transaction(self._connect)
+
+    @staticmethod
+    @contextmanager
+    def _transaction(connect):
         try:
-            with pymysql.connect(
-                **self.config,
-                charset="utf8mb4",
-                autocommit=False,
-                cursorclass=DictCursor,
-                init_command="SET time_zone='+00:00', innodb_lock_wait_timeout=2",
-                connect_timeout=2,
-                read_timeout=3,
-                write_timeout=3,
-            ) as conn:
+            with connect() as conn:
                 try:
                     with conn.cursor() as cursor:
                         yield cursor
                     conn.commit()
                 except Exception:
-                    conn.rollback()
+                    # A lost socket may fail again on rollback. Preserve the original error code.
+                    with suppress(pymysql.MySQLError, OSError):
+                        conn.rollback()
                     raise
         except pymysql.OperationalError as exc:
             if exc.args[0] in (1205, 1213, 2002, 2003, 2006, 2013):
