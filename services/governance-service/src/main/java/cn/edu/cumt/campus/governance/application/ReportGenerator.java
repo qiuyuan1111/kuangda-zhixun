@@ -3,26 +3,41 @@ package cn.edu.cumt.campus.governance.application;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.GeneratedReport;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.ReportScope;
+import cn.edu.cumt.campus.governance.domain.TicketStatus;
 import cn.edu.cumt.campus.governance.domain.port.ReportFileStorage;
 import cn.edu.cumt.campus.governance.domain.port.ReportRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 汇总统计快照、生成并存储运营报告文件，并计算快照与文件摘要。
+ */
 @Component
 public class ReportGenerator {
+
+    private static final String COLUMN_TICKET_STATUS = "ticket_status";
+    private static final String COLUMN_PROBLEM_TYPE = "problem_type";
+    private static final String COLUMN_STATUS = "status";
+    private static final String COLUMN_SOURCE_MODULE = "source_module";
+    private static final String COLUMN_HEALTH_TYPE = "health_type";
+    private static final String REPORT_FILE_EXTENSION = ".docx";
 
     private final ReportRepository repository;
     private final ObjectMapper objectMapper;
@@ -30,6 +45,15 @@ public class ReportGenerator {
     private final ReportTemplateRenderer templateRenderer;
     private final ReportFileStorage storage;
 
+    /**
+     * 创建 {@link ReportGenerator} 实例并注入所需依赖。
+     *
+     * @param repository 入参 {@code repository}
+     * @param objectMapper 入参 {@code objectMapper}
+     * @param docxExporter 入参 {@code docxExporter}
+     * @param templateRenderer 入参 {@code templateRenderer}
+     * @param storage 入参 {@code storage}
+     */
     public ReportGenerator(
             ReportRepository repository,
             ObjectMapper objectMapper,
@@ -44,6 +68,12 @@ public class ReportGenerator {
         this.storage = storage;
     }
 
+    /**
+     * 将报告范围序列化为 JSON 字符串。
+     *
+     * @param scope 报告统计范围
+     * @return 处理结果或查询结果
+     */
     public String encodeScope(ReportScope scope) {
         Map<String, Object> scopeMap = new LinkedHashMap<>();
         scopeMap.put("from", scope.from() == null ? null : DateTimeFormatter.ISO_INSTANT.format(scope.from()));
@@ -53,6 +83,13 @@ public class ReportGenerator {
         return toJson(scopeMap);
     }
 
+    /**
+     * 从 JSON 字符串还原报告范围。
+     *
+     * @param scopeJson 报告范围 JSON 字符串
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public ReportScope decodeScope(String scopeJson) {
         try {
             JsonNode root = objectMapper.readTree(scopeJson);
@@ -66,11 +103,19 @@ public class ReportGenerator {
                     text(root, "prompt"));
         } catch (ApiException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
 
+    /**
+     * 统计范围内数据、生成快照与 DOCX 并写入私有存储。
+     *
+     * @param reportId 报告编号
+     * @param scope 报告统计范围
+     * @param now 当前时刻（UTC）
+     * @return 处理结果或查询结果
+     */
     public GeneratedReport generate(String reportId, ReportScope scope, Instant now) {
         Map<String, Object> scopeMap = new LinkedHashMap<>();
         scopeMap.put("from", scope.from() == null ? null : DateTimeFormatter.ISO_INSTANT.format(scope.from()));
@@ -80,22 +125,22 @@ public class ReportGenerator {
 
         long ticketTotal = repository.countTickets(scope.from(), scope.to(), scope.roomId());
         Map<String, Long> ticketByStatus = repository.countTicketsBy(
-                "ticket_status", scope.from(), scope.to(), scope.roomId());
+                COLUMN_TICKET_STATUS, scope.from(), scope.to(), scope.roomId());
         Map<String, Long> ticketByType = repository.countTicketsBy(
-                "problem_type", scope.from(), scope.to(), scope.roomId());
+                COLUMN_PROBLEM_TYPE, scope.from(), scope.to(), scope.roomId());
         long healthTotal = repository.countHealthEvents(scope.from(), scope.to(), scope.roomId());
         Map<String, Long> healthByStatus = repository.countHealthEventsBy(
-                "status", scope.from(), scope.to(), scope.roomId());
+                COLUMN_STATUS, scope.from(), scope.to(), scope.roomId());
         Map<String, Long> healthBySource = repository.countHealthEventsBy(
-                "source_module", scope.from(), scope.to(), scope.roomId());
+                COLUMN_SOURCE_MODULE, scope.from(), scope.to(), scope.roomId());
         Map<String, Long> healthByType = repository.countHealthEventsBy(
-                "health_type", scope.from(), scope.to(), scope.roomId());
+                COLUMN_HEALTH_TYPE, scope.from(), scope.to(), scope.roomId());
 
         Map<String, Object> tickets = new LinkedHashMap<>();
         tickets.put("total", ticketTotal);
         tickets.put("byStatus", ticketByStatus);
         tickets.put("byType", ticketByType);
-        tickets.put("repaired", ticketByStatus.getOrDefault("REPAIRED", 0L));
+        tickets.put("repaired", ticketByStatus.getOrDefault(TicketStatus.REPAIRED.name(), 0L));
         Map<String, Object> health = new LinkedHashMap<>();
         health.put("total", healthTotal);
         health.put("byStatus", healthByStatus);
@@ -129,7 +174,7 @@ public class ReportGenerator {
                 reportId, now, scopeMap, tickets, health, missingNotes));
         byte[] docx = docxExporter.export(lines);
         String fileHash = sha256(docx);
-        String objectKey = reportId + ".docx";
+        String objectKey = reportId + REPORT_FILE_EXTENSION;
         storage.store(objectKey, docx);
         return new GeneratedReport(
                 toJson(statistics),
@@ -140,14 +185,27 @@ public class ReportGenerator {
                 fileHash);
     }
 
+    /**
+     * 读取已存储的报告文件内容，不存在时抛出 40401。
+     *
+     * @param objectKey 私有存储对象键
+     * @return 处理结果或查询结果
+     */
     public byte[] loadDocument(String objectKey) {
         return storage.load(objectKey).orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
     }
 
+    /**
+     * 计算字节内容的 SHA-256 十六进制摘要。
+     *
+     * @param bytes 入参 {@code bytes}
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public static String sha256(byte[] bytes) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (Exception e) {
+            return HexFormat.of().formatHex(MessageDigest.getInstance(GovernanceConstants.SHA_256).digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -222,7 +280,7 @@ public class ReportGenerator {
         }
         try {
             return OffsetDateTime.parse(value).toInstant();
-        } catch (RuntimeException e) {
+        } catch (DateTimeParseException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -230,7 +288,7 @@ public class ReportGenerator {
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }

@@ -12,6 +12,9 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * 基于 JdbcTemplate 的工单关联持久化实现。
+ */
 @Repository
 public class JdbcRelationRepository implements RelationRepository {
 
@@ -33,10 +36,27 @@ public class JdbcRelationRepository implements RelationRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * 创建 {@link JdbcRelationRepository} 实例并注入所需依赖。
+     *
+     * @param jdbcTemplate 入参 {@code jdbcTemplate}
+     */
     public JdbcRelationRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * 查询满足同教室、同布局、同位置、同类型且时间窗内的候选工单。
+     *
+     * @param ticketNo 工单号
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @param posId 座位内部位置标识（仅内部使用）
+     * @param problemType 入参 {@code problemType}
+     * @param from 范围起始时间（UTC）
+     * @param to 范围结束时间（UTC）
+     * @return 处理结果或查询结果
+     */
     @Override
     public List<String> findCandidateTicketNos(
             String ticketNo,
@@ -64,6 +84,15 @@ public class JdbcRelationRepository implements RelationRepository {
                 toUtcDateTime(from), toUtcDateTime(to));
     }
 
+    /**
+     * 幂等写入待处置的工单关联记录。
+     *
+     * @param ticketNo 工单号
+     * @param relatedTicketNo 入参 {@code relatedTicketNo}
+     * @param relationType 入参 {@code relationType}
+     * @param reason 原因说明
+     * @param createdAt 创建时间
+     */
     @Override
     public void insertPendingIfAbsent(
             String ticketNo,
@@ -84,6 +113,12 @@ public class JdbcRelationRepository implements RelationRepository {
                 ticketNo, relatedTicketNo);
     }
 
+    /**
+     * 查询指定工单的全部关联记录。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public List<TicketRelation> findRelationsForTicket(String ticketNo) {
         return jdbcTemplate.query(
@@ -94,6 +129,12 @@ public class JdbcRelationRepository implements RelationRepository {
                 ticketNo, ticketNo);
     }
 
+    /**
+     * 加锁查询指定关联记录以执行处置。
+     *
+     * @param relationId 关联记录编号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<TicketRelation> findRelationForUpdate(long relationId) {
         List<TicketRelation> rows = jdbcTemplate.query(
@@ -103,6 +144,15 @@ public class JdbcRelationRepository implements RelationRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 按待处置条件更新关联状态并记录处置人。
+     *
+     * @param relationId 关联记录编号
+     * @param status 状态过滤条件
+     * @param operatorId 操作人用户标识
+     * @param confirmedAt 入参 {@code confirmedAt}
+     * @return 处理结果或查询结果
+     */
     @Override
     public boolean decideRelation(long relationId, String status, String operatorId, Instant confirmedAt) {
         int rows = jdbcTemplate.update("""

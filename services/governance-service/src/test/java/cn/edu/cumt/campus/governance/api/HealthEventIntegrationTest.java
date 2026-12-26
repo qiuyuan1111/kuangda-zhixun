@@ -27,7 +27,6 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,6 +38,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * HealthEventIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -52,17 +54,26 @@ class HealthEventIntegrationTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655441001";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655441002";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final HealthDiagnosisService healthDiagnosisService;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
+    HealthEventIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            HealthDiagnosisService healthDiagnosisService
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.healthDiagnosisService = healthDiagnosisService;
+    }
 
     @BeforeEach
     void resetState() {
@@ -228,7 +239,8 @@ class HealthEventIntegrationTest {
         assertBadRequest(signal("B", "STREAM_LOST", "", scopeB("B2-A302", "camera-1"), null, T0, null, null, TRACE_1));
         assertBadRequest(signal("B", "STREAM_LOST", scopeKey, "not-json", null, T0, null, null, TRACE_1));
         assertBadRequest(signal("B", "STREAM_LOST", scopeKey, "\"text\"", null, T0, null, null, TRACE_1));
-        assertBadRequest(signal("B", "STREAM_LOST", scopeKey, scopeB("B2-A302", "camera-1"), null, null, null, null, TRACE_1));
+        assertBadRequest(signal("B", "STREAM_LOST", scopeKey, scopeB("B2-A302", "camera-1"),
+                null, null, null, null, TRACE_1));
         assertBadRequest(signal("B", "STREAM_LOST", scopeKey, scopeB("B2-A302", "camera-1"), null,
                 T0, null, T0.minusSeconds(1), TRACE_1));
         assertBadRequest(signal("B", "STREAM_LOST", scopeKey, scopeB("B2-A302", "camera-1"), null,

@@ -3,6 +3,7 @@ package cn.edu.cumt.campus.governance.infrastructure.context;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.FeedbackContext;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.FeedbackSource;
 import cn.edu.cumt.campus.governance.domain.port.FeedbackContextDecoder;
 import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
@@ -19,6 +20,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -27,11 +29,23 @@ import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.regex.Pattern;
 
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_AUDIENCE_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_DATE_TEXT_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDENTIFIER_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_SLOT_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_TOKEN_ID_LENGTH;
+
+/**
+ * AES-256-GCM 反馈上下文解密器，校验前缀、Nonce、AAD、有效期与声明字段。
+ */
 @Component
 public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
 
     private static final byte[] AAD = "campus-feedback-ctx/v1".getBytes(StandardCharsets.UTF_8);
     private static final String TOKEN_PREFIX = "v1";
+    private static final String CIPHER_ALGORITHM = "AES/GCM/NoPadding";
+    private static final String KEY_ALGORITHM = "AES";
+    private static final int TOKEN_PART_COUNT = 3;
     private static final int KEY_LENGTH_BYTES = 32;
     private static final int NONCE_LENGTH_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
@@ -46,12 +60,24 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
     private final Clock clock;
     private final ObjectMapper strictMapper;
 
+    /**
+     * 创建 {@link AesGcmFeedbackContextDecoder} 实例并注入所需依赖。
+     *
+     * @param properties 入参 {@code properties}
+     * @param clock 入参 {@code clock}
+     */
     public AesGcmFeedbackContextDecoder(GovernanceProperties properties, Clock clock) {
-        this.key = new SecretKeySpec(decodeKey(properties.getContextKey()), "AES");
+        this.key = new SecretKeySpec(decodeKey(properties.getContextKey()), KEY_ALGORITHM);
         this.clock = clock;
         this.strictMapper = strictMapper();
     }
 
+    /**
+     * 解密并校验 v1 AES-GCM 上下文令牌，失败返回 40001。
+     *
+     * @param ctx 入参 {@code ctx}
+     * @return 处理结果或查询结果
+     */
     @Override
     public FeedbackContext decode(String ctx) {
         if (ctx == null || ctx.isEmpty()) {
@@ -59,7 +85,7 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
         }
         try {
             String[] parts = ctx.split("\\.", -1);
-            if (parts.length != 3 || !TOKEN_PREFIX.equals(parts[0])) {
+            if (parts.length != TOKEN_PART_COUNT || !TOKEN_PREFIX.equals(parts[0])) {
                 throw invalid();
             }
             Base64.Decoder urlDecoder = Base64.getUrlDecoder();
@@ -68,7 +94,7 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
             if (nonce.length != NONCE_LENGTH_BYTES || cipherBytes.length <= GCM_TAG_BITS / 8) {
                 throw invalid();
             }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            Cipher cipher = Cipher.getInstance(CIPHER_ALGORITHM);
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, nonce));
             cipher.updateAAD(AAD);
             byte[] plaintext = cipher.doFinal(cipherBytes);
@@ -87,13 +113,13 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
         if (root == null || !root.isObject()) {
             throw invalid();
         }
-        String jti = requireText(root, "jti", 1, 128);
-        String userId = requireText(root, "userId", 1, 64);
-        String roomId = requireText(root, "roomId", 1, 64);
-        String posId = requireText(root, "posId", 1, 64);
+        String jti = requireText(root, "jti", 1, MAX_TOKEN_ID_LENGTH);
+        String userId = requireText(root, "userId", 1, MAX_IDENTIFIER_LENGTH);
+        String roomId = requireText(root, "roomId", 1, MAX_IDENTIFIER_LENGTH);
+        String posId = requireText(root, "posId", 1, MAX_IDENTIFIER_LENGTH);
         long layoutVersion = requireLayoutVersion(root, "layoutVersion");
-        String aud = requireText(root, "aud", 1, 16);
-        if (!"E".equals(aud)) {
+        String aud = requireText(root, "aud", 1, MAX_AUDIENCE_LENGTH);
+        if (!GovernanceConstants.CONTEXT_AUDIENCE_E.equals(aud)) {
             throw invalid();
         }
         Instant issuedAt = requireInstant(root, "iat");
@@ -101,7 +127,7 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
         Instant observedAt = optionalInstant(root, "observedAt");
         FeedbackSource source = optionalSource(root, "source");
         LocalDate date = requireDate(root, "date");
-        String slot = requireText(root, "slot", 1, 16);
+        String slot = requireText(root, "slot", 1, MAX_SLOT_LENGTH);
         validateSlot(slot);
 
         Instant now = clock.instant();
@@ -111,7 +137,8 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
         if (issuedAt.isAfter(now.plusSeconds(MAX_CLOCK_SKEW_SECONDS))) {
             throw invalid();
         }
-        if (!expiresAt.isAfter(issuedAt) || Duration.between(issuedAt, expiresAt).compareTo(MAX_CONTEXT_TTL) > 0) {
+        if (!expiresAt.isAfter(issuedAt)
+                || Duration.between(issuedAt, expiresAt).compareTo(MAX_CONTEXT_TTL) > 0) {
             throw invalid();
         }
         if (observedAt != null && observedAt.isAfter(now.plusSeconds(MAX_CLOCK_SKEW_SECONDS))) {
@@ -182,7 +209,7 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
         if (node.isIntegralNumber() && node.canConvertToLong()) {
             try {
                 return Instant.ofEpochSecond(node.longValue());
-            } catch (RuntimeException e) {
+            } catch (DateTimeException e) {
                 throw invalid();
             }
         }
@@ -216,7 +243,7 @@ public class AesGcmFeedbackContextDecoder implements FeedbackContextDecoder {
     }
 
     private static LocalDate requireDate(JsonNode root, String field) {
-        String value = requireText(root, field, 10, 10);
+        String value = requireText(root, field, MAX_DATE_TEXT_LENGTH, MAX_DATE_TEXT_LENGTH);
         try {
             return LocalDate.parse(value);
         } catch (DateTimeParseException e) {

@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -24,6 +25,11 @@ import java.util.UUID;
 public class OutboxKafkaRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxKafkaRelay.class);
+    private static final String STATUS_FAILED = "FAILED";
+    private static final String STATUS_PENDING = "PENDING";
+    private static final long MAX_BACKOFF_SECONDS = 300L;
+    private static final long BASE_BACKOFF_SECONDS = 5L;
+    private static final int MAX_BACKOFF_EXPONENT = 6;
 
     private final OutboxRelayRepository repository;
     private final OutboxEventSender sender;
@@ -32,6 +38,9 @@ public class OutboxKafkaRelay {
     private final long claimLeaseSeconds;
     private final int maxRetries;
 
+    /**
+     * 创建 {@link OutboxKafkaRelay} 实例并注入所需依赖。
+     */
     public OutboxKafkaRelay(
             OutboxRelayRepository repository,
             OutboxEventSender sender,
@@ -48,6 +57,11 @@ public class OutboxKafkaRelay {
         this.maxRetries = Math.max(1, maxRetries);
     }
 
+    /**
+     * 轮询可投递发件箱事件，认领、发送并按结果标记成功或失败重试。
+     *
+     * @return 处理结果或查询结果
+     */
     @Scheduled(fixedDelayString = "${campus.governance.outbox.poll-interval-ms:1000}")
     public int pollAndDispatch() {
         Instant now = now();
@@ -67,15 +81,17 @@ public class OutboxKafkaRelay {
                 } else {
                     log.warn("Outbox markPublished skipped (lease expired or taken over) eventId={}", row.eventId());
                 }
-            } catch (Exception ex) {
+            } catch (RuntimeException ex) {
                 int newRetryCount = row.retryCount() + 1;
                 boolean exhausted = newRetryCount >= maxRetries;
-                String newStatus = exhausted ? "FAILED" : "PENDING";
-                Instant nextRetryAt = exhausted
-                        ? leaseUntil
-                        : now().plusSeconds(Math.min(300L, 5L * (1L << Math.min(newRetryCount, 6))));
+                String newStatus = exhausted ? STATUS_FAILED : STATUS_PENDING;
+                long backoffSeconds = Math.min(MAX_BACKOFF_SECONDS,
+                        BASE_BACKOFF_SECONDS * (1L << Math.min(newRetryCount, MAX_BACKOFF_EXPONENT)));
+                Instant nextRetryAt = exhausted ? leaseUntil : now().plusSeconds(backoffSeconds);
                 String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-                String truncated = error.length() <= 500 ? error : error.substring(0, 500);
+                int maxErrorLength = GovernanceConstants.MAX_ERROR_MESSAGE_LENGTH;
+                String truncated = error.length() <= maxErrorLength
+                        ? error : error.substring(0, maxErrorLength);
                 if (!repository.markFailed(row.eventId(), leaseToken, row.retryCount(), newRetryCount,
                         newStatus, nextRetryAt, truncated)) {
                     log.warn("Outbox stale failure ignored (record already updated) eventId={}", row.eventId());

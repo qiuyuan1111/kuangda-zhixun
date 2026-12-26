@@ -33,6 +33,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TicketDispositionIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -47,17 +50,26 @@ class TicketDispositionIntegrationTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440601";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440602";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final TicketWorkflowRepository ticketWorkflowRepository;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    private TicketWorkflowRepository ticketWorkflowRepository;
+    TicketDispositionIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            TicketWorkflowRepository ticketWorkflowRepository
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.ticketWorkflowRepository = ticketWorkflowRepository;
+    }
 
     @BeforeEach
     void resetState() {
@@ -284,7 +296,8 @@ class TicketDispositionIntegrationTest {
                 "{\"version\":2,\"date\":\"2026-12-16\",\"slot\":\"S3\",\"evidence\":\"e\"}"),
                 400, 40001, TRACE_1);
         assertError(postJson(path, ADMIN_TOKEN, "h-bad-date", TRACE_1,
-                "{\"version\":2,\"noticeVersion\":\"NTC-1\",\"date\":\"2026/12/16\",\"slot\":\"S3\",\"evidence\":\"e\"}"),
+                "{\"version\":2,\"noticeVersion\":\"NTC-1\",\"date\":\"2026/12/16\",\"slot\":\"S3\"," +
+                        "\"evidence\":\"e\"}"),
                 400, 40001, TRACE_1);
         assertError(postJson(path, ADMIN_TOKEN, "h-long-notice", TRACE_1,
                 "{\"version\":2,\"noticeVersion\":\"" + "N".repeat(37)
@@ -296,10 +309,14 @@ class TicketDispositionIntegrationTest {
         assertEquals(ticketNo, first.get("ticketNo").asText());
         assertEquals("PROCESSING", first.get("status").asText());
         assertEquals(2, first.get("version").asLong());
-        Map<String, Object> transfer = jdbcTemplate.queryForMap("SELECT * FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
+        Map<String, Object> transfer = jdbcTemplate.queryForMap("SELECT transfer_id, ticket_no, room_id, " +
+                "target_date, slot, notice_version, transfer_reason, sender_id, receiver_id, transfer_status, " +
+                "transferred_at, received_at, result, new_notice_version, completed_at, version, " +
+                "expected_ticket_version FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
         assertEquals("B2-A302", transfer.get("room_id"));
         assertEquals("2026-12-16", jdbcTemplate.queryForObject(
-                "SELECT CAST(target_date AS VARCHAR) FROM ticket_transfer WHERE ticket_no = ?", String.class, ticketNo));
+                "SELECT CAST(target_date AS VARCHAR) FROM ticket_transfer WHERE ticket_no = ?",
+                String.class, ticketNo));
         assertEquals("S3", transfer.get("slot"));
         assertEquals("NTC-20261216-000001", transfer.get("notice_version"));
         assertEquals("公告错误核实依据", transfer.get("transfer_reason"));
@@ -321,9 +338,13 @@ class TicketDispositionIntegrationTest {
         JsonNode repeated = assertSuccess(postJson(path, ADMIN_TOKEN, "h-2", TRACE_1, body2), TRACE_1);
         assertEquals("PROCESSING", repeated.get("status").asText());
         assertEquals(1, count("ticket_transfer"));
-        Map<String, Object> updated = jdbcTemplate.queryForMap("SELECT * FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
+        Map<String, Object> updated = jdbcTemplate.queryForMap("SELECT transfer_id, ticket_no, room_id, target_date," +
+                " slot, notice_version, transfer_reason, sender_id, receiver_id, transfer_status, transferred_at, " +
+                "received_at, result, new_notice_version, completed_at, version, expected_ticket_version FROM " +
+                "ticket_transfer WHERE ticket_no = ?", ticketNo);
         assertEquals("2026-12-17", jdbcTemplate.queryForObject(
-                "SELECT CAST(target_date AS VARCHAR) FROM ticket_transfer WHERE ticket_no = ?", String.class, ticketNo));
+                "SELECT CAST(target_date AS VARCHAR) FROM ticket_transfer WHERE ticket_no = ?",
+                String.class, ticketNo));
         assertEquals("S4", updated.get("slot"));
         assertEquals("NTC-20261216-000009", updated.get("notice_version"));
         assertEquals("补充核实依据", updated.get("transfer_reason"));
@@ -352,7 +373,8 @@ class TicketDispositionIntegrationTest {
         assertError(postJson(path, ADMIN_TOKEN, "hr-admin", TRACE_1, body), 403, 40301, TRACE_1);
         assertError(postJson(path, STUDENT_TOKEN, "hr-stu", TRACE_1, body), 403, 40301, TRACE_1);
         assertError(postJson(path, SERVICE_A_TOKEN, "hr-missing", TRACE_1,
-                "{\"version\":2,\"receivedAt\":\"2026-12-16T11:00:00Z\",\"conclusion\":\"c\",\"newNoticeVersion\":null}"),
+                "{\"version\":2,\"receivedAt\":\"2026-12-16T11:00:00Z\",\"conclusion\":\"c\"," +
+                        "\"newNoticeVersion\":null}"),
                 400, 40001, TRACE_1);
         assertError(postJson(path, SERVICE_A_TOKEN, "hr-bad-time", TRACE_1,
                 "{\"version\":2,\"receiverId\":\"a-admin-01\",\"receivedAt\":\"not-time\","
@@ -373,7 +395,10 @@ class TicketDispositionIntegrationTest {
         assertEquals("PROCESSING", receipt.get("status").asText());
         assertEquals(2, receipt.get("version").asLong());
         Map<String, Object> transfer = jdbcTemplate.queryForMap(
-                "SELECT * FROM ticket_transfer WHERE ticket_no = ?", ticketNo);
+                "SELECT transfer_id, ticket_no, room_id, target_date, slot, notice_version, transfer_reason, " +
+                        "sender_id, receiver_id, transfer_status, transferred_at, received_at, result, " +
+                        "new_notice_version, completed_at, version, expected_ticket_version FROM ticket_transfer " +
+                        "WHERE ticket_no = ?", ticketNo);
         assertEquals("COMPLETED", transfer.get("transfer_status"));
         assertEquals("a-admin-01", transfer.get("receiver_id"));
         assertNotNull(transfer.get("received_at"));

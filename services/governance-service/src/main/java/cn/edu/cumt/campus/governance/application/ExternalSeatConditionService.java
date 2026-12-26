@@ -4,15 +4,18 @@ import cn.edu.cumt.campus.governance.domain.AdminTicket;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.ExternalRepairResult;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.RestrictionCaseRow;
 import cn.edu.cumt.campus.governance.domain.SeatConditionItem;
 import cn.edu.cumt.campus.governance.domain.SeatConditionPage;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
+import cn.edu.cumt.campus.governance.domain.TicketStatus;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
 import cn.edu.cumt.campus.governance.domain.port.ExternalSeatConditionRepository;
 import cn.edu.cumt.campus.governance.domain.port.SeatLayoutLookup;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
 import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -23,10 +26,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -37,12 +42,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDEMPOTENCY_KEY_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDENTIFIER_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.SHA_256;
+
+/**
+ * 外部维修座位状态与修复回传用例，按授权教室输出完好/故障时间线并登记审计。
+ */
 @Service
 public class ExternalSeatConditionService {
 
     private static final Logger log = LoggerFactory.getLogger(ExternalSeatConditionService.class);
-    private static final String EXTERNAL_ROLE = "EXTERNAL";
     private static final String OPERATION = "POST:external:seat-conditions:repaired";
+    private static final String CONDITION_FAULTY = "FAULTY";
+    private static final String CONDITION_GOOD = "GOOD";
+    private static final String SEAT_LABEL_PREFIX = "SEAT-";
+    private static final int SEAT_LABEL_HASH_LENGTH = 8;
 
     private final StudentAuthenticator authenticator;
     private final ExternalSeatConditionRepository conditionRepository;
@@ -52,6 +67,17 @@ public class ExternalSeatConditionService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
+    /**
+     * 创建 {@link ExternalSeatConditionService} 实例并注入所需依赖。
+     *
+     * @param authenticator 入参 {@code authenticator}
+     * @param conditionRepository 入参 {@code conditionRepository}
+     * @param layoutLookup 入参 {@code layoutLookup}
+     * @param ticketRepository 入参 {@code ticketRepository}
+     * @param transactionTemplate 入参 {@code transactionTemplate}
+     * @param objectMapper 入参 {@code objectMapper}
+     * @param clock 入参 {@code clock}
+     */
     public ExternalSeatConditionService(
             StudentAuthenticator authenticator,
             ExternalSeatConditionRepository conditionRepository,
@@ -70,6 +96,17 @@ public class ExternalSeatConditionService {
         this.clock = clock;
     }
 
+    /**
+     * 查询外部维修可见的座位状态时间线，校验 EXTERNAL 角色与教室白名单。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param roomId 教室标识
+     * @param fromText 起始时间的 ISO-8601 文本
+     * @param toText 结束时间的 ISO-8601 文本
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public SeatConditionPage getSeatConditions(
             String authorization,
             String roomId,
@@ -78,7 +115,7 @@ public class ExternalSeatConditionService {
             String traceId
     ) {
         StudentPrincipal principal = requireExternal(authorization);
-        String room = requireText(roomId, 64);
+        String room = requireText(roomId, MAX_IDENTIFIER_LENGTH);
         Instant from = parseInstant(fromText);
         Instant to = parseInstant(toText);
         if (from.isAfter(to)) {
@@ -87,7 +124,8 @@ public class ExternalSeatConditionService {
         if (!principal.isAuthorizedForRoom(room)) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        List<RestrictionCaseRow> cases = transactionTemplate.execute(status -> conditionRepository.findCasesByRoom(room));
+        List<RestrictionCaseRow> cases = transactionTemplate.execute(
+                status -> conditionRepository.findCasesByRoom(room));
         List<RestrictionCaseRow> allCases = cases == null ? List.of() : cases;
         Map<Long, Map<String, String>> labelCache = new HashMap<>();
         List<SeatConditionItem> items = new ArrayList<>();
@@ -108,7 +146,7 @@ public class ExternalSeatConditionService {
                         condition.conditionId(),
                         room,
                         seatLabel,
-                        "FAULTY",
+                        CONDITION_FAULTY,
                         condition.faultType(),
                         format(faultStart),
                         format(faultEnd)));
@@ -131,8 +169,8 @@ public class ExternalSeatConditionService {
         items.sort(Comparator.comparing(SeatConditionItem::from)
                 .thenComparing(SeatConditionItem::seatLabel)
                 .thenComparing(SeatConditionItem::condition));
-        log.info("event=seat_conditions_query roomId={} route=/open/v1/seat-conditions traceId={} status=200 code=0 outcome=SUCCESS",
-                room, traceId);
+        log.info("event=seat_conditions_query roomId={} route=/open/v1/seat-conditions traceId={} "
+                + "status=200 code=0 outcome=SUCCESS", room, traceId);
         return new SeatConditionPage(items);
     }
 
@@ -190,13 +228,25 @@ public class ExternalSeatConditionService {
                     null,
                     room,
                     seatLabel,
-                    "GOOD",
+                    CONDITION_GOOD,
                     null,
                     format(goodStart),
                     format(goodEnd)));
         }
     }
 
+    /**
+     * 记录外部维修修复回传审计与幂等，不直接解除座位限制。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param idempotencyKey Idempotency-Key 幂等键
+     * @param conditionId 故障项编号
+     * @param repairedAtText 维修完成时间文本（ISO-8601 带时区）
+     * @param evidence 核实/修复证据文本
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public ExternalRepairResult reportRepaired(
             String authorization,
             String idempotencyKey,
@@ -207,7 +257,7 @@ public class ExternalSeatConditionService {
     ) {
         StudentPrincipal principal = requireExternal(authorization);
         validateIdempotencyKey(idempotencyKey);
-        String normalizedConditionId = requireText(conditionId, 64);
+        String normalizedConditionId = requireText(conditionId, MAX_IDENTIFIER_LENGTH);
         Instant repairedAt = parseInstant(repairedAtText);
         String normalizedEvidence = requireText(evidence, Integer.MAX_VALUE);
         String normalizedRepairedAt = format(repairedAt);
@@ -233,9 +283,10 @@ public class ExternalSeatConditionService {
                 Instant now = now();
                 String ticketStatus = ticketRepository.findTicket(condition.ticketNo())
                         .map(AdminTicket::status)
-                        .orElse("PENDING");
+                        .orElse(TicketStatus.PENDING.name());
                 String beforeSnapshot = toJson(snapshot(condition.conditionId(), true, null, null));
-                Map<String, Object> after = snapshot(condition.conditionId(), true, normalizedRepairedAt, normalizedEvidence);
+                Map<String, Object> after = snapshot(
+                        condition.conditionId(), true, normalizedRepairedAt, normalizedEvidence);
                 after.put("externalRepairReported", true);
                 ticketRepository.insertAudit(
                         condition.ticketNo(),
@@ -254,8 +305,9 @@ public class ExternalSeatConditionService {
                         serializeResult(response), now);
                 return response;
             });
-            log.info("event=seat_condition_repaired_reported conditionId={} route=/open/v1/seat-conditions/{{conditionId}}/repaired traceId={} status=200 code=0 outcome=SUCCESS",
-                    normalizedConditionId, traceId);
+            log.info("event=seat_condition_repaired_reported conditionId={} "
+                    + "route=/open/v1/seat-conditions/{{conditionId}}/repaired traceId={} "
+                    + "status=200 code=0 outcome=SUCCESS", normalizedConditionId, traceId);
             return result;
         } catch (DuplicateKeyException duplicate) {
             StoredIdempotency stored = ticketRepository.findIdempotency(
@@ -297,19 +349,22 @@ public class ExternalSeatConditionService {
         if (label != null && !label.isBlank()) {
             return label;
         }
-        return "SEAT-" + sha256((roomId + ":" + layoutVersion + ":" + posId).getBytes(StandardCharsets.UTF_8)).substring(0, 8);
+        String digest = sha256((roomId + ":" + layoutVersion + ":" + posId)
+                .getBytes(StandardCharsets.UTF_8));
+        return SEAT_LABEL_PREFIX + digest.substring(0, SEAT_LABEL_HASH_LENGTH);
     }
 
     private StudentPrincipal requireExternal(String authorization) {
         StudentPrincipal principal = authenticator.authenticate(authorization);
-        if (!EXTERNAL_ROLE.equals(principal.role())) {
+        if (!GovernanceConstants.ROLE_EXTERNAL.equals(principal.role())) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         return principal;
     }
 
     private void validateIdempotencyKey(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isEmpty() || idempotencyKey.length() > 128) {
+        if (idempotencyKey == null || idempotencyKey.isEmpty()
+                || idempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
     }
@@ -322,12 +377,12 @@ public class ExternalSeatConditionService {
     }
 
     private Instant parseInstant(String value) {
-        if (value == null || value.isBlank() || value.length() > 64) {
+        if (value == null || value.isBlank() || value.length() > MAX_IDENTIFIER_LENGTH) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
         try {
             return OffsetDateTime.parse(value).toInstant();
-        } catch (RuntimeException e) {
+        } catch (DateTimeParseException e) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
     }
@@ -365,7 +420,7 @@ public class ExternalSeatConditionService {
             return new ExternalRepairResult(root.get("conditionId").asText(), root.get("received").asBoolean());
         } catch (ApiException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -373,15 +428,15 @@ public class ExternalSeatConditionService {
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
 
     private static String sha256(byte[] bytes) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (Exception e) {
+            return HexFormat.of().formatHex(MessageDigest.getInstance(SHA_256).digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
