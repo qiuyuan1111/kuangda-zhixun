@@ -7,7 +7,8 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from .planner import OPENAI_MODEL, Planner
+from .models import OPENAI_MODEL, list_text_models, retired
+from .planner import Planner
 
 ACTIONS = ("patrol", "diagnose", "review")
 LIMIT = 30
@@ -32,6 +33,12 @@ class Start(BaseModel):
     features: Switches
 
 
+class ListModels(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    action: Literal["models"]
+    apiKey: SecretStr | None = None
+
+
 class Stop(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["stop"]
@@ -39,6 +46,31 @@ class Stop(BaseModel):
 
 class SetupError(Exception):
     """Only messages written here may reach the management page."""
+
+
+def service_error(response, *, listing=False):
+    status = response.status_code
+    if status == 401:
+        return SetupError("认证失败，请检查 OpenAI API Key 是否正确或已撤销。")
+    if status == 403:
+        if listing:
+            return SetupError("当前 Key 无权读取模型列表。可直接选预设或手动填写模型 ID。")
+        return SetupError("当前项目无权调用此模型，请检查模型和 Responses 权限。")
+    if status == 429:
+        try:
+            code = response.json()["error"]["code"]
+        except (ValueError, TypeError, KeyError):
+            code = None
+        if code in ("insufficient_quota", "credit_balance_exhausted"):
+            return SetupError("API 额度不足，请检查赠额有效期、账户余额和项目预算。")
+        return SetupError("请求过于频繁，请稍后重试。")
+    if status == 404 and not listing:
+        return SetupError("模型不存在、已停用或项目无权访问。请重新读取可用模型。")
+    if status == 400 and not listing:
+        return SetupError("请检查模型 ID，选择支持 Responses 和函数调用的模型。")
+    if listing:
+        return SetupError("暂时无法读取模型列表，可稍后重试或直接选择预设。")
+    return SetupError("OpenAI 暂时无法验证模型，请稍后重试。")
 
 
 @dataclass(frozen=True)
@@ -69,6 +101,24 @@ class Control:
             return self.active.planner
         return Planner("rules")
 
+    def _api_key(self, key):
+        if key is None and self.active:
+            key = self.active.planner._key
+        if not key or not re.fullmatch(r"sk-[A-Za-z0-9_-]{8,2045}", key.get_secret_value()):
+            raise SetupError("请填写以 sk- 开头的 OpenAI API Key。")
+        return key
+
+    def list_models(self, request, *, transport=None):
+        key = self._api_key(request.apiKey)
+        try:
+            return list_text_models(key, transport)
+        except httpx.HTTPStatusError as exc:
+            raise service_error(exc.response, listing=True) from None
+        except httpx.HTTPError:
+            raise SetupError("未能连接 OpenAI，请检查网络或直接选择预设。") from None
+        except ValueError:
+            raise SetupError("模型列表格式异常，可直接选择预设或手动输入。") from None
+
     def start(self, request, reserve, *, transport=None):
         enabled = request.features.any_enabled()
         if not enabled:
@@ -80,15 +130,13 @@ class Control:
             r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}", request.model
         ):
             raise SetupError("请填写有效的模型名称。")
+        if retired(request.model):
+            raise SetupError("此模型已停用，请选择其他模型。")
+        key = self._api_key(request.apiKey)
         previous = self.active.planner if self.active else None
-        key = request.apiKey
-        if key is None and previous and previous.provider == "openai":
-            if previous.model == request.model:
-                self.active = Active(request.features, previous)
-                return
-            key = previous._key
-        if not key or not re.fullmatch(r"sk-[A-Za-z0-9_-]{8,2045}", key.get_secret_value()):
-            raise SetupError("请填写以 sk- 开头的 OpenAI API Key。")
+        if request.apiKey is None and previous and previous.model == request.model:
+            self.active = Active(request.features, previous)
+            return
         planner = Planner(request.provider, request.model, transport, key=key)
         if not reserve():
             raise SetupError("本次服务的 API 调用已达上限，请关闭三项 AI 开关使用本机规则。")
@@ -96,11 +144,7 @@ class Control:
             # The probe contains no classroom or seat information.
             planner.choose({"缺帧": 0}, ["timing"])
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (401, 403):
-                raise SetupError("认证失败，请检查 API Key 和模型权限。") from None
-            if exc.response.status_code == 429:
-                raise SetupError("模型服务限流或额度不足，请稍后重试。") from None
-            raise SetupError("服务拒绝请求，请核对模型名称和接口配置。") from None
+            raise service_error(exc.response) from None
         except httpx.HTTPError:
             raise SetupError("无法连接 OpenAI，请检查网络。") from None
         except (ValueError, TypeError, LookupError, StopIteration, UnicodeError):

@@ -15,9 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from .checks import diagnosis, patrol
 from .corrections import Journal, effective
+from .models import catalog
 from .planner import Planner
 from .review import Reviewer
-from .settings import LIMIT, Control, SetupError, Start, Stop
+from .settings import LIMIT, Control, ListModels, SetupError, Start, Stop
 
 
 class Intent(BaseModel):
@@ -31,7 +32,7 @@ class Intent(BaseModel):
     revision: int = Field(default=0, ge=0)
 
 
-command = TypeAdapter(Intent | Start | Stop)
+command = TypeAdapter(Intent | Start | Stop | ListModels)
 
 
 class Assistant:
@@ -83,6 +84,8 @@ class Assistant:
         return report
 
     def run(self, intent, control=None):
+        if isinstance(intent, ListModels):
+            return {"models": control.list_models(intent)}
         if isinstance(intent, (Start, Stop)):
             if isinstance(intent, Start):
                 control.start(intent, self.reserve)
@@ -96,6 +99,7 @@ class Assistant:
                 "survey": self.inspect(channels, changes),
                 "model": self.survey.model,
                 "indexed": self.survey.created.isoformat(),
+                "modelCatalog": catalog(),
                 "control": (control or Control()).status(self.paid_calls),
             }
         if intent.action == "patrol":
