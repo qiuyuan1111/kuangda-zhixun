@@ -193,7 +193,7 @@ onMounted(open)
         <i></i>{{!control.running ? '助手未启动' : control.provider==='rules' ? '本机规则' :
           'OpenAI · ' + control.model}}
       </span>
-      <small v-if="control.hasKey">本次服务剩余 {{control.remaining}} 次 API 调用</small>
+      <small v-if="control.hasKey">本机调用限额剩余 {{control.remaining}} 次</small>
       <div class="modes">
         <span v-for="item in actions" :key="item.id">{{item.label}}
           <b v-if="control.features[item.id] && control.hasKey && control.remaining>0" class="ai">AI</b>
@@ -201,7 +201,8 @@ onMounted(open)
         </span>
       </div>
     </div>
-    <AgentSettings v-if="setup && control" :current="control" @close="setup=false" @applied="appliedSettings"/>
+    <AgentSettings v-if="setup && control && info" :current="control" :catalog="info.modelCatalog"
+      @close="setup=false" @applied="appliedSettings"/>
     <div v-if="error" role="alert" class="notice">{{error}} <button @click="open">重新读取</button></div>
     <div class="busy" v-if="busy" role="status"><i/>{{busy}}</div>
     <template v-if="report">
