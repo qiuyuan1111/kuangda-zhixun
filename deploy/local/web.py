@@ -1,11 +1,10 @@
 """Loopback classroom gateway. No production users or video upload."""
 import json,mimetypes,threading,time,httpx,re
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from urllib.parse import urlsplit,parse_qs,unquote
+from urllib.parse import urlsplit,unquote
 from datetime import datetime,UTC,timedelta
-from pathlib import Path
 from settings import MODE,LIVE,COMPUTE
-from vision_link import cloud,version,digest
+from vision_link import cloud,version
 from academic_roster import AcademicCollection as RoomCollection
 class Component:
  def __init__(self,s):
@@ -29,12 +28,13 @@ class Component:
    return sorted([dict(ref=ref,preview=it['preview'],compute='ECS',at=it['frame']['captureTime'],room=val['room'],media=it['media'],n=i,session=it['frame']['sessionId']) for ref,val in data.items() if val.get('release')==version for i,it in enumerate(val['frames'])],key=lambda x:x['at'])
   def setup():
    index=archive()
-   dt=(s.started-timedelta(seconds=1)).astimezone(UTC).isoformat(timespec='seconds')
+   first=datetime.fromisoformat(index[0]['at']) if index else s.started
+   dt=(min(first,s.started)-timedelta(seconds=1)).astimezone(UTC).isoformat(timespec='seconds')
    end=(datetime.now(UTC)+timedelta(seconds=1)).isoformat(timespec='seconds')
    return dict(pictures=False,visionMode=MODE,rooms=rooms,start=dt,end=end,archive=index,active=list(vids),slot='S3',businessDate=s.day.isoformat())
   def details():
    with s.lock:
-    latest={k:dict(captureTime=v['at'],clip=v['ref'],mediaMs=v['media'],inferenceMs=v['elapsed']) for k,v in s.latest.items() if v.get('compute')==COMPUTE}
+    latest={k:dict(captureTime=v['at'],clip=v['ref'],mediaMs=v['media'],inferenceMs=v['elapsed'],batch=v['batch'],sample=v['n']) for k,v in s.latest.items() if v.get('compute')==COMPUTE}
    connected=(cloud.status=='connected' and (not LIVE or (cloud.proc is not None and cloud.proc.poll() is None)) and time.time()-cloud.last_ok<=65)
    state='connected' if connected else ('connecting' if cloud.status=='connecting' else 'offline')
    return dict(scope=getattr(s,"room_scope",None),roomCount=len(rooms),run=s.run,ready=s.units_ready,active=len(latest) if connected else 0,frames=len(archive()),date=s.day.isoformat(),classroom='KZ-TEN',
