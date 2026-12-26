@@ -24,6 +24,18 @@ public interface ReportRepository {
             Instant createdAt
     );
 
+    boolean claimPending(String reportId, Instant startedAt);
+
+    boolean completeSuccess(String reportId, Instant snapshotAt, String objectKey, String fileHash, Instant finishedAt);
+
+    boolean completeFailed(String reportId, String errorMessage, Instant finishedAt);
+
+    int resetStaleRunning(Instant startedBefore);
+
+    List<String> findPendingIds(int limit);
+
+    boolean hasSnapshot(String reportId);
+
     Optional<ReportIdempotency> findIdempotency(String callerId, String operation, String idempotencyKey);
 
     void insertIdempotency(
