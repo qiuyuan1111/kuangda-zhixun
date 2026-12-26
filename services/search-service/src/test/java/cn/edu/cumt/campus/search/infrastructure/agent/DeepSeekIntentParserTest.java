@@ -174,6 +174,56 @@ class DeepSeekIntentParserTest {
     }
 
     @Test
+    void studentAliasesAreNormalizedToCanonicalIdsAndDormCannotBeTargetBuilding() throws IOException {
+        AgentParseContext aliasContext = new AgentParseContext(
+                LocalDate.of(2026, 12, 17),
+                OffsetDateTime.of(2026, 12, 17, 8, 0, 0, 0, BEIJING),
+                List.of(new BuildingBrief("B1", "博学楼1号楼", "TEACHING"),
+                        new BuildingBrief("B2", "博学楼2号楼", "TEACHING"),
+                        new BuildingBrief("DORM-MEI", "梅苑学生公寓", "DORM")));
+        AtomicReference<String> body = new AtomicReference<>();
+        SearchProperties properties = propertiesFor(200, completion(
+                "{\"building\":\"博二\",\"startPlace\":\"梅二\",\"tide\":true,"
+                        + "\"ambiguousSlots\":[],\"invalidSlots\":[]}"));
+        server.removeContext("/chat/completions");
+        server.createContext("/chat/completions", exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] bytes = completion("{\"building\":\"博二\",\"startPlace\":\"梅二\",\"tide\":true,"
+                    + "\"ambiguousSlots\":[],\"invalidSlots\":[]}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+
+        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        ParsedIntent parsed = parser.parse("从梅二出发，去博二，附近有空教室吗？", aliasContext);
+
+        JsonNode request = objectMapper.readTree(body.get());
+        String systemPrompt = request.path("messages").get(0).path("content").asText();
+        assertTrue(systemPrompt.contains("梅苑学生公寓"));
+        assertTrue(systemPrompt.contains("博一/博二"));
+        assertEquals("B2", parsed.building());
+        assertEquals("DORM-MEI", parsed.startPlace());
+        assertTrue(parsed.tide());
+        assertTrue(parsed.invalidSlots().isEmpty());
+
+        server.removeContext("/chat/completions");
+        server.createContext("/chat/completions", exchange -> {
+            byte[] bytes = completion("{\"building\":\"梅一\",\"startPlace\":null,\"tide\":true,"
+                    + "\"ambiguousSlots\":[],\"invalidSlots\":[]}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        ParsedIntent dormAsTarget = parser.parse("去梅一附近", aliasContext);
+        assertNull(dormAsTarget.building(), "宿舍不能作为目标教学楼");
+        assertTrue(dormAsTarget.invalidSlots().contains(
+                cn.edu.cumt.campus.search.domain.model.agent.SlotName.BUILDING));
+    }
+
+    @Test
     void nonJsonModelContentMapsToIntentParserUnavailable() throws IOException {
         SearchProperties properties = propertiesFor(200, completion("not a json object"));
         DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);

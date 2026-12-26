@@ -33,10 +33,12 @@ import cn.edu.cumt.campus.search.domain.port.AgentAuditPort;
 import cn.edu.cumt.campus.search.domain.port.IntentParserPort;
 import cn.edu.cumt.campus.search.domain.port.ResourceQueryPort;
 import cn.edu.cumt.campus.search.infrastructure.cache.InMemoryProjectionCacheFactory;
+import cn.edu.cumt.campus.search.infrastructure.agent.DeterministicIntentParser;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -643,6 +645,32 @@ class AgentChatServiceTest {
     }
 
     @Test
+    void studentDormAndBoAliasesResolveToCanonicalIdsInTideFlow() {
+        service.close();
+        List<BuildingBrief> aliasBuildings = List.of(
+                new BuildingBrief("B1", "博学楼1号楼", "TEACHING"),
+                new BuildingBrief("B2", "博学楼2号楼", "TEACHING"),
+                new BuildingBrief("DORM-MEI", "梅苑学生公寓", "DORM"));
+        when(resourceQuery.listBuildings(TRACE)).thenReturn(aliasBuildings);
+        service = new AgentChatService(new DeterministicIntentParser(), resourceQuery, candidateQueryService,
+                nearbySearchService, properties, audits::add, new InMemoryProjectionCacheFactory());
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(new NearbyBuilding("B2", "博学楼2号楼", 8, 4, "MATRIX")),
+                List.of(nearbyItem("B2-305", "B2", 7, null, null, "HIGH")), List.of()));
+
+        List<AgentStreamEvent> events = service.chat(
+                new AgentChatCommand("从梅一出发，去博二，附近有空教室吗？", null, "k-alias"), OPERATOR, TRACE);
+
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.TIDE, AgentEventName.DONE), names(events));
+        AgentTidePayload tide = (AgentTidePayload) events.get(2).payload();
+        assertEquals(List.of("B2"), tide.targetBuildings().stream().map(NearbyBuilding::buildingId).toList());
+        ArgumentCaptor<NearbyQuery> queryCaptor = ArgumentCaptor.forClass(NearbyQuery.class);
+        verify(nearbySearchService).query(queryCaptor.capture(), eq(TRACE));
+        assertEquals("DORM-MEI", queryCaptor.getValue().fromBuilding());
+    }
+
+    @Test
     void slotOutsideOpeningRuleMappingFallsBackAndDropsSlotFromKeep() {
         when(resourceQuery.getOpeningSlotMapping(TRACE)).thenReturn(OpeningSlotMapping.defaults());
         when(intentParser.parse(anyString(), any())).thenReturn(intent(TOMORROW, "S11", "J1", 5));
@@ -969,7 +997,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void tideMissingStartPlaceClarifiesWithSelectorHint() {
+    void tideMissingStartPlaceClarifiesWithDormAliasHint() {
         when(intentParser.parse(anyString(), any())).thenReturn(tideIntent(null, null, null, null, null, null));
 
         List<AgentStreamEvent> events = service.chat(
@@ -977,8 +1005,8 @@ class AgentChatServiceTest {
 
         AgentClarifyPayload clarify = (AgentClarifyPayload) events.get(1).payload();
         assertEquals(List.of(SlotName.START_PLACE), clarify.missingSlots());
-        assertTrue(clarify.question().contains("上方选择区域"));
-        assertTrue(clarify.question().contains("J1"));
+        assertTrue(clarify.question().contains("梅一/梅二/梅苑"));
+        assertTrue(clarify.question().contains("梅苑学生公寓"));
         verifyNoInteractions(nearbySearchService);
     }
 

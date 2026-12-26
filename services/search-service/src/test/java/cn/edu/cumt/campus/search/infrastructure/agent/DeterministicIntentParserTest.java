@@ -66,6 +66,40 @@ class DeterministicIntentParserTest {
     }
 
     @Test
+    void studentAliasesMapToCanonicalBuildingIdsAndDormIsStartOnly() {
+        AgentParseContext aliasContext = new AgentParseContext(context.today(), context.now(), List.of(
+                new BuildingBrief("B1", "博学楼1号楼", "TEACHING"),
+                new BuildingBrief("B2", "博学楼2号楼", "TEACHING"),
+                new BuildingBrief("B5", "博学楼5号楼", "TEACHING"),
+                new BuildingBrief("DORM-MEI", "梅苑学生公寓", "DORM"),
+                new BuildingBrief("DORM-TAO", "桃苑学生公寓", "DORM")));
+
+        ParsedIntent meiToBo = parser.parse("从梅一出发，去博二，附近有空教室吗？", aliasContext);
+        assertEquals("DORM-MEI", meiToBo.startPlace());
+        assertEquals("B2", meiToBo.building());
+        assertTrue(meiToBo.tide());
+        assertTrue(meiToBo.ambiguousSlots().isEmpty());
+        assertTrue(meiToBo.invalidSlots().isEmpty());
+
+        ParsedIntent bareMei = parser.parse("梅二附近有空教室吗？", aliasContext);
+        assertEquals("DORM-MEI", bareMei.startPlace(), "梅一/梅二/梅都映射到梅苑学生公寓");
+        assertNull(bareMei.building(), "宿舍不得被识别为目标教学楼");
+        assertTrue(bareMei.tide());
+
+        ParsedIntent taoToBo = parser.parse("从桃苑出发去博五", aliasContext);
+        assertEquals("DORM-TAO", taoToBo.startPlace());
+        assertEquals("B5", taoToBo.building());
+
+        ParsedIntent boToBo = parser.parse("从博一出发，去博二", aliasContext);
+        assertEquals("B1", boToBo.startPlace());
+        assertEquals("B2", boToBo.building());
+
+        ParsedIntent unknownBo = parser.parse("去博六附近", aliasContext);
+        assertNull(unknownBo.building());
+        assertTrue(unknownBo.invalidSlots().contains(SlotName.BUILDING));
+    }
+
+    @Test
     void afternoonAndEveningArrivalHoursAreConvertedTo24HourClock() {
         ParsedIntent afternoon = parser.parse("明天下午3点到教1楼", context);
         assertEquals(15, afternoon.arriveAt().getHour());

@@ -635,9 +635,9 @@ public class AgentChatService {
         return switch (name) {
             case DATE -> "你想查询哪一天的教室？请说明今天、明天或具体日期（如 2026-12-18）。";
             case SLOT -> "你想查询哪一节时段的教室？请给出 S1~S12 中的一个，例如 S3。";
-            case BUILDING -> "你想查询哪栋教学楼的教室？请给出楼栋编号，例如 J1。";
+            case BUILDING -> "你想查询哪栋教学楼的教室？可直接说“博二”（博学楼2号楼）等简称或楼栋编号。";
             case MIN_FREE -> "你至少需要多少个可推荐空座？请给出一个数字（0~200）。";
-            case START_PLACE -> "你现在从哪里出发？可在上方选择区域选择，或提供具体楼栋名称/编号（如 J1）。";
+            case START_PLACE -> "你现在从哪里出发？可直接说“梅一/梅二/梅苑”（均按梅苑学生公寓）或宿舍楼名称。";
             case ARRIVE_AT -> "你期望什么时候到达？请给出具体时刻，例如 10:00。";
             case SAME_BUILDING_ONLY -> "是否只考虑本楼的教室？请回答是或否。";
             case WALK_LIMIT -> "可接受的步行上限是多少分钟？请给出 1~30 的数字。";
