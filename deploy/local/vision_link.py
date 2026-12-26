@@ -5,15 +5,14 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from pathlib import Path
 
 from monitor.remote import (
     DEFAULT_WORKER_VERSION,
     RemoteVision,
-    RemoteWorker as _BaseWorker,
 )
-
+from monitor.remote import RemoteWorker as _BaseWorker
 from settings import REMOTE, identity
+from timeline import SharedRemote
 
 version = DEFAULT_WORKER_VERSION
 
@@ -51,7 +50,7 @@ class Vision:
 
     def _connect(self) -> RemoteVision:
         if self._remote is None:
-            self._remote = RemoteVision(
+            self._remote = SharedRemote(
                 bindings=REMOTE / "bindings.json",
                 endpoint=REMOTE / "endpoint.json",
                 host_key=REMOTE / "host.pub",
@@ -85,12 +84,29 @@ class Vision:
                 self.retry = time.monotonic() + 9
                 raise
 
+    def latest(self, after):
+        with self.lock:
+            try:
+                health = self.ask("health")
+                if health.get("timeline") != 1:
+                    raise RuntimeError("云端尚未支持共享采样，请核对服务版本")
+                result = self._connect().latest(after)
+                if result:
+                    _, batch = result
+                    self.last_infer = max(x[1]["captured"] for x in batch.values())
+                    self.seq += 1
+                self.provisioned = True
+                return result
+            except Exception:
+                self.close()
+                raise
+
     def infer(self, ref: str, n: int):
         with self.lock:
             if time.monotonic() < self.retry:
                 raise ConnectionError("识别服务离线")
             try:
-                sample, raw = self._connect().infer(ref, n)
+                sample, raw = self._connect().archived(ref, n)
                 self.status = "connected"
                 self.last_ok = time.time()
                 self.last_infer = raw["captured"]

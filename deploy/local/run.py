@@ -116,21 +116,20 @@ def compose_down(*, volumes: bool = False) -> None:
 
 
 def cloud_health() -> None:
-    command = [
-        sys.executable,
-        "-m",
-        "monitor.remote",
-        "--bindings",
-        str(REMOTE / "bindings.json"),
-        "--endpoint",
-        str(REMOTE / "endpoint.json"),
-        "--host-key",
-        str(REMOTE / "host.pub"),
-        "--health",
-    ]
-    result = sp.run(command, cwd=ROOT / "services" / "monitor-service", check=False)
-    if result.returncode:
-        raise RuntimeError("云端识别健康检查失败；请核对 remote/endpoint.json、host.pub 与 SSH 私钥授权。")
+    sys.path.insert(0, str(ROOT / "services" / "monitor-service"))
+    try:
+        from vision_link import Vision
+    finally:
+        sys.path.pop(0)
+    provider = Vision()
+    try:
+        health = provider.ask("health")
+    except Exception as exc:
+        raise RuntimeError("云端识别健康检查失败，请核对服务地址、主机公钥和个人 SSH 授权。") from exc
+    finally:
+        provider.close()
+    if health.get("timeline") != 1:
+        raise RuntimeError("当前识别网关不支持十路共享采样，请联系 B 负责人核对版本。")
 
 
 def build() -> None:
