@@ -41,4 +41,7 @@ if [ -n "$github_output" ]; then
   else
     echo "frontend=false" >> "$github_output"
   fi
+  if grep -q '^deploy/local/' "$code_files"; then
+    echo "local=true" >> "$github_output"
+  fi
 fi

@@ -25,12 +25,12 @@
 
 Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 
-- `POST /api/v1/governance/reports`（IF-E-07a）：仅 `GOVERNANCE_ADMIN`；支持结构化 `from/to/roomId` 或自然语言 `prompt`（解析 ISO 日期与 `roomId=`/`教室` 标识；无法解析或无范围返回 `400/40001`）；校验 `from<=to`，同 `Idempotency-Key` 同请求重放原报告、异请求 `409/40901`。
+- `POST /api/v1/governance/reports`（IF-E-07a）：仅 `GOVERNANCE_ADMIN`；支持结构化 `from/to/roomId` 或自然语言 `prompt`（解析 ISO 日期与 `roomId=`/`教室` 标识；无法解析或无范围返回 `400/40001`）；校验 `from<=to`，同 `Idempotency-Key` 同请求重放原结果、异请求 `409/40901`。生产默认异步（`campus.governance.report.async-enabled=true`）：校验通过后落库 `PENDING` 并返回 `PENDING`，由 `ReportTaskWorker` 在有界 `reportExecutor` 中 CAS 领取（`PENDING→RUNNING`）、生成快照与 DOCX、写私有存储并更新为 `SUCCESS/FAILED`，失败记录脱敏 `error_message`；定时恢复扫描重新调度 `PENDING` 并回收超时 `RUNNING`。测试/兼容模式可设 `async-enabled=false` 保持同步返回 `SUCCESS`。
 - 统计口径：按范围（`feedback_ticket.created_at` / `health_event.occurred_at`）与 `roomId` 过滤，统计工单总数/按状态/按类型/已修复数、健康事件总数/按状态/按来源/按类型；保存 `report_snapshot`（statistics、source_records、missing_data_notes、snapshot_hash）。
 - 缺失数据：范围内无工单或无健康事件时，快照 `missing_data_notes` 与 DOCX 均明确写“无记录（所选范围内无…数据）”，不编造数据。
-- DOCX 导出：`ReportDocxExporter` 用 ZIP/OOXML 生成含标题、报告编号、统计范围、工单与健康事件统计、缺失说明、数据来源与生成时间的 `.docx`，写入本地存储目录并记录 `object_key/file_hash`（SHA-256）。
-- `GET /api/v1/governance/reports/{id}`（IF-E-07b）：仅报告 requester 本人可读，返回 `reportId/status/createdAt`。
-- 契约对齐说明：冻结契约未定义下载 HTTP 路径且未接入 OBS，当前响应不返回可选 `downloadUrl`，DOCX 生成服务与文件哈希已落库；下载接口/私有桶短期链接待组长确认。当前在请求内同步生成并返回 `SUCCESS`，后续可替换异步 worker。
+- DOCX 导出：`ReportDocxExporter` 用 ZIP/OOXML 生成含标题、报告编号、统计范围、工单与健康事件统计、缺失说明、数据来源与生成时间的 `.docx`；`ReportFileStorage` 抽象支持 `local` 私有目录（默认）与 `obs` 私有桶（禁止公开桶/公开对象），写入记录 `object_key/file_hash`（SHA-256）。
+- `GET /api/v1/governance/reports/{id}`（IF-E-07b）：仅报告 requester 本人可读，返回 `reportId/status/createdAt`；`SUCCESS` 时返回短期授权下载链接 `downloadUrl`（`expires` + HMAC-SHA256 `signature`，默认 5 分钟，密钥仅环境注入），其他状态不返回。
+- `GET /api/v1/governance/reports/{id}/download?expires=&signature=`（IF-E-07c，组长 2026-12-25 授权新增）：需同时携带同一请求人的 `GOVERNANCE_ADMIN` Bearer 令牌与有效签名；下载时再次鉴权，校验签名/过期/任务归属/成功状态，读取私有存储并校验 SHA-256 后以 `application/vnd.openxmlformats-officedocument.wordprocessingml.document` 流返回（`Content-Disposition: attachment`、`Cache-Control: no-store`）；未认证 401、参数缺失 400、越权/篡改/过期 403、任务不存在 404、未成功 409。
 ## 已实现切片（US-E-006 / TASK-71279129）
 
 健康事件落库、去重合并与查询追踪（Issue #340）：
@@ -38,7 +38,8 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - `HealthDiagnosisService.recordSignal(HealthSignal)`：接收 A `health.notice` / B `monitor.invalid` 语义的异常与恢复信号（来源、类型、作用域键、JSON 作用域、房间、严重度、发生/最后有效/恢复时间校验）；同一 `sourceModule + healthType + scopeKey` 的 `OPEN` 事件再次上报时合并更新原事件并追加 `DEDUP_MERGE` 日志（不新增事件）；恢复信号（`healthType=RECOVERED` 或带 `recoveredAt`）将匹配的 `OPEN` 事件置为 `RECOVERED` 并写 `RECOVER` 日志；恢复后再次异常上报创建新事件。
 - `GET /api/v1/governance/health-events`（E-API-20）：`GOVERNANCE_ADMIN` 分页筛选（`page/pageSize/roomId/status`），返回 `items[eventId,sourceModule,healthType,status,occurredAt,detectedAt]`、`page`、`pageSize`、`total`。
 - `GET /api/v1/governance/health-events/{eventId}`（E-API-21）：返回事件 `eventId/healthType/status` 与日志 `logs[action,occurredAt,evidence]`，证据为 JSON 对象。
-- `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；Kafka 消费/定时巡检调度器与 A/B 实际信号接入待联调配置。
+- `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；并支持 `campus.governance.health.stale-thresholds` 按故障类别/来源覆盖阈值。
+- Kafka 消费（`HealthEventMessageListener`，`campus.governance.health.kafka-enabled=true` 开启）：消费 A `campus.health.notice.v1`（health.notice）与 B `campus.monitor.invalid.v1`（monitor.invalid），映射为 `HealthSignal` 写入健康事件（含恢复信号），通过 `inbox_event` 按 `consumerGroup+sourceModule+eventId` 去重；未开启/无 Kafka 时测试与本地可继续使用内部 `recordSignal`。定时巡检调度器仍需 A/B 业务健康查询接口（当前冻结契约未定义），待联调补充。
 ## 已实现切片（US-E-003 / TASK-71279120）
 
 管理员工单受理与状态流转（Issue #328），要求 `GOVERNANCE_ADMIN` 角色：
@@ -50,7 +51,7 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - `POST /api/v1/governance/tickets/{ticketNo}/repair`（E-API-12）：仅解除指定故障项；全部活动故障清零才解除 `seat_restriction` 限制，并写 `outbox_event`；不改写 B 观测。
 - `POST /api/v1/governance/tickets/{ticketNo}/layout-mapping`（E-API-16）：保留工单原布局/位置；可靠映射写 `CONFIRMED` 并记录 `new_pos_id`，不可靠映射写 `PENDING` 且工单标记 `MANUAL_REVIEW`。
 - 所有写接口校验 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）与版本乐观锁（`409/40901`）；参数错误 `400/40001`、不存在 `404/40401`、非管理员 `403/40301`、未认证 `401/40101`。
-- 本切片不包含 `close/handover`（US-E-004）、`restrictions` 对外接口（US-E-005）及外部维修回传（IF-E-06）；测试使用 H2 兼容 schema 与 `test-governance-admin-token` 占位令牌，真实 MySQL/outbox 投递/联调尚未验证。
+- 本切片不包含 `close/handover`（US-E-004）、`restrictions` 对外接口（US-E-005）；外部维修接口 IF-E-05/IF-E-06 见后续切片；测试使用 H2 兼容 schema 与 `test-governance-admin-token` 占位令牌，真实 MySQL/outbox 投递/联调尚未验证。
 ## 已实现切片（IF-E-02）
 
 `GET /api/v1/governance/feedbacks/mine`（`TASK-71279117` / Issue #323）：
@@ -69,7 +70,7 @@ C/D 推荐限制同步快照（Issue #336）：
 - 仅返回 `restricted=true` 的生效限制，已解除限制不返回；`items=[]` 表示已确认无生效限制。
 - 快照水位读取 `restriction_snapshot_state`，与核实（`verify`）和修复（`repair`）同事务递增；无快照水位记录时返回 `503/50301`，不得将未知视作无故障。
 - `restriction.changed` outbox 载荷的 `snapshotVersion` 与快照接口水位一致；核实/修复仍由既有管理员工单接口完成。
-- 本切片不包含 IF-E-05/IF-E-06 外部维修授权查询与维修回传（工作区详细设计注明 IF-E-06 可选、首版可延期），待后续任务/联调确认；测试占位新增 `test-service-c-token`/`test-service-d-token` 仅用于测试配置。
+- 外部维修接口 IF-E-05/IF-E-06 已由后续切片补齐（见下方“外部维修接口”）；测试占位新增 `test-service-c-token`/`test-service-d-token` 仅用于测试配置。
 
 ## 已实现切片（US-E-004 / TASK-71279123）
 
@@ -79,6 +80,23 @@ C/D 推荐限制同步快照（Issue #336）：
 - `POST /api/v1/governance/tickets/{ticketNo}/handover`（E-API-14）：`GOVERNANCE_ADMIN` 登记公告错误人工移交，校验 `noticeVersion <= 36`、`date`（LocalDate）、`slot`、`evidence`，写入 `ticket_transfer`（按原工单唯一，保留教室/日期节次/原公告版本/核实依据，`expected_ticket_version` 记录移交时期望工单版本）；重复移交复用同一条 `PENDING` 移交记录（锁定工单与移交记录并按移交版本乐观更新），已 `COMPLETED` 后再次移交返回 `409/40901`。
 - `POST /api/v1/governance/tickets/{ticketNo}/handover-receipt`（E-API-15）：仅 `SERVICE_A` 回执，锁定工单与移交记录，校验请求版本与工单当前版本及移交期望版本一致，登记 `receiverId/receivedAt/conclusion/newNoticeVersion`，移交状态置为 `COMPLETED`（更新时原子校验移交版本与工单期望版本）；版本冲突返回 `409/40901` 且不覆盖、不写成功审计。
 - 写接口均支持 `Idempotency-Key`（同键同请求重放、同键异请求 `409/40901`）；本切片不实际调用 A 服务 HTTP，A-API-23 联调在跨模块集成阶段验证；测试占位新增 `test-service-a-token`（`SERVICE_A`）仅用于 `application-test.yml`。
+
+## 已实现切片（US-E-008 / TASK-71279134、TASK-71279135）
+
+同座位重复反馈关联与布局版本隔离（Issue 待关联，FR-E-007 / TC-E-011）：
+
+- 识别规则（TASK-71279134 交付口径）：仅当两条工单满足 **同一教室 `room_id` + 同一布局版本 `layout_version` + 同一内部位置 `pos_id` + 同一问题类型 `problem_type`**，且 `created_at` 相差不超过可配置时间窗 `campus.governance.relation-window`（默认 `24h`，环境变量 `GOVERNANCE_RELATION_WINDOW`）时，才建立 `ticket_relation` 候选关联；跨布局版本、不同位置、不同教室、不同问题类型一律不关联，绝不自动合并或删除原工单。时间窗为可配置参数，调整需在变更记录中说明。
+- `GET /api/v1/governance/tickets/{ticketNo}/relations`（E-API-17，仅 `GOVERNANCE_ADMIN`）：按上述规则计算并在同一事务内幂等补齐 `PENDING` 关联（工单号按字典序 `ticket_no < related_ticket_no` 规范化，`relation_type=SAME_SEAT_SAME_TYPE`），返回 `items[{relationId, relatedTicketNo, status}]`，重复查询不重复写入；工单不存在返回 `404/40401`。
+- `POST /api/v1/governance/relations/{relationId}/decision`（E-API-18，仅 `GOVERNANCE_ADMIN`，必填 `Idempotency-Key`）：`action=CONFIRM|REJECT` 将 `PENDING` 关联置为 `CONFIRMED|REJECTED`，记录 `operator_id/confirmed_at`，对关联双方工单写入 `RELATION_CONFIRMED`/`RELATION_REJECTED` 审计（含操作人、时间、结论与关联快照）；仅 `PENDING` 可处置，重复处置或同键异请求返回 `409/40901`，同键同请求重放原结果；不修改或删除任何工单。
+- 已知口径：V0.2 冻结契约未给出时间窗数值，当前实现默认 `PT24H` 且可配置，如评审要求其他值仅需调整配置并记录变更。
+
+## 已实现切片（US-E-009 / TASK-71279137、TASK-71279138）
+
+故障与异常分类统计（FR-E-008 / TC-E-012）：
+
+- 聚合口径（TASK-71279137 交付口径）：`GET /api/v1/governance/statistics`（E-API-19，仅 `GOVERNANCE_ADMIN`）按 `groupBy` 聚合 `feedback_ticket`：`roomId -> room_id`、`type -> problem_type`、`status -> ticket_status`；可选 `roomId` 精确过滤；时间范围 `from`/`to` 为 ISO-8601 带时区 date-time，按 `created_at` 闭区间 `[from, to]` 过滤；`from > to`、非法枚举、缺 `groupBy` 或非法时间返回 `400/40001`；`items` 按 `key` 升序，`key` 取原始字段值（教室 ID、`DAMAGED/FACILITY/STATE_MISMATCH`、`PENDING/PROCESSING/MANUAL_REVIEW/REPAIRED/CLOSED`）。
+- 响应 `data[{snapshotAt, items[{key,count}]}]`，`snapshotAt` 为统计读取时刻（UTC ISO-8601）；统计在单个事务内完成分组计数并复核 `sum(count) == 明细总数`，不一致时返回 `500/50001` 而不输出错误统计（TASK-71279138 内置一致性校验）。
+- `TcE012AcceptanceTest` 对账：三种 `groupBy` 与过滤组合的统计结果逐项比对工单列表明细与源表 SQL 计数，一致率 100%。
 
 ## 配置与验证
 
@@ -90,3 +108,88 @@ mvn test
 ```
 
 测试使用 H2（MySQL 兼容模式）与本地 HTTP 桩，不连接真实 MySQL、A 服务或 CodeArts。真实 MySQL/Flyway、A/D 联调、限流与生产认证尚未验证。
+
+## 已实现切片（IF-E-05 / IF-E-06 外部维修接口）
+
+- `GET /open/v1/seat-conditions?roomId=&from=&to=`（IF-E-05，仅 `EXTERNAL` 角色且令牌 `allowed-rooms` 包含 `roomId`）：按 `seat_restriction_case` 已核实记录与时间区间返回座位完好状态时间线——已核实故障区间返回 `condition=FAULTY` 及授权 `conditionId`/`faultType`，管理员确认修复后返回 `condition=GOOD`（`conditionId/faultType=null`）；没有核实记录不推断 `GOOD`（结果为空）；`seatLabel` 通过 A `IF-A-03` 布局行列映射生成（A 不可用时使用不可逆摘要标签），不返回内部 `posId`、工单号或学生信息；`from > to`/非法时间返回 `400/40001`，未授权教室返回 `403/40301`。
+- `POST /open/v1/seat-conditions/{conditionId}/repaired`（IF-E-06，仅授权 `EXTERNAL`，必填 `Idempotency-Key`）：校验 `conditionId` 存在且属于授权教室、`repairedAt >= verified_at`、工单未处于已修复状态；仅在 `ticket_audit_log` 记录 `EXTERNAL_REPAIR_REPORTED` 审计（含操作人、时间、结论/证据与快照）并写幂等记录，**不修改 `seat_restriction`/`seat_restriction_case`，不写 outbox，不直接解除限制**，须治理管理员核实后按既有 repair 流程解除；同键同请求重放原结果、同键异请求 `409/40901`、已修复/重复回传 `409/40901`。
+- 配置：`campus.governance.auth.tokens.<token>.allowed-rooms` 声明外部维修方可访问教室白名单（测试配置 `test-external-token` 授权 `B2-A302`）。
+
+## 事务性发件箱 Kafka 投递（IF-E-04 / restriction.changed）
+
+- `OutboxKafkaRelay`（`campus.governance.outbox.kafka-enabled=true` 开启，默认关闭）：定时轮询 `outbox_event` 中到期 `PENDING` 或租约过期的 `SENDING` 事件，使用 `SENDING + lease_token + 租约时间` CAS 认领后通过 `KafkaTemplate<String,String>` 投递给 `campus.restriction.changed.v1`（key 为 `aggregateKey`，payload 为完整事件信封，broker 确认后标记 `PUBLISHED` 并写 `published_at`）；发送失败按指数退避递增 `retry_count`/`next_retry_at` 并记录 `last_error`，达到 `max-retries` 转 `FAILED`；外部 Kafka I/O 不持有数据库事务。
+- 配置：`KAFKA_BOOTSTRAP_SERVERS`（默认 `127.0.0.1:9092`）、`GOVERNANCE_OUTBOX_KAFKA_ENABLED`、`GOVERNANCE_OUTBOX_POLL_INTERVAL_MS`（默认 1000，满足 3 秒同步窗口）、`GOVERNANCE_OUTBOX_BATCH_SIZE`、`GOVERNANCE_OUTBOX_CLAIM_LEASE_SECONDS`、`GOVERNANCE_OUTBOX_MAX_RETRIES`。
+
+## 独立部署与运维说明（TN-E-012）
+
+治理服务可独立部署：源码位于 `services/governance-service/`，数据库迁移位于 `database/governance/migration/`（共 10 个版本，其中 `V20261225_010__add_ticket_query_indexes.sql` 为 E-API-08 列表排序与 E-API-19 类型统计新增查询索引，不改动已有迁移/字段/约束）。运行时依赖 MySQL 8.0（`campus_governance` 库）与 Java 21 JRE，无需 A/B/C/D 服务即可启动（反馈资格核验通过 `RESOURCE_BASE_URL` 调用 A IF-A-02，未配置/不可达时返回 `503/50301`）。
+
+部署步骤（在干净目录验证）：
+
+```bash
+# 1. 准备空的独立数据库并执行迁移 SQL（生产可由 Flyway 执行；当前版本 FLYWAY_ENABLED=false 仅表示由 DBA 预建）
+mysql -h <MYSQL_HOST> -P <PORT> -u <ADMIN_USER> -p -e "CREATE DATABASE campus_governance CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;"
+for f in database/governance/migration/V*.sql; do mysql -h <MYSQL_HOST> -P <PORT> -u <ADMIN_USER> -p campus_governance < "$f"; done
+
+# 2. 构建与启动（密钥仅通过环境变量提供，不写入仓库）
+cd services/governance-service
+mvn -DskipTests package
+JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.jar
+```
+
+必需环境变量与配置清单：
+
+| 配置项 / 环境变量 | 说明 | 默认 |
+|---|---|---|
+| `SERVER_ADDRESS` / `SERVER_PORT` | 监听地址与端口 | `0.0.0.0` / `8085` |
+| `MYSQL_HOST` / `MYSQL_PORT` | 独立治理库 MySQL 地址 | `127.0.0.1` / `3306` |
+| `GOVERNANCE_DB_NAME` / `GOVERNANCE_DB_USER` / `GOVERNANCE_DB_PASSWORD` | 独立治理库库名与专用账号（只连 `campus_governance`） | `campus_governance` / `svc_governance_app` / 空 |
+| `GOVERNANCE_FEEDBACK_CONTEXT_KEY` | 与模块 D 联合评审的 32 字节 Base64 AES-256-GCM 上下文密钥 | 空 |
+| `GOVERNANCE_SERVICE_TOKEN` | 调用 A `IF-A-02` 的服务令牌 | 空 |
+| `RESOURCE_BASE_URL` / `RESOURCE_ELIGIBILITY_BUDGET_MS` | A 服务地址与资格核验总预算 | `http://127.0.0.1:8081` / `1000` |
+| `GOVERNANCE_RELATION_WINDOW` | 同座位重复反馈关联时间窗（ISO-8601 时长） | `24h` |
+| `GOVERNANCE_HEALTH_STALE_SECONDS` | 健康超时停更阈值 T（秒） | `90` |
+| `KAFKA_BOOTSTRAP_SERVERS` | Kafka 地址（Outbox 投递/健康事件消费） | `127.0.0.1:9092` |
+| `GOVERNANCE_OUTBOX_KAFKA_ENABLED` / `GOVERNANCE_HEALTH_KAFKA_ENABLED` | 开启 restriction.changed Outbox 投递中继 / A、B 健康事件 Kafka 消费 | `false` |
+| `GOVERNANCE_KAFKA_GROUP_ID` | 健康事件消费组 | `campus-e-governance-v1` |
+| `GOVERNANCE_HEALTH_NOTICE_TOPIC` / `GOVERNANCE_MONITOR_INVALID_TOPIC` | 健康事件订阅 Topic | `campus.health.notice.v1` / `campus.monitor.invalid.v1` |
+| `campus.governance.health.stale-thresholds` | 按故障类别/来源覆盖 T 的规则表（配置新增，无需改代码） | 空 |
+| `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换）；`EXTERNAL` 令牌可配 `allowed-rooms` | 空 |
+| `campus.governance.report.template` / `template-version` | Word 报告模板资源位置与版本标识（新增模板仅需新增资源并改配置） | `classpath:report-templates/default-v1.txt` / `V1` |
+| `GOVERNANCE_REPORT_STORAGE_TYPE` / `GOVERNANCE_REPORT_STORAGE_DIR` | 报告存储类型 `local`/`obs` 与本地私有目录 | `local` / `target/reports` |
+| `GOVERNANCE_REPORT_ASYNC_ENABLED` | 报告异步 worker 开关（默认开启；测试/兼容可关闭为同步） | `true` |
+| `GOVERNANCE_REPORT_RECOVERY_INTERVAL_MS` / `GOVERNANCE_REPORT_RUNNING_STALE` | 恢复扫描间隔与 `RUNNING` 超时回收阈值 | `5000` / `10m` |
+| `GOVERNANCE_REPORT_DOWNLOAD_TTL` / `GOVERNANCE_REPORT_DOWNLOAD_SECRET` | 短期下载链接有效期与 HMAC 密钥（仅环境注入；未配置时启动生成临时随机密钥并告警） | `5m` / 空 |
+| `GOVERNANCE_REPORT_DOWNLOAD_BASE_URL` | 下载链接外部基准地址（空则返回相对路径） | 空 |
+| `GOVERNANCE_REPORT_OBS_ENDPOINT` / `GOVERNANCE_REPORT_OBS_BUCKET` / `GOVERNANCE_REPORT_OBS_ACCESS_KEY` / `GOVERNANCE_REPORT_OBS_SECRET_KEY` | OBS 私有桶模式必填项（`storage-type=obs`，仅环境注入；禁止写入仓库/日志） | 空 |
+| `GOVERNANCE_REPORT_OBS_CONNECTION_TIMEOUT_MS` / `GOVERNANCE_REPORT_OBS_SOCKET_TIMEOUT_MS` | OBS 客户端连接/读取超时 | `3000` / `10000` |
+
+独立部署复现步骤与检查项（`tools/nfr/e012_deploy_check.py` 可自动执行并输出 `tn-e-012.json`）：
+
+1. 新建独立 MySQL 库并按版本顺序执行 `database/governance/migration/*.sql`，确认 10 个迁移文件全部成功；
+2. 以独立端口启动构建产物 JAR，`GET /actuator/health` 返回 `UP`；
+3. 使用治理管理员/学生/服务令牌验证关键接口：`/api/v1/governance/tickets`、`/api/v1/governance/tickets/{ticketNo}`、`/api/v1/governance/statistics`、`/api/v1/governance/health-events`、`/api/v1/governance/feedbacks/mine`；
+4. 核对源码/迁移/README 部署清单齐套，记录 JAR SHA-256 与迁移清单归档（`tn-e-012.json`）。
+
+已知运维边界：报告默认由进程内有界 `reportExecutor` 异步 worker 生成（任务状态与恢复扫描持久化在 `report_task`，未引入独立 MQ 消费者）；OBS 私有桶适配器已实现并通过模拟客户端单测，但本机无云 AK/SK 未连接真实桶，本地隔离验证使用私有目录存储；生产需注入 OBS/下载签名密钥并确保桶私有；持久化依赖真实 MySQL 主从/备份策略（由部署平台负责）；Kafka Outbox 投递中继（`OutboxKafkaRelay`，默认关闭）与健康事件 Kafka 消费（`HealthEventMessageListener`，默认关闭）已实现，生产按环境变量开启；统一认证解析尚未在本服务内实现，部署时需按架构设计对接。
+
+## NFR 验证工具与证据（TN-E-001 ~ TN-E-012）
+
+`tools/nfr/` 提供可重复执行的 NFR 验证脚本（不参与 `mvn test`，避免长时间压测进入常规质量门禁）：
+
+| 测试 | 工具/用例 | 说明 |
+|---|---|---|
+| TN-E-001 | `tools/nfr/E001LoadTest.mjs` + `seed_tickets.py` + `eligibility_stub.py` | 10000 工单基数、500 并发虚拟用户、10 分钟首轮独立压测（平均 10s 思考时间抖动、15s 爬坡、前 30s 预热不计）；混比 50% 列表/20% 详情/15% 本人列表/5% 分类统计/10% 反馈提交，列表按典型分页分布；输出 `tn-e-001-report.json` 与逐秒原始统计 CSV；二期 30000 QPS 联合混合压测（含十路视频）随 P1 十路就绪后执行 |
+| TN-E-002 | `NfrE002DiagnosisAccuracyTest` | 正常/超时/五类故障 70 样本，分类准确率 100% ≥ 95%，输出混淆矩阵 `tn-e-002.json` |
+| TN-E-003 | `NfrE003DetectionLatencyTest` | 四类故障各重复 3 次，故障发生至健康事件生成最大耗时 ≤ 10s，输出 `tn-e-003.json` |
+| TN-E-004 | `NfrE004RestrictionSyncLatencyTest` | 核实生效/修复解除至 C/D 限制快照可见耗时 ≤ 3s，快照水位与 outbox 一致，输出 `tn-e-004.json` |
+| TN-E-005 | `NfrE005ReportPerformanceTest` + `tools/nfr/e005_e006_real_check.py` | 1000 工单 + 1000 健康事件重复导出 5 次，每次 ≤ 10s；输出 `tn-e-005*.json` |
+| TN-E-006 | `NfrE006ReportCorrectnessTest` + `tools/nfr/e005_e006_real_check.py` | 打开 DOCX 逐项对账源表，一致率 100%，空范围显式“无记录”不编造；输出 `tn-e-006*.json` |
+| TN-E-007 | `NfrE007ReliabilityTest` + `tools/nfr/e007_restart_drill.mjs` | 重复/并发同键幂等、零脏重复；真实停服重启后已确认工单零丢失、重启后同键重放仍返回原工单；输出 `tn-e-007*.json` |
+| TN-E-008 | `NfrE008SecurityAcceptanceTest` | 33 项跨账号/角色/对象级越权用例，拦截率 100%；输出 `tn-e-008.json` |
+| TN-E-009 | `NfrE009AuditTraceabilityTest` | 受理→核实→暂停推荐→修复→关闭 + 诊断/恢复全链路审计字段完整率 100%；输出 `tn-e-009.json` |
+| TN-E-010 | `NfrE010ExtensibilityTest` | 仅通过配置/模板资源新增故障类别 `POWER_FAILURE`、超时规则（30s）与新 Word 模板 V2，核心代码零修改；输出 `tn-e-010.json` |
+| TN-E-011 | `NfrE011LoadIsolationTest` | 核心查询压测并行触发报告导出与健康诊断，核心查询 P95 远低于 300ms SLO、成功率 100%；输出 `tn-e-011.json` |
+| TN-E-012 | `tools/nfr/e012_deploy_check.py` | 独立 MySQL 库 + 迁移 + JAR 部署复现清单检查；输出 `tn-e-012.json` |
+
+运行 `mvn test` 执行 TN-E-002~011 的自动化验收用例（证据目录可通过 `-Dnfr.evidence.dir=<path>` 指定）；TN-E-001/005/006/007/012 的真实进程/MySQL 复现脚本见 `tools/nfr/README.md`。

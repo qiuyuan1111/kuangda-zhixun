@@ -1,0 +1,301 @@
+package cn.edu.cumt.campus.governance.application;
+
+import cn.edu.cumt.campus.governance.domain.AdminTicket;
+import cn.edu.cumt.campus.governance.domain.ApiException;
+import cn.edu.cumt.campus.governance.domain.ErrorCode;
+import cn.edu.cumt.campus.governance.domain.RelationDecisionResult;
+import cn.edu.cumt.campus.governance.domain.RelationItem;
+import cn.edu.cumt.campus.governance.domain.RelationPage;
+import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
+import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
+import cn.edu.cumt.campus.governance.domain.TicketRelation;
+import cn.edu.cumt.campus.governance.domain.port.RelationRepository;
+import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
+import cn.edu.cumt.campus.governance.domain.port.TicketWorkflowRepository;
+import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+@Service
+public class RelationService {
+
+    private static final Logger log = LoggerFactory.getLogger(RelationService.class);
+    private static final String ADMIN_ROLE = "GOVERNANCE_ADMIN";
+    private static final String OPERATION = "POST:relations:decision";
+    private static final Set<String> DECISION_STATUSES = Set.of("CONFIRMED", "REJECTED");
+
+    private final StudentAuthenticator authenticator;
+    private final TicketWorkflowRepository ticketRepository;
+    private final RelationRepository relationRepository;
+    private final TransactionTemplate transactionTemplate;
+    private final ObjectMapper objectMapper;
+    private final Clock clock;
+    private final Duration relationWindow;
+
+    public RelationService(
+            StudentAuthenticator authenticator,
+            TicketWorkflowRepository ticketRepository,
+            RelationRepository relationRepository,
+            TransactionTemplate transactionTemplate,
+            ObjectMapper objectMapper,
+            Clock clock,
+            GovernanceProperties properties
+    ) {
+        this.authenticator = authenticator;
+        this.ticketRepository = ticketRepository;
+        this.relationRepository = relationRepository;
+        this.transactionTemplate = transactionTemplate;
+        this.objectMapper = objectMapper;
+        this.clock = clock;
+        this.relationWindow = properties.getRelationWindow();
+    }
+
+    public RelationPage getRelations(String authorization, String ticketNo, String traceId) {
+        requireAdmin(authorization);
+        requireText(ticketNo, 64);
+        RelationPage result = transactionTemplate.execute(status -> {
+            AdminTicket ticket = ticketRepository.findTicket(ticketNo)
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+            Instant now = now();
+            Instant from = ticket.createdAt().minus(relationWindow);
+            Instant to = ticket.createdAt().plus(relationWindow);
+            List<String> candidates = relationRepository.findCandidateTicketNos(
+                    ticketNo, ticket.roomId(), ticket.layoutVersion(), ticket.posId(),
+                    ticket.problemType(), from, to);
+            String reason = "同教室同布局版本同内部位置同类问题，创建时间相差不超过 " + relationWindow;
+            for (String candidate : candidates) {
+                String smaller = ticketNo.compareTo(candidate) < 0 ? ticketNo : candidate;
+                String larger = ticketNo.compareTo(candidate) < 0 ? candidate : ticketNo;
+                relationRepository.insertPendingIfAbsent(
+                        smaller, larger, "SAME_SEAT_SAME_TYPE", reason, now);
+            }
+            List<RelationItem> items = relationRepository.findRelationsForTicket(ticketNo).stream()
+                    .map(relation -> new RelationItem(
+                            String.valueOf(relation.relationId()),
+                            relation.otherTicketNo(ticketNo),
+                            relation.relationStatus()))
+                    .toList();
+            return new RelationPage(items);
+        });
+        log.info("event=ticket_relations route=/api/v1/governance/tickets/{ticketNo}/relations traceId={} status=200 code=0 outcome=SUCCESS",
+                traceId);
+        return result == null ? new RelationPage(List.of()) : result;
+    }
+
+    public RelationDecisionResult decide(
+            String authorization,
+            String idempotencyKey,
+            String relationIdText,
+            String action,
+            String reason,
+            String traceId
+    ) {
+        StudentPrincipal admin = requireAdmin(authorization);
+        validateIdempotencyKey(idempotencyKey);
+        long relationId = parseRelationId(relationIdText);
+        requireText(action, 16);
+        if (!"CONFIRM".equals(action) && !"REJECT".equals(action)) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        requireText(reason, Integer.MAX_VALUE);
+        String requestHash = hashRequest(relationId, action, reason);
+        Optional<StoredIdempotency> existing = ticketRepository.findIdempotency(
+                admin.userId(), OPERATION, idempotencyKey);
+        if (existing.isPresent()) {
+            return replay(existing.get(), requestHash);
+        }
+        try {
+            RelationDecisionResult result = transactionTemplate.execute(status -> {
+                TicketRelation relation = relationRepository.findRelationForUpdate(relationId)
+                        .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+                if (!"PENDING".equals(relation.relationStatus())) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                String newStatus = "CONFIRM".equals(action) ? "CONFIRMED" : "REJECTED";
+                Instant now = now();
+                if (!relationRepository.decideRelation(relationId, newStatus, admin.userId(), now)) {
+                    throw new ApiException(ErrorCode.CONFLICT);
+                }
+                insertDecisionAudit(relation, newStatus, admin.userId(), reason, now, traceId);
+                RelationDecisionResult decision = new RelationDecisionResult(
+                        String.valueOf(relationId), newStatus);
+                ticketRepository.insertIdempotency(
+                        admin.userId(), OPERATION, idempotencyKey, requestHash,
+                        serializeResult(decision), now);
+                return decision;
+            });
+            log.info("event=relation_decision route=/api/v1/governance/relations/{relationId}/decision traceId={} status=200 code=0 outcome=SUCCESS",
+                    traceId);
+            return result;
+        } catch (DuplicateKeyException duplicate) {
+            StoredIdempotency stored = ticketRepository.findIdempotency(
+                            admin.userId(), OPERATION, idempotencyKey)
+                    .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_ERROR));
+            return replay(stored, requestHash);
+        }
+    }
+
+    private void insertDecisionAudit(
+            TicketRelation relation,
+            String newStatus,
+            String operatorId,
+            String reason,
+            Instant now,
+            String traceId
+    ) {
+        String action = "CONFIRMED".equals(newStatus) ? "RELATION_CONFIRMED" : "RELATION_REJECTED";
+        insertAudit(relation, relation.ticketNo(), relation.relatedTicketNo(), action,
+                operatorId, newStatus, reason, now, traceId);
+        insertAudit(relation, relation.relatedTicketNo(), relation.ticketNo(), action,
+                operatorId, newStatus, reason, now, traceId);
+    }
+
+    private void insertAudit(
+            TicketRelation relation,
+            String ticketNo,
+            String relatedTicketNo,
+            String action,
+            String operatorId,
+            String newStatus,
+            String reason,
+            Instant now,
+            String traceId
+    ) {
+        String status = ticketRepository.findTicket(ticketNo)
+                .map(AdminTicket::status)
+                .orElse("PENDING");
+        String beforeSnapshot = jsonMap(
+                "relationId", String.valueOf(relation.relationId()),
+                "status", "PENDING");
+        String afterSnapshot = jsonMap(
+                "relationId", String.valueOf(relation.relationId()),
+                "status", newStatus,
+                "relatedTicketNo", relatedTicketNo);
+        ticketRepository.insertAudit(
+                ticketNo, operatorId, action, status, status,
+                beforeSnapshot, afterSnapshot, reason, now, traceId);
+    }
+
+    private StudentPrincipal requireAdmin(String authorization) {
+        StudentPrincipal principal = authenticator.authenticate(authorization);
+        if (!ADMIN_ROLE.equals(principal.role())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        return principal;
+    }
+
+    private void validateIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isEmpty() || idempotencyKey.length() > 128) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+    }
+
+    private long parseRelationId(String relationIdText) {
+        requireText(relationIdText, 19);
+        for (int i = 0; i < relationIdText.length(); i++) {
+            if (!Character.isDigit(relationIdText.charAt(i))) {
+                throw new ApiException(ErrorCode.BAD_REQUEST);
+            }
+        }
+        try {
+            long relationId = Long.parseLong(relationIdText);
+            if (relationId < 1) {
+                throw new ApiException(ErrorCode.BAD_REQUEST);
+            }
+            return relationId;
+        } catch (NumberFormatException e) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+    }
+
+    private String requireText(String value, int maxLength) {
+        if (value == null || value.isBlank() || value.length() > maxLength) {
+            throw new ApiException(ErrorCode.BAD_REQUEST);
+        }
+        return value;
+    }
+
+    private String hashRequest(long relationId, String action, String reason) {
+        Map<String, Object> canonical = new LinkedHashMap<>();
+        canonical.put("action", "relation-decision");
+        canonical.put("relationId", String.valueOf(relationId));
+        canonical.put("decision", action);
+        canonical.put("reason", reason);
+        try {
+            byte[] payload = objectMapper.writeValueAsString(canonical).getBytes(StandardCharsets.UTF_8);
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(payload);
+            return HexFormat.of().formatHex(digest);
+        } catch (Exception e) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+    }
+
+    private String serializeResult(RelationDecisionResult result) {
+        Map<String, Object> node = new LinkedHashMap<>();
+        node.put("relationId", result.relationId());
+        node.put("status", result.status());
+        return jsonMap(node);
+    }
+
+    private String jsonMap(Object... pairs) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            map.put((String) pairs[i], pairs[i + 1]);
+        }
+        return jsonMap(map);
+    }
+
+    private String jsonMap(Map<String, Object> map) {
+        try {
+            return objectMapper.writeValueAsString(map);
+        } catch (Exception e) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+    }
+
+    private RelationDecisionResult replay(StoredIdempotency stored, String requestHash) {
+        if (!stored.requestHash().equals(requestHash)) {
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
+        if (stored.responseJson() == null) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+        try {
+            JsonNode root = objectMapper.readTree(stored.responseJson());
+            if (root == null || !root.isObject()
+                    || !root.hasNonNull("relationId") || !root.get("relationId").isTextual()
+                    || !root.hasNonNull("status") || !root.get("status").isTextual()
+                    || !DECISION_STATUSES.contains(root.get("status").asText())) {
+                throw new ApiException(ErrorCode.INTERNAL_ERROR);
+            }
+            return new RelationDecisionResult(
+                    root.get("relationId").asText(), root.get("status").asText());
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+    }
+
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MILLIS);
+    }
+}
