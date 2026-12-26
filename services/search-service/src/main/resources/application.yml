@@ -45,7 +45,7 @@ campus:
       hot-far-ttl-seconds: ${CACHE_HOT_FAR_TTL_SECONDS:900}
       max-entries: ${CACHE_MAX_ENTRIES:4096}
     agent:
-      # NFR-C-012 可替换意图解析器：provider=deterministic（默认）| llm；模型地址/密钥仅环境变量注入
+      # NFR-C-012 可替换意图解析器：provider=deterministic（默认）| deepseek（OpenAI 兼容接口）；模型地址/密钥仅环境变量注入
       provider: ${AGENT_PROVIDER:deterministic}
       model: ${AGENT_MODEL:}
       model-version: ${AGENT_MODEL_VERSION:}
@@ -63,11 +63,14 @@ campus:
       parse-circuit-open-ms: ${AGENT_PARSE_CIRCUIT_OPEN_MS:30000}
       service-version: ${AGENT_SERVICE_VERSION:1.0.0}
     asr:
-      # IF-C-03 普通话语音转写：默认 HTTP 适配器，地址为空时按 50301 回退；api-key 仅环境变量注入
+      # IF-C-03 普通话语音转写：provider=http（默认通用 HTTP 适配器）| iflytek（讯飞语音听写 WebSocket）
+      # 地址为空/凭据不全时按 50301 回退；密钥仅环境变量注入，不写入主配置或日志
       provider: ${ASR_PROVIDER:http}
       base-url: ${ASR_BASE_URL:}
       transcribe-path: ${ASR_TRANSCRIBE_PATH:/v1/asr/transcribe}
       api-key: ${ASR_API_KEY:}
+      app-id: ${ASR_APP_ID:}
+      api-secret: ${ASR_API_SECRET:}
       language: ${ASR_LANGUAGE:zh-CN}
       max-duration-ms: ${ASR_MAX_DURATION_MS:10000}
       max-audio-bytes: ${ASR_MAX_AUDIO_BYTES:1048576}

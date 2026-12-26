@@ -1,0 +1,333 @@
+package cn.edu.cumt.campus.search.infrastructure.agent;
+
+import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableException;
+import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
+import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
+import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
+import cn.edu.cumt.campus.search.domain.port.IntentParserPort;
+import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * DeepSeek（OpenAI 兼容 Chat Completions）槽位解析适配器（NFR-C-012）。
+ * 复用 campus.search.agent.* 配置：base-url / api-key / model / parse-timeout-ms。
+ * 仅让模型输出 JSON 槽位；楼栋等枚举值仍按上下文校验，模型不生成数值。
+ */
+@Component
+@ConditionalOnProperty(prefix = "campus.search.agent", name = "provider", havingValue = "deepseek")
+public class DeepSeekIntentParser implements IntentParserPort {
+
+    private static final Pattern SLOT_CODE = Pattern.compile("^S([1-9]|1[0-2])$");
+    private static final Pattern TIDE_KEYWORD = Pattern.compile(
+            "潮汐|就近|附近|离我近|离我最近|最近的教学楼|到达前"); // 与 DeterministicIntentParser 保持一致
+
+    private final SearchProperties properties;
+    private final ObjectMapper objectMapper;
+    private final HttpClient httpClient;
+
+    public DeepSeekIntentParser(SearchProperties properties, ObjectMapper objectMapper) {
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+        int timeoutMs = Math.max(500, properties.getAgent().getParseTimeoutMs());
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(timeoutMs))
+                .build();
+    }
+
+    @Override
+    public ParsedIntent parse(String message, AgentParseContext context) {
+        SearchProperties.Agent config = properties.getAgent();
+        String apiKey = config.getApiKey() == null ? "" : config.getApiKey().trim();
+        String baseUrl = config.getBaseUrl() == null ? "" : config.getBaseUrl().trim();
+        if (apiKey.isEmpty() || baseUrl.isEmpty()) {
+            throw new IntentParserUnavailableException("DeepSeek 未配置 base-url 或 api-key");
+        }
+        String model = config.getModel() == null || config.getModel().isBlank()
+                ? "deepseek-chat" : config.getModel().trim();
+        String endpoint = endpoint(baseUrl);
+        String prompt = buildPrompt(context, message);
+
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("model", model);
+        body.put("temperature", 0);
+        body.put("stream", false);
+        body.put("max_tokens", 500);
+        ObjectNode responseFormat = body.putObject("response_format");
+        responseFormat.put("type", "json_object");
+        ArrayNode messages = body.putArray("messages");
+        messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
+        messages.addObject().put("role", "user").put("content", prompt);
+
+        HttpResponse<String> response;
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
+                    .timeout(Duration.ofMillis(Math.max(500, config.getParseTimeoutMs())))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IntentParserUnavailableException("DeepSeek 调用被中断", ex);
+        } catch (Exception ex) {
+            throw new IntentParserUnavailableException("DeepSeek 调用超时或连接失败", ex);
+        }
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IntentParserUnavailableException("DeepSeek 返回非 2xx: " + response.statusCode());
+        }
+        String content = extractContent(response.body());
+        return parseIntent(content, context, message);
+    }
+
+    private static final String SYSTEM_PROMPT = """
+            你是校园寻座助手的槽位抽取器。只做槽位抽取，不回答用户问题，不编造用户未表达的数值。
+            只输出一个合法 JSON 对象，字段如下：
+            {
+              "date": "YYYY-MM-DD 或 null",
+              "slot": "S1~S12 或 null",
+              "building": "楼栋编号（只能用给定楼栋清单里的 buildingId）或 null",
+              "minFree": "0~200 的整数或 null",
+              "startPlace": "起点楼栋编号（只能用给定楼栋清单里的 buildingId）或 null",
+              "arriveAt": "带时区的 ISO-8601 时间（如 2026-12-23T14:00:00+08:00）或 null",
+              "sameBuildingOnly": "true/false 或 null",
+              "walkLimit": "1~30 的整数或 null",
+              "tide": "true/false",
+              "ambiguousSlots": ["DATE|SLOT|BUILDING|MIN_FREE|START_PLACE|ARRIVE_AT|SAME_BUILDING_ONLY|WALK_LIMIT"],
+              "invalidSlots": ["同上的枚举"]
+            }
+            规则：
+            1. 今天是给定基准日期，时区 Asia/Shanghai；相对日期（今天/明天/周五）按基准日期换算，但“周三”这类无法确定具体哪一周的只放进 ambiguousSlots。
+            2. 只提到“上午/下午/晚上”等模糊时间时，slot 置 null 并把 SLOT 放进 ambiguousSlots。
+            3. 用户说“第3-4节”这类跨多个时段，slot 置 null 并把 SLOT 放进 ambiguousSlots。
+            4. 用户说的楼栋不在清单中时，building 置 null 并把 BUILDING 放进 invalidSlots。
+            5. 没提到且没有默认依据的字段填 null；用户明确要“空一点/人少一点”这类模糊空座要求时，minFree 置 null 并把 MIN_FREE 放进 ambiguousSlots。
+            6. 没有任何歧义或非法时，两个数组都输出 []。
+            7. 只在本楼/同楼/不跨楼/限本楼等明确不跨楼要求时 sameBuildingOnly 置 true，否则填 null。
+            8. 用户提到“潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前”，或提供起点楼栋、到达时间、步行时间上限、明确只在本楼时，tide 置 true；普通寻座查询 tide 置 false。
+            """;
+
+    private String buildPrompt(AgentParseContext context, String message) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("基准信息：today=").append(context.today())
+                .append("，now=").append(context.now())
+                .append("\n可用楼栋清单（buildingId / buildingName / buildingType）：\n");
+        List<BuildingBrief> buildings = context.buildings() == null ? List.of() : context.buildings();
+        for (BuildingBrief b : buildings) {
+            if (b == null) {
+                continue;
+            }
+            sb.append("- ").append(b.buildingId()).append(" / ")
+                    .append(b.buildingName()).append(" / ").append(b.buildingType()).append('\n');
+        }
+        sb.append("\n用户输入：").append(message);
+        return sb.toString();
+    }
+
+    private String extractContent(String responseBody) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(responseBody == null ? new byte[0]
+                    : responseBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ex) {
+            throw new IntentParserUnavailableException("DeepSeek 响应解析失败", ex);
+        }
+        JsonNode content = root == null ? null : root.path("choices").path(0).path("message").path("content");
+        if (content == null || !content.isTextual() || content.asText().isBlank()) {
+            throw new IntentParserUnavailableException("DeepSeek 响应缺少 content");
+        }
+        return content.asText();
+    }
+
+    private ParsedIntent parseIntent(String content, AgentParseContext context, String message) {
+        JsonNode json = readJsonObject(content);
+        EnumSet<SlotName> ambiguous = EnumSet.noneOf(SlotName.class);
+        EnumSet<SlotName> invalid = EnumSet.noneOf(SlotName.class);
+
+        LocalDate date = null;
+        String dateText = text(json, "date");
+        if (dateText != null) {
+            try {
+                date = LocalDate.parse(dateText);
+            } catch (DateTimeParseException ex) {
+                invalid.add(SlotName.DATE);
+            }
+        }
+        String slot = null;
+        String slotText = text(json, "slot");
+        if (slotText != null) {
+            String normalized = slotText.trim().toUpperCase();
+            if (SLOT_CODE.matcher(normalized).matches()) {
+                slot = normalized;
+            } else {
+                invalid.add(SlotName.SLOT);
+            }
+        }
+        String building = null;
+        String buildingText = text(json, "building");
+        if (buildingText != null) {
+            building = resolveBuilding(buildingText, context.buildings());
+            if (building == null) {
+                invalid.add(SlotName.BUILDING);
+            }
+        }
+        Integer minFree = null;
+        if (json.has("minFree") && !json.get("minFree").isNull()) {
+            if (json.get("minFree").isIntegralNumber()) {
+                int v = json.get("minFree").asInt();
+                if (v < 0 || v > 200) {
+                    invalid.add(SlotName.MIN_FREE);
+                } else {
+                    minFree = v;
+                }
+            } else {
+                invalid.add(SlotName.MIN_FREE);
+            }
+        }
+        String startPlace = null;
+        String startText = text(json, "startPlace");
+        if (startText != null) {
+            startPlace = resolveBuilding(startText, context.buildings());
+            if (startPlace == null) {
+                invalid.add(SlotName.START_PLACE);
+            }
+        }
+        OffsetDateTime arriveAt = null;
+        String arriveText = text(json, "arriveAt");
+        if (arriveText != null) {
+            try {
+                arriveAt = OffsetDateTime.parse(arriveText);
+            } catch (DateTimeParseException ex) {
+                invalid.add(SlotName.ARRIVE_AT);
+            }
+        }
+        Boolean sameBuildingOnly = null;
+        if (json.has("sameBuildingOnly") && !json.get("sameBuildingOnly").isNull()) {
+            if (json.get("sameBuildingOnly").isBoolean()) {
+                sameBuildingOnly = json.get("sameBuildingOnly").asBoolean();
+            } else {
+                invalid.add(SlotName.SAME_BUILDING_ONLY);
+            }
+        }
+        Integer walkLimit = null;
+        if (json.has("walkLimit") && !json.get("walkLimit").isNull()) {
+            if (json.get("walkLimit").isIntegralNumber()) {
+                int v = json.get("walkLimit").asInt();
+                if (v < 1 || v > 30) {
+                    invalid.add(SlotName.WALK_LIMIT);
+                } else {
+                    walkLimit = v;
+                }
+            } else {
+                invalid.add(SlotName.WALK_LIMIT);
+            }
+        }
+        collectSlots(json, "ambiguousSlots", ambiguous);
+        collectSlots(json, "invalidSlots", invalid);
+        // 模型标记为歧义的槽位不得同时保留值，交由澄清流程重新询问。
+        if (ambiguous.contains(SlotName.DATE)) date = null;
+        if (ambiguous.contains(SlotName.SLOT)) slot = null;
+        if (ambiguous.contains(SlotName.BUILDING)) building = null;
+        if (ambiguous.contains(SlotName.MIN_FREE)) minFree = null;
+        if (ambiguous.contains(SlotName.START_PLACE)) startPlace = null;
+        if (ambiguous.contains(SlotName.ARRIVE_AT)) arriveAt = null;
+        if (ambiguous.contains(SlotName.SAME_BUILDING_ONLY)) sameBuildingOnly = null;
+        if (ambiguous.contains(SlotName.WALK_LIMIT)) walkLimit = null;
+        // 与 deterministic 保持同一潮汐判定：清空歧义槽位后再计算，并保留关键词兜底，
+        // 避免模型漏标/误标 tide 导致 FR-C-016 行为漂移。
+        boolean tide = startPlace != null || arriveAt != null || sameBuildingOnly != null
+                || walkLimit != null
+                || TIDE_KEYWORD.matcher(message == null ? "" : message).find();
+        return new ParsedIntent(date, slot, building, minFree, startPlace, arriveAt,
+                sameBuildingOnly, walkLimit, tide, ambiguous, invalid);
+    }
+
+    private JsonNode readJsonObject(String content) {
+        String cleaned = content == null ? "" : content.trim();
+        int start = cleaned.indexOf('{');
+        int end = cleaned.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            throw new IntentParserUnavailableException("模型输出不是 JSON 对象");
+        }
+        try {
+            JsonNode node = objectMapper.readTree(cleaned.substring(start, end + 1)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (node == null || !node.isObject()) {
+                throw new IntentParserUnavailableException("模型输出不是 JSON 对象");
+            }
+            return node;
+        } catch (IntentParserUnavailableException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IntentParserUnavailableException("模型输出 JSON 解析失败", ex);
+        }
+    }
+
+    private void collectSlots(JsonNode json, String field, Set<SlotName> target) {
+        JsonNode array = json.get(field);
+        if (array == null || !array.isArray()) {
+            return;
+        }
+        for (JsonNode item : array) {
+            if (item == null || !item.isTextual()) {
+                continue;
+            }
+            try {
+                target.add(SlotName.valueOf(item.asText().trim().toUpperCase()));
+            } catch (IllegalArgumentException ignored) {
+                // 忽略模型返回的未知槽位名
+            }
+        }
+    }
+
+    private static String text(JsonNode json, String field) {
+        JsonNode node = json.get(field);
+        if (node == null || node.isNull() || !node.isTextual()) {
+            return null;
+        }
+        String value = node.asText().trim();
+        return value.isEmpty() ? null : value;
+    }
+
+    private static String resolveBuilding(String value, List<BuildingBrief> buildings) {
+        if (buildings == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        for (BuildingBrief b : buildings) {
+            if (b != null && b.buildingId() != null && b.buildingId().equalsIgnoreCase(trimmed)) {
+                return b.buildingId();
+            }
+        }
+        for (BuildingBrief b : buildings) {
+            if (b != null && b.buildingName() != null && b.buildingName().equals(trimmed)) {
+                return b.buildingId();
+            }
+        }
+        return null;
+    }
+
+    private static String endpoint(String baseUrl) {
+        String url = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        return url.endsWith("/chat/completions") ? url : url + "/chat/completions";
+    }
+}
