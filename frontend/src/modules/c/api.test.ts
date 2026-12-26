@@ -21,9 +21,9 @@ describe('C Agent SSE 与独立 API', () => {
     const encoder = new TextEncoder()
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(encoder.encode('event: session\ndata: {"sessionId":"s-1"}\n\n'))
+        controller.enqueue(encoder.encode('event: session\ndata: {"anonymousSessionId":"s-1","traceId":"t-1"}\n\n'))
         controller.enqueue(encoder.encode('event: delta\ndata: {"text":"你好"}\n\n'))
-        controller.enqueue(encoder.encode('event: done\ndata: {"sessionId":"s-1","traceId":"t-1"}\n\n'))
+        controller.enqueue(encoder.encode('event: done\ndata: {"anonymousSessionId":"s-1","traceId":"t-1"}\n\n'))
         controller.close()
       },
     })
@@ -34,6 +34,8 @@ describe('C Agent SSE 与独立 API', () => {
     await streamAgentChat('附近', 's-0', (event) => events.push(event))
 
     expect(events.map((event) => event.event)).toEqual(['session', 'delta', 'done'])
+    const session = events[0]!
+    expect(session.event === 'session' && session.data.anonymousSessionId).toBe('s-1')
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/v1/search/agent/chat')
     expect(JSON.parse(init.body)).toEqual({ message: '附近', anonymousSessionId: 's-0' })

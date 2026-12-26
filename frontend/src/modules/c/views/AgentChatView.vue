@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import {
-  listBuildings,
   streamAgentChat,
   transcribeAudio,
   type AgentChatEvent,
-  type BuildingItem,
   type NearbyData,
 } from '../api'
 import {
@@ -17,12 +15,10 @@ import {
   validateRecordingDuration,
 } from '../audio'
 import {
-  buildAgentMessage,
   describeChatError,
   nearbySeatNowText,
   nearbySeatRangeText,
   seatProbabilityText,
-  selectableBuildings,
 } from '../rules'
 
 interface ChatMessage {
@@ -36,10 +32,6 @@ interface ChatMessage {
   error?: string
 }
 
-const buildings = ref<BuildingItem[]>([])
-const buildingError = ref('')
-const startBuildingId = ref('')
-const targetBuildingId = ref('')
 const input = ref('')
 const messages = ref<ChatMessage[]>([])
 const streaming = ref(false)
@@ -50,24 +42,16 @@ const voiceHint = ref('')
 let anonymousSessionId = ''
 let nextMessageId = 1
 let chatController: AbortController | null = null
-let buildingController: AbortController | null = null
 let recorder: MediaRecorder | null = null
 let mediaStream: MediaStream | null = null
 let audioChunks: Blob[] = []
 let recordTimer: number | undefined
 let unmounted = false
 
-const startOptions = computed(() => selectableBuildings(buildings.value, 'DORM'))
-const targetOptions = computed(() => selectableBuildings(buildings.value, 'TEACHING'))
-
-function selectedBuilding(id: string): BuildingItem | undefined {
-  return buildings.value.find((item) => item.buildingId === id)
-}
-
 function handleAgentEvent(event: AgentChatEvent, assistant: ChatMessage) {
   switch (event.event) {
     case 'session':
-      anonymousSessionId = event.data.sessionId
+      anonymousSessionId = event.data.anonymousSessionId
       break
     case 'delta':
       assistant.text += event.data.text
@@ -92,11 +76,6 @@ function handleAgentEvent(event: AgentChatEvent, assistant: ChatMessage) {
 async function send() {
   const original = input.value.trim()
   if (!original || streaming.value || recording.value || transcribing.value) return
-  const composed = buildAgentMessage(
-    original,
-    selectedBuilding(startBuildingId.value),
-    selectedBuilding(targetBuildingId.value),
-  )
   messages.value.push({ id: nextMessageId++, role: 'user', text: original })
   const assistant: ChatMessage = { id: nextMessageId++, role: 'assistant', text: '' }
   messages.value.push(assistant)
@@ -108,7 +87,7 @@ async function send() {
   const controller = new AbortController()
   chatController = controller
   try {
-    await streamAgentChat(composed, anonymousSessionId, (event) => {
+    await streamAgentChat(original, anonymousSessionId, (event) => {
       if (!controller.signal.aborted) handleAgentEvent(event, assistant)
     }, controller.signal)
   } catch (error) {
@@ -118,26 +97,6 @@ async function send() {
       streaming.value = false
       chatController = null
     }
-  }
-}
-
-async function loadBuildings() {
-  buildingController?.abort()
-  const controller = new AbortController()
-  buildingController = controller
-  buildingError.value = ''
-  try {
-    buildings.value = await listBuildings(controller.signal)
-    if (startBuildingId.value && !startOptions.value.some((b) => b.buildingId === startBuildingId.value)) {
-      startBuildingId.value = ''
-    }
-    if (targetBuildingId.value && !targetOptions.value.some((b) => b.buildingId === targetBuildingId.value)) {
-      targetBuildingId.value = ''
-    }
-  } catch (error) {
-    if (!controller.signal.aborted) buildingError.value = describeChatError(error)
-  } finally {
-    if (buildingController === controller) buildingController = null
   }
 }
 
@@ -243,11 +202,9 @@ function buildingNameFor(tide: NearbyData, buildingId: string): string {
   return tide.targetBuildings.find((item) => item.buildingId === buildingId)?.buildingName ?? buildingId
 }
 
-onMounted(() => void loadBuildings())
 onBeforeUnmount(() => {
   unmounted = true
   chatController?.abort()
-  buildingController?.abort()
   if (recordTimer !== undefined) window.clearTimeout(recordTimer)
   if (recorder && recorder.state !== 'inactive') recorder.stop()
   stopMediaTracks()
@@ -260,37 +217,16 @@ onBeforeUnmount(() => {
       <div>
         <p class="eyebrow">C 模块 · IF-C-02 / IF-C-03</p>
         <h1>智能寻座对话</h1>
-        <p>说出出发地、目标楼或到达时间；语音转写后请确认再发送。</p>
+        <p>直接输入宿舍和教学楼简称，例如“从梅一出发去博二”；语音转写后请确认再发送。</p>
       </div>
       <RouterLink class="search-link" to="/search">普通寻座首页</RouterLink>
     </header>
 
-    <div class="location-panel" aria-label="位置选择区域">
-      <label>
-        <span>当前位置</span>
-        <select v-model="startBuildingId" :disabled="streaming" aria-label="当前位置">
-          <option value="">不指定宿舍楼，由原话或后续澄清确定</option>
-          <option v-for="item in startOptions" :key="item.buildingId" :value="item.buildingId">
-            {{ item.buildingName }}
-          </option>
-        </select>
-      </label>
-      <label>
-        <span>想去哪栋楼</span>
-        <select v-model="targetBuildingId" :disabled="streaming" aria-label="想去哪栋楼">
-          <option value="">不指定目标楼</option>
-          <option v-for="item in targetOptions" :key="item.buildingId" :value="item.buildingId">
-            {{ item.buildingName }}
-          </option>
-        </select>
-      </label>
-      <p v-if="buildingError" class="error-text" role="alert">楼栋加载失败：{{ buildingError }}</p>
-    </div>
-
     <div class="conversation" aria-live="polite">
       <div v-if="!messages.length" class="empty-chat">
         <strong>试试这样问</strong>
-        <p>“从宿舍1出发，明天下午3点去教1楼，附近有空教室吗？”</p>
+        <p>“从梅一出发，去博二，附近有空教室吗？”</p>
+        <p>支持博一～博五（博学楼1～5号楼）、梅一/梅二/梅苑（按梅苑学生公寓）等说法。</p>
       </div>
       <article v-for="message in messages" :key="message.id" class="message" :class="message.role">
         <div class="message-role">{{ message.role === 'user' ? '我' : '寻座助手' }}</div>
@@ -370,11 +306,7 @@ onBeforeUnmount(() => {
 .chat-header p { margin: 0; color: #65728a; }
 .eyebrow { font-size: 12px; letter-spacing: .08em; }
 .search-link { color: #315bd6; text-decoration: none; white-space: nowrap; padding-top: 12px; }
-.location-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 22px 0; padding: 18px; border: 1px solid #dfe6f3; border-radius: 16px; background: #f8faff; }
-.location-panel label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
-.location-panel select { min-width: 0; padding: 10px; border: 1px solid #cbd5e5; border-radius: 9px; background: white; }
-.location-panel .error-text { grid-column: 1 / -1; }
-.conversation { display: grid; gap: 14px; min-height: 260px; }
+.conversation { display: grid; gap: 14px; min-height: 260px; margin-top: 22px; }
 .empty-chat { padding: 36px 20px; border: 1px dashed #c8d3e5; border-radius: 16px; text-align: center; color: #65728a; }
 .message { padding: 16px 18px; border-radius: 16px; background: #f2f5fa; }
 .message.user { margin-left: 12%; background: #e7efff; }
@@ -411,8 +343,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 @media (max-width: 680px) {
   .chat-header { display: block; }
   .search-link { display: inline-block; }
-  .location-panel { grid-template-columns: 1fr; }
-  .message.user { margin-left: 4%; }
+    .message.user { margin-left: 4%; }
   .message.assistant { margin-right: 0; }
 }
 </style>

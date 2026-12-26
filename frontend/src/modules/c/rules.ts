@@ -1,6 +1,5 @@
 import { ApiError } from '@/api/client'
 import type {
-  BuildingItem,
   NearbyRoomItem,
   RoomItem,
   SortOption,
@@ -151,46 +150,6 @@ export function describeSearchError(error: unknown): string {
     return `${base}${error.traceId ? `（traceId: ${error.traceId}）` : ''}`
   }
   return error instanceof Error ? error.message : '查询失败，请稍后重试'
-}
-
-export function selectableBuildings(
-  buildings: BuildingItem[],
-  buildingType?: BuildingItem['buildingType'],
-): BuildingItem[] {
-  return buildings
-    .filter((item) => item.status !== 'DISABLED' && (!buildingType || item.buildingType === buildingType))
-    .sort((a, b) => a.buildingName.localeCompare(b.buildingName, 'zh-CN'))
-}
-
-function buildingAliases(building: BuildingItem): string[] {
-  const name = building.buildingName.trim()
-  return [...new Set([building.buildingId.trim(), name, name.replace(/楼$/, '')].filter(Boolean))]
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-export function messageMentionsBuilding(message: string, building: BuildingItem): boolean {
-  return buildingAliases(building).some((alias) => {
-    if (/^[A-Za-z]+\d+$/.test(alias)) {
-      return new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(alias)}(?![A-Za-z0-9])`, 'i').test(message)
-    }
-    return message.includes(alias)
-  })
-}
-
-/** 位置选择器只补足原话未明确提到的楼栋，展示与发送均不包含内部位置 ID。 */
-export function buildAgentMessage(
-  message: string,
-  start?: BuildingItem,
-  target?: BuildingItem,
-): string {
-  const original = message.trim()
-  const clauses: string[] = []
-  if (start && !messageMentionsBuilding(original, start)) clauses.push(`从${start.buildingName}出发`)
-  if (target && !messageMentionsBuilding(original, target)) clauses.push(`去${target.buildingName}`)
-  return clauses.length ? `${clauses.join('，')}。${original}` : original
 }
 
 export function nearbySeatNowText(item: Pick<NearbyRoomItem, 'freeSeatNow'>): string {

@@ -147,13 +147,13 @@ export interface NearbyData {
 }
 
 export type AgentChatEvent =
-  | { event: 'session'; data: { sessionId: string } }
+  | { event: 'session'; data: { anonymousSessionId: string; traceId: string } }
   | { event: 'delta'; data: { text: string } }
-  | { event: 'clarify'; data: { question: string } }
+  | { event: 'clarify'; data: { round: number; missingSlots: string[]; question: string } }
   | { event: 'tide'; data: NearbyData }
   | { event: 'fallback'; data: { reason: string; message: string } }
   | { event: 'rejected'; data: { code: string; message: string } }
-  | { event: 'done'; data: { sessionId: string; traceId: string } }
+  | { event: 'done'; data: { anonymousSessionId: string; traceId: string } }
 
 export interface SseRecord {
   event: string
