@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.governance.nfr;
 
+import cn.edu.cumt.campus.governance.support.TestThreadPools;
+
 import cn.edu.cumt.campus.governance.application.HealthDiagnosisService;
 import cn.edu.cumt.campus.governance.application.ReportService;
 import cn.edu.cumt.campus.governance.application.StatisticsService;
@@ -10,6 +12,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -31,7 +35,6 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,40 +43,56 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * NfrE011LoadIsolationTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("TN-E-011 混合负载隔离验收：报告导出与健康诊断不阻塞核心查询 SLO")
 class NfrE011LoadIsolationTest {
 
+    private static final Logger log = LoggerFactory.getLogger(NfrE011LoadIsolationTest.class);
+
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final long CORE_P95_SLO_MS = 300L;
     private static final long MIX_DURATION_MS = 3000L;
 
-    @Autowired
-    private TicketWorkflowService ticketWorkflowService;
+    private final TicketWorkflowService ticketWorkflowService;
+
+    private final StatisticsService statisticsService;
+
+    private final ReportService reportService;
+
+    private final HealthDiagnosisService healthDiagnosisService;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final Executor reportExecutor;
+
+    private final Executor diagnosisExecutor;
 
     @Autowired
-    private StatisticsService statisticsService;
-
-    @Autowired
-    private ReportService reportService;
-
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
-
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    @Qualifier("reportExecutor")
-    private Executor reportExecutor;
-
-    @Autowired
-    @Qualifier("diagnosisExecutor")
-    private Executor diagnosisExecutor;
+    NfrE011LoadIsolationTest(
+            TicketWorkflowService ticketWorkflowService,
+            StatisticsService statisticsService,
+            ReportService reportService,
+            HealthDiagnosisService healthDiagnosisService,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            @Qualifier("reportExecutor") Executor reportExecutor,
+            @Qualifier("diagnosisExecutor") Executor diagnosisExecutor
+    ) {
+        this.ticketWorkflowService = ticketWorkflowService;
+        this.statisticsService = statisticsService;
+        this.reportService = reportService;
+        this.healthDiagnosisService = healthDiagnosisService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.reportExecutor = reportExecutor;
+        this.diagnosisExecutor = diagnosisExecutor;
+    }
 
     @BeforeEach
     void resetState() {
@@ -147,7 +166,7 @@ class NfrE011LoadIsolationTest {
         reportService.createReport(ADMIN_TOKEN, "nfr11-warmup", null, null, "B2-A302", null, "warmup");
 
         int coreThreads = 6;
-        ExecutorService pool = Executors.newFixedThreadPool(coreThreads + 3);
+        ExecutorService pool = TestThreadPools.fixed("nfr11-mix", coreThreads + 3);
         AtomicBoolean running = new AtomicBoolean(true);
         AtomicLong deadline = new AtomicLong(System.currentTimeMillis() + MIX_DURATION_MS);
         List<Long> coreLatencies = Collections.synchronizedList(new ArrayList<>());
@@ -262,9 +281,8 @@ class NfrE011LoadIsolationTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-011.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-011 coreCount=" + coreLatencies.size() + " p95Ms=" + p95 + " maxMs=" + max
-                + " successRate=" + successRate + " reports=" + reportCount.get()
-                + " diagnosis=" + diagnosisCount.get());
+        log.info("TN-E-011 coreCount={} p95Ms={} maxMs={} successRate={} reports={} diagnosis={}",
+                coreLatencies.size(), p95, max, successRate, reportCount.get(), diagnosisCount.get());
 
         assertEquals(0, coreFailure.get(), "核心查询出现失败");
         assertEquals(1.0, successRate);

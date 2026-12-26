@@ -15,7 +15,6 @@ Environment:
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import http.client
 import json
@@ -43,55 +42,82 @@ MYSQL_PORT = ENV.get("MYSQL_PORT", "13306")
 MYSQL_USER = ENV.get("MYSQL_USER", "svc_governance_app")
 MYSQL_PWD = ENV.get("MYSQL_PWD", "")
 MYSQL_DB = ENV.get("MYSQL_DB", "campus_governance_nfr")
+HTTP_TIMEOUT_SECONDS = 60
+MYSQL_ERROR_PREVIEW_LENGTH = 500
+REPORT_THRESHOLD_MS = 10000
+ROUND_PRECISION = 2
 
 if not ADMIN:
     print("E56_ADMIN_TOKEN is required", file=sys.stderr)
     sys.exit(2)
 
 
-def http_request(method: str, path: str, headers: dict | None = None, body: bytes | None = None):
-    u = urlparse(BASE)
-    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=60)
+def http_request(
+    method: str, path: str, headers: dict | None = None, body: bytes | None = None
+) -> tuple[int, bytes]:
+    """发送 HTTP 请求并返回状态码与原始响应体。
+    Args:
+        method: HTTP 方法。
+        path: 请求路径。
+        headers: 附加请求头。
+        body: 可选请求体字节。
+    Returns:
+        状态码与响应体字节。
+    """
+    url = urlparse(BASE)
+    connection = http.client.HTTPConnection(
+        url.hostname, url.port or 80, timeout=HTTP_TIMEOUT_SECONDS)
     try:
-        hdrs = dict(headers or {})
+        request_headers = dict(headers or {})
         if body is not None:
-            hdrs["Content-Type"] = "application/json"
-        conn.request(method, path, body=body, headers=hdrs)
-        resp = conn.getresponse()
-        raw = resp.read()
-        return resp.status, raw
+            request_headers["Content-Type"] = "application/json"
+        connection.request(method, path, body=body, headers=request_headers)
+        response = connection.getresponse()
+        raw = response.read()
+        return response.status, raw
     finally:
-        conn.close()
+        connection.close()
 
 
-def sql_json(query: str):
+def sql_json(query: str) -> list[list[str]]:
+    """通过 mysql CLI 执行查询并返回制表符分隔的行列表。
+    Args:
+        query: 只读 SQL 查询语句。
+    Returns:
+        每行字段组成的二维列表。
+    Raises:
+        RuntimeError: mysql 执行失败。
+    """
     env = os.environ.copy()
     env["MYSQL_PWD"] = MYSQL_PWD
-    r = subprocess.run(
+    result = subprocess.run(
         [MYSQL_BIN, f"-h{MYSQL_HOST}", f"-P{MYSQL_PORT}", f"-u{MYSQL_USER}",
          "--default-character-set=utf8mb4", "-N", "-B", "-e", query, MYSQL_DB],
         env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode != 0:
-        raise RuntimeError("mysql failed: " + r.stderr[:500])
-    out = []
-    for line in r.stdout.splitlines():
+    if result.returncode != 0:
+        raise RuntimeError("mysql failed: " + result.stderr[:MYSQL_ERROR_PREVIEW_LENGTH])
+    rows: list[list[str]] = []
+    for line in result.stdout.splitlines():
         if line.strip():
-            out.append(line.split("\t"))
-    return out
+            rows.append(line.split("\t"))
+    return rows
 
 
 def sql_scalar(query: str) -> int:
+    """执行标量查询并返回首行首列的整数结果（无数据返回 0）。"""
     rows = sql_json(query)
     return int(rows[0][0]) if rows and rows[0] else 0
 
 
 def sql_counts(query: str) -> dict[str, int]:
+    """执行两列分组查询并返回键到计数的字典。"""
     return {row[0]: int(row[1]) for row in sql_json(query) if len(row) >= 2}
 
 
 def docx_lines(path: str) -> list[str]:
-    with zipfile.ZipFile(path) as z:
-        xml = z.read("word/document.xml").decode("utf-8", "ignore")
+    """提取 DOCX 正文的非空文本行。"""
+    with zipfile.ZipFile(path) as archive:
+        xml = archive.read("word/document.xml").decode("utf-8", "ignore")
     xml = xml.replace("</w:p>", "\n")
     xml = re.sub(r"<[^>]+>", "", xml)
     for a, b in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&quot;", '"'), ("&apos;", "'")]:
@@ -99,7 +125,10 @@ def docx_lines(path: str) -> list[str]:
     return [line.strip() for line in xml.splitlines() if line.strip()]
 
 
-def parse_section_counts(lines: list[str], start_marker: str, end_marker: str, label: str) -> dict[str, int]:
+def parse_section_counts(
+    lines: list[str], start_marker: str, end_marker: str, label: str
+) -> dict[str, int]:
+    """解析报告指定章节内的标签计数行。"""
     start = lines.index(start_marker)
     end = lines.index(end_marker)
     result = {}
@@ -111,13 +140,15 @@ def parse_section_counts(lines: list[str], start_marker: str, end_marker: str, l
 
 
 def value_after(lines: list[str], prefix: str) -> int:
+    """返回首个以 prefix 开头的行中的整数（缺失时抛出 RuntimeError）。"""
     for line in lines:
         if line.startswith(prefix):
             return int(line[len(prefix):].strip())
     raise RuntimeError("missing line " + prefix)
 
 
-def main():
+def main() -> None:
+    """执行 TN-E-005/006 真实验证并写出 JSON 证据，失败时以非零码退出。"""
     from_ts = FROM.replace("T", " ").replace("Z", "")
     to_ts = TO.replace("T", " ").replace("Z", "")
     # inclusive range over [from, to]
@@ -125,12 +156,20 @@ def main():
     where_health = f"WHERE occurred_at >= '{from_ts}' AND occurred_at <= '{to_ts}'"
     expected = {
         "ticketTotal": sql_scalar(f"SELECT COUNT(*) FROM feedback_ticket {where_tickets}"),
-        "ticketStatus": sql_counts(f"SELECT ticket_status, COUNT(*) FROM feedback_ticket {where_tickets} GROUP BY ticket_status"),
-        "ticketType": sql_counts(f"SELECT problem_type, COUNT(*) FROM feedback_ticket {where_tickets} GROUP BY problem_type"),
+        "ticketStatus": sql_counts(
+            f"SELECT ticket_status, COUNT(*) FROM feedback_ticket {where_tickets} "
+            "GROUP BY ticket_status"),
+        "ticketType": sql_counts(
+            f"SELECT problem_type, COUNT(*) FROM feedback_ticket {where_tickets} "
+            "GROUP BY problem_type"),
         "healthTotal": sql_scalar(f"SELECT COUNT(*) FROM health_event {where_health}"),
-        "healthStatus": sql_counts(f"SELECT status, COUNT(*) FROM health_event {where_health} GROUP BY status"),
-        "healthSource": sql_counts(f"SELECT source_module, COUNT(*) FROM health_event {where_health} GROUP BY source_module"),
-        "healthType": sql_counts(f"SELECT health_type, COUNT(*) FROM health_event {where_health} GROUP BY health_type"),
+        "healthStatus": sql_counts(
+            f"SELECT status, COUNT(*) FROM health_event {where_health} GROUP BY status"),
+        "healthSource": sql_counts(
+            f"SELECT source_module, COUNT(*) FROM health_event {where_health} "
+            "GROUP BY source_module"),
+        "healthType": sql_counts(
+            f"SELECT health_type, COUNT(*) FROM health_event {where_health} GROUP BY health_type"),
     }
     expected["repaired"] = expected["ticketStatus"].get("REPAIRED", 0)
 
@@ -147,68 +186,86 @@ def main():
         }, body)
         duration_ms = (time.perf_counter() - start) * 1000
         payload = json.loads(raw.decode("utf-8"))
-        ok = status == 200 and payload.get("code") == 0 and payload.get("data", {}).get("status") == "SUCCESS"
+        ok = (status == 200 and payload.get("code") == 0
+              and payload.get("data", {}).get("status") == "SUCCESS")
         if not ok:
             raise RuntimeError(f"report failed status={status} body={raw[:300]!r}")
         report_id = payload["data"]["reportId"]
         docx_path = os.path.join(STORAGE_DIR, report_id + ".docx")
         exists = os.path.exists(docx_path)
         size = os.path.getsize(docx_path) if exists else 0
-        rounds.append({"round": i + 1, "reportId": report_id, "durationMs": round(duration_ms, 2),
-                       "docxExists": exists, "docxBytes": size, "withinThreshold": duration_ms <= 10000})
+        rounds.append({"round": i + 1, "reportId": report_id,
+                       "durationMs": round(duration_ms, ROUND_PRECISION),
+                       "docxExists": exists, "docxBytes": size,
+                       "withinThreshold": duration_ms <= REPORT_THRESHOLD_MS})
         last_report_id, last_docx = report_id, docx_path
-        if not exists or duration_ms > 10000:
+        if not exists or duration_ms > REPORT_THRESHOLD_MS:
             raise RuntimeError("report export missing or too slow")
 
     durations = sorted(r["durationMs"] for r in rounds)
     perf_report = {
         "testId": "TN-E-005",
-        "mode": "real isolated deployment: governance-service JAR + MySQL 8.0.26 campus_governance_nfr",
+        "mode": "real isolated deployment: governance-service JAR + "
+                "MySQL 8.0.26 campus_governance_nfr",
         "ticketCount": expected["ticketTotal"],
         "healthEventCount": expected["healthTotal"],
         "range": {"from": FROM, "to": TO},
         "rounds": ROUNDS,
-        "thresholdMs": 10000,
-        "avgMs": round(sum(durations) / len(durations), 2),
+        "thresholdMs": REPORT_THRESHOLD_MS,
+        "avgMs": round(sum(durations) / len(durations), ROUND_PRECISION),
         "p95Ms": durations[max(0, int(len(durations) * 0.95) - 1)],
         "maxMs": durations[-1],
-        "passed": durations[-1] <= 10000,
+        "passed": durations[-1] <= REPORT_THRESHOLD_MS,
         "details": rounds,
         "generatedAt": datetime.now(timezone.utc).isoformat(),
     }
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    with open(os.path.join(OUTPUT_DIR, "tn-e-005-real.json"), "w", encoding="utf-8") as fh:
-        json.dump(perf_report, fh, ensure_ascii=False, indent=2)
+    with open(os.path.join(OUTPUT_DIR, "tn-e-005-real.json"), "w", encoding="utf-8") as handle:
+        json.dump(perf_report, handle, ensure_ascii=False, indent=2)
     print(f"TN-E-005 real tickets={expected['ticketTotal']} health={expected['healthTotal']} "
-          f"durations={[r['durationMs'] for r in rounds]} passed={perf_report['passed']}")
+          f"durations={[item['durationMs'] for item in rounds]} passed={perf_report['passed']}")
 
     lines = docx_lines(last_docx)
-    with open(last_docx, "rb") as fh:
-        docx_bytes = fh.read()
-    checks = []
-    mismatches = []
+    with open(last_docx, "rb") as handle:
+        docx_bytes = handle.read()
+    checks: list[dict] = []
+    mismatches: list[str] = []
 
-    def check(item, actual, exp):
-        match = actual == exp
-        checks.append({"item": item, "reportValue": actual, "sourceValue": exp, "match": match})
+    def check(item: str, actual: object, expected_value: object) -> None:
+        """记录单项对账结果，不一致时加入 mismatches。"""
+        match = actual == expected_value
+        checks.append({"item": item, "reportValue": actual,
+                       "sourceValue": expected_value, "match": match})
         if not match:
-            mismatches.append(f"{item}: report={actual} source={exp}")
+            mismatches.append(f"{item}: report={actual} source={expected_value}")
 
     check("工单总数", value_after(lines, "工单总数："), expected["ticketTotal"])
-    check("工单状态分布", parse_section_counts(lines, "一、工单统计", "二、健康事件统计", "状态"), expected["ticketStatus"])
-    check("工单类型分布", parse_section_counts(lines, "一、工单统计", "二、健康事件统计", "类型"), expected["ticketType"])
+    check("工单状态分布",
+          parse_section_counts(lines, "一、工单统计", "二、健康事件统计", "状态"),
+          expected["ticketStatus"])
+    check("工单类型分布",
+          parse_section_counts(lines, "一、工单统计", "二、健康事件统计", "类型"),
+          expected["ticketType"])
     check("已修复工单数", value_after(lines, "已修复工单数："), expected["repaired"])
     check("健康事件总数", value_after(lines, "健康事件总数："), expected["healthTotal"])
-    check("健康事件状态分布", parse_section_counts(lines, "二、健康事件统计", "三、缺失数据说明", "状态"), expected["healthStatus"])
-    check("健康事件来源分布", parse_section_counts(lines, "二、健康事件统计", "三、缺失数据说明", "来源"), expected["healthSource"])
-    check("健康事件类型分布", parse_section_counts(lines, "二、健康事件统计", "三、缺失数据说明", "类型"), expected["healthType"])
+    check("健康事件状态分布",
+          parse_section_counts(lines, "二、健康事件统计", "三、缺失数据说明", "状态"),
+          expected["healthStatus"])
+    check("健康事件来源分布",
+          parse_section_counts(lines, "二、健康事件统计", "三、缺失数据说明", "来源"),
+          expected["healthSource"])
+    check("健康事件类型分布",
+          parse_section_counts(lines, "二、健康事件统计", "三、缺失数据说明", "类型"),
+          expected["healthType"])
     check("无缺失数据说明", "无缺失数据说明" in lines, True)
-    check("不编造诊断结论", any(l.startswith("诊断结论：") or l.startswith("建议：") for l in lines), False)
+    check("不编造诊断结论",
+          any(l.startswith("诊断结论：") or l.startswith("建议：") for l in lines), False)
 
-    matched = sum(1 for c in checks if c["match"])
+    matched = sum(1 for item in checks if item["match"])
     correctness_report = {
         "testId": "TN-E-006",
-        "mode": "real DOCX parsed from isolated deployment and reconciled against MySQL source tables",
+        "mode": "real DOCX parsed from isolated deployment and reconciled "
+                "against MySQL source tables",
         "reportId": last_report_id,
         "docxSha256": hashlib.sha256(docx_bytes).hexdigest(),
         "checkItems": len(checks),
@@ -219,9 +276,10 @@ def main():
         "passed": not mismatches,
         "generatedAt": datetime.now(timezone.utc).isoformat(),
     }
-    with open(os.path.join(OUTPUT_DIR, "tn-e-006-real.json"), "w", encoding="utf-8") as fh:
-        json.dump(correctness_report, fh, ensure_ascii=False, indent=2)
-    print(f"TN-E-006 real report={last_report_id} checks={len(checks)} matched={matched} rate={matched/len(checks)}")
+    with open(os.path.join(OUTPUT_DIR, "tn-e-006-real.json"), "w", encoding="utf-8") as handle:
+        json.dump(correctness_report, handle, ensure_ascii=False, indent=2)
+    print(f"TN-E-006 real report={last_report_id} checks={len(checks)} matched={matched} "
+          f"rate={matched / len(checks)}")
     if mismatches:
         print("MISMATCHES", mismatches, file=sys.stderr)
         sys.exit(1)

@@ -15,6 +15,9 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * ReportDownloadUrlSignerTest 自动化测试类。
+ */
 @DisplayName("报告短期下载链接 HMAC 签名、过期与篡改校验单元测试")
 class ReportDownloadUrlSignerTest {
 

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -31,11 +33,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+/**
+ * NfrE008SecurityAcceptanceTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("TN-E-008 角色与对象级权限越权拦截率 100% 验收")
 class NfrE008SecurityAcceptanceTest {
+
+    private static final Logger log = LoggerFactory.getLogger(NfrE008SecurityAcceptanceTest.class);
 
     private static final String ADMIN1 = "Bearer test-governance-admin-token";
     private static final String ADMIN2 = "Bearer test-governance-admin2-token";
@@ -48,17 +55,25 @@ class NfrE008SecurityAcceptanceTest {
     private static final String T1 = "FB-20261216-0000000000000801";
     private static final String T2 = "FB-20261216-0000000000000802";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
     private final List<Map<String, Object>> cases = new ArrayList<>();
     private String reportId;
+
+    @Autowired
+    NfrE008SecurityAcceptanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() throws Exception {
@@ -233,7 +248,8 @@ class NfrE008SecurityAcceptanceTest {
                 ADMIN1, null, null, 403, 40301);
         expectBlocked("角色越权", "治理管理员调用 A 回执接口", "POST",
                 "/api/v1/governance/tickets/" + T1 + "/handover-receipt",
-                ADMIN1, "{\"version\":1,\"receiverId\":\"r\",\"receivedAt\":\"2026-12-16T10:00:00Z\",\"conclusion\":\"c\"}",
+                ADMIN1, "{\"version\":1,\"receiverId\":\"r\",\"receivedAt\":\"2026-12-16T10:00:00Z\"," +
+                        "\"conclusion\":\"c\"}",
                 "nfr8-admin-receipt", 403, 40301);
         expectBlocked("角色越权", "治理管理员查询学生反馈列表", "GET",
                 "/api/v1/governance/feedbacks/mine", ADMIN1, null, null, 403, 40301);
@@ -254,7 +270,7 @@ class NfrE008SecurityAcceptanceTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-008.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-008 cases=" + cases.size() + " intercepted=" + intercepted + " rate=" + rate);
+        log.info("TN-E-008 cases={} intercepted={} rate={}", cases.size(), intercepted, rate);
         assertEquals(cases.size(), intercepted, "存在未拦截越权用例");
         assertEquals(1.0, rate);
         assertEquals(2, jdbcTemplate.queryForObject(

@@ -5,10 +5,12 @@ import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.FeedbackContext;
 import cn.edu.cumt.campus.governance.domain.FeedbackSubmissionResult;
 import cn.edu.cumt.campus.governance.domain.FeedbackTicket;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.IdempotencyRecord;
 import cn.edu.cumt.campus.governance.domain.ProblemType;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.TicketAudit;
+import cn.edu.cumt.campus.governance.domain.TicketStatus;
 import cn.edu.cumt.campus.governance.domain.port.EligibilityOutcome;
 import cn.edu.cumt.campus.governance.domain.port.EligibilityVerifier;
 import cn.edu.cumt.campus.governance.domain.port.FeedbackContextDecoder;
@@ -34,6 +36,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
+/**
+ * 学生反馈提交用例，负责鉴权、上下文解密、资格校验、幂等重放与建单审计。
+ */
 @Service
 public class FeedbackService {
 
@@ -42,6 +47,9 @@ public class FeedbackService {
     private static final Logger log = LoggerFactory.getLogger(FeedbackService.class);
     private static final int MAX_DESCRIPTION_BYTES = 65535;
     private static final int MAX_TICKET_COLLISION_ATTEMPTS = 3;
+    private static final String AUDIT_ACTION_CREATE = "CREATE";
+    private static final String AUDIT_CONCLUSION_CREATE = "反馈提交建单";
+    private static final String CREATE_AUDIT_SNAPSHOT = "{\"status\":\"PENDING\"}";
 
     private final StudentAuthenticator studentAuthenticator;
     private final FeedbackContextDecoder contextDecoder;
@@ -52,6 +60,18 @@ public class FeedbackService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
+    /**
+     * 创建 {@link FeedbackService} 实例并注入所需依赖。
+     *
+     * @param studentAuthenticator 入参 {@code studentAuthenticator}
+     * @param contextDecoder 入参 {@code contextDecoder}
+     * @param eligibilityVerifier 入参 {@code eligibilityVerifier}
+     * @param feedbackRepository 入参 {@code feedbackRepository}
+     * @param ticketNumberGenerator 入参 {@code ticketNumberGenerator}
+     * @param transactionTemplate 入参 {@code transactionTemplate}
+     * @param objectMapper 入参 {@code objectMapper}
+     * @param clock 入参 {@code clock}
+     */
     public FeedbackService(
             StudentAuthenticator studentAuthenticator,
             FeedbackContextDecoder contextDecoder,
@@ -72,6 +92,16 @@ public class FeedbackService {
         this.clock = clock;
     }
 
+    /**
+     * 提交学生具体座位问题反馈（IF-E-01），完成鉴权、参数校验、幂等与建单。
+     *
+     * @param authorizationHeader Authorization 请求头（Bearer 令牌）
+     * @param idempotencyKey Idempotency-Key 幂等键
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @param command 反馈提交命令
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public FeedbackSubmissionResult submit(
             String authorizationHeader,
             String idempotencyKey,
@@ -127,7 +157,7 @@ public class FeedbackService {
                     context.posId(),
                     validated.type(),
                     validated.description(),
-                    "PENDING",
+                    TicketStatus.PENDING.name(),
                     context.observedAt(),
                     context.source(),
                     now,
@@ -136,10 +166,10 @@ public class FeedbackService {
             TicketAudit audit = new TicketAudit(
                     ticketNo,
                     principal.userId(),
-                    "CREATE",
-                    "PENDING",
-                    "{\"status\":\"PENDING\"}",
-                    "反馈提交建单",
+                    AUDIT_ACTION_CREATE,
+                    TicketStatus.PENDING.name(),
+                    CREATE_AUDIT_SNAPSHOT,
+                    AUDIT_CONCLUSION_CREATE,
                     now,
                     traceId
             );
@@ -181,7 +211,8 @@ public class FeedbackService {
     }
 
     private void validateIdempotencyKey(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isEmpty() || idempotencyKey.length() > 128) {
+        if (idempotencyKey == null || idempotencyKey.isEmpty()
+                || idempotencyKey.length() > GovernanceConstants.MAX_IDEMPOTENCY_KEY_LENGTH) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
     }
@@ -193,7 +224,7 @@ public class FeedbackService {
         canonical.put("description", command.description());
         try {
             byte[] payload = objectMapper.writeValueAsString(canonical).getBytes(StandardCharsets.UTF_8);
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(payload);
+            byte[] digest = MessageDigest.getInstance(GovernanceConstants.SHA_256).digest(payload);
             return HexFormat.of().formatHex(digest);
         } catch (JsonProcessingException | NoSuchAlgorithmException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
@@ -212,8 +243,8 @@ public class FeedbackService {
 
     private void logOutcome(String traceId, long startedAt) {
         long durationMs = (System.nanoTime() - startedAt) / 1_000_000L;
-        log.info("event=feedback_submit route=/api/v1/governance/feedbacks traceId={} status=200 code=0 durationMs={} outcome=SUCCESS",
-                traceId, durationMs);
+        log.info("event=feedback_submit route=/api/v1/governance/feedbacks traceId={} "
+                + "status=200 code=0 durationMs={} outcome=SUCCESS", traceId, durationMs);
     }
 
     private record Validation(String ctx, ProblemType type, String description) {

@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,21 +26,34 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * NfrE002DiagnosisAccuracyTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("TN-E-002 系统健康诊断分类准确率 ≥95% 评测")
 class NfrE002DiagnosisAccuracyTest {
 
+    private static final Logger log = LoggerFactory.getLogger(NfrE002DiagnosisAccuracyTest.class);
+
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655442002";
 
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
+    private final HealthDiagnosisService healthDiagnosisService;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    NfrE002DiagnosisAccuracyTest(
+            HealthDiagnosisService healthDiagnosisService,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.healthDiagnosisService = healthDiagnosisService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -99,8 +114,8 @@ class NfrE002DiagnosisAccuracyTest {
                 HealthEvent event = healthDiagnosisService.recordSignal(new HealthSignal(
                         source, healthType, scopeKey, scopeJson, roomId, "ERROR",
                         now.minusMillis(5), now.minusMillis(5), null, TRACE)).orElseThrow();
-                String actual = event.healthType() + (("OPEN".equals(event.status()) && source.equals(event.sourceModule()))
-                        ? "" : "#INVALID");
+                boolean open = "OPEN".equals(event.status()) && source.equals(event.sourceModule());
+                String actual = event.healthType() + (open ? "" : "#INVALID");
                 samples.add(new Sample("FAULT-" + healthType + "-" + i, healthType, actual));
             }
         }
@@ -134,9 +149,9 @@ class NfrE002DiagnosisAccuracyTest {
         report.put("generatedAt", Instant.now().toString());
         Path dir = Path.of(System.getProperty("nfr.evidence.dir", "target/nfr-evidence"));
         Files.createDirectories(dir);
-        Files.writeString(dir.resolve("tn-e-002.json"), objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-002 accuracy=" + accuracy + " correct=" + correct + "/" + samples.size()
-                + " confusion=" + confusion);
+        Files.writeString(dir.resolve("tn-e-002.json"),
+                objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
+        log.info("TN-E-002 accuracy={} correct={}/{} confusion={}", accuracy, correct, samples.size(), confusion);
 
         assertTrue(accuracy >= 0.95, "诊断分类准确率需 ≥95%，实际=" + accuracy);
         assertTrue(misclassified.isEmpty(), "存在错分样本: " + misclassified);

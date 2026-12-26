@@ -24,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * OutboxKafkaRelayTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("E 模块 Outbox Kafka 中继（restriction.changed 投递）测试")
@@ -31,13 +34,20 @@ class OutboxKafkaRelayTest {
 
     private static final Instant T0 = Instant.parse("2026-12-16T10:00:00Z");
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private OutboxRelayRepository repository;
+    private final OutboxRelayRepository repository;
 
     private MutableClock clock;
+
+    @Autowired
+    OutboxKafkaRelayTest(
+            JdbcTemplate jdbcTemplate,
+            OutboxRelayRepository repository
+    ) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.repository = repository;
+    }
 
     @BeforeEach
     void resetState() {
@@ -117,7 +127,8 @@ class OutboxKafkaRelayTest {
         insertOutbox(staleId, "B2-A302:1:P-72", 1, "SENDING", 0, T0.minusSeconds(5), T0.minusSeconds(1),
                 "campus.restriction.changed.v1", "{}");
         List<String> sent = new ArrayList<>();
-        OutboxKafkaRelay okRelay = new OutboxKafkaRelay(repository, (topic, key, payload) -> sent.add(topic), clock, 20, 30, 2);
+        OutboxKafkaRelay okRelay = new OutboxKafkaRelay(
+                repository, (topic, key, payload) -> sent.add(topic), clock, 20, 30, 2);
         assertEquals(1, okRelay.pollAndDispatch());
         assertEquals(1, sent.size());
         assertEquals("PUBLISHED", row(staleId).status);
@@ -126,7 +137,8 @@ class OutboxKafkaRelayTest {
 
     private MapRow row(String eventId) {
         return jdbcTemplate.queryForObject(
-                "SELECT status, retry_count, next_retry_at, lease_until, lease_token, last_error, published_at FROM outbox_event WHERE event_id = ?",
+                "SELECT status, retry_count, next_retry_at, lease_until, lease_token, last_error, published_at FROM " +
+                        "outbox_event WHERE event_id = ?",
                 (rs, rowNum) -> new MapRow(
                         rs.getString("status"),
                         rs.getInt("retry_count"),

@@ -9,9 +9,18 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/**
+ * 报告存储条件装配（本地私有目录或 OBS 私有桶）。
+ */
 @Configuration
 public class ReportStorageConfig {
 
+    /**
+     * 条件装配本地私有目录报告存储。
+     *
+     * @param properties 入参 {@code properties}
+     * @return 处理结果或查询结果
+     */
     @Bean
     @ConditionalOnProperty(
             prefix = "campus.governance.report",
@@ -23,6 +32,12 @@ public class ReportStorageConfig {
         return new LocalReportFileStorage(properties.getReport().getStorageDir());
     }
 
+    /**
+     * 创建 OBS 客户端（使用私有桶配置）。
+     *
+     * @param properties 入参 {@code properties}
+     * @return 处理结果或查询结果
+     */
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "campus.governance.report", name = "storage-type", havingValue = "obs")
     public ObsClient obsClient(GovernanceProperties properties) {
@@ -38,6 +53,13 @@ public class ReportStorageConfig {
         return new ObsClient(report.getObsAccessKey(), report.getObsSecretKey(), configuration);
     }
 
+    /**
+     * 条件装配 OBS 私有桶报告存储。
+     *
+     * @param obsClient 入参 {@code obsClient}
+     * @param properties 入参 {@code properties}
+     * @return 处理结果或查询结果
+     */
     @Bean
     @ConditionalOnProperty(prefix = "campus.governance.report", name = "storage-type", havingValue = "obs")
     public ReportFileStorage obsReportFileStorage(ObsClient obsClient, GovernanceProperties properties) {

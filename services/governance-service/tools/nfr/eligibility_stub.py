@@ -9,26 +9,41 @@ from __future__ import annotations
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+HTTP_OK = 200
+HTTP_NOT_FOUND = 404
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 28091
+ELIGIBILITY_PATH_PARTS = 6
 
 
 class Handler(BaseHTTPRequestHandler):
+    """HTTP handler exposing /health and IF-A-02 eligibility stub responses."""
+
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt, *args):  # noqa: A003
+    def log_message(self, fmt: str, *args: object) -> None:
+        """Suppress default request logging to keep load-test output clean."""
         return
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self) -> None:  # noqa: N802
+        """Serve the eligibility stub for GET requests."""
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            self._send(200, {"status": "UP"})
+            self._send(HTTP_OK, {"status": "UP"})
             return
         parts = parsed.path.strip("/").split("/")
-        if len(parts) == 6 and parts[:4] == ["api", "v1", "resource", "rooms"] and parts[5] == "eligibility":
+        if (
+            len(parts) == ELIGIBILITY_PATH_PARTS
+            and parts[:4] == ["api", "v1", "resource", "rooms"]
+            and parts[5] == "eligibility"
+        ):
             room_id = parts[4]
-            qs = parse_qs(parsed.query)
-            date = (qs.get("date") or [""])[0]
-            slot = (qs.get("slot") or [""])[0]
+            query_params = parse_qs(parsed.query)
+            date = (query_params.get("date") or [""])[0]
+            slot = (query_params.get("slot") or [""])[0]
             trace_id = self.headers.get("X-Trace-Id", "")
             body = {
                 "code": 0,
@@ -47,11 +62,15 @@ class Handler(BaseHTTPRequestHandler):
                     "validTo": "2026-12-17T00:00:00Z",
                 },
             }
-            self._send(200, body, trace_id)
+            self._send(HTTP_OK, body, trace_id)
             return
-        self._send(404, {"code": 40401, "message": "not found", "traceId": "", "data": None})
+        self._send(
+            HTTP_NOT_FOUND,
+            {"code": 40401, "message": "not found", "traceId": "", "data": None},
+        )
 
-    def _send(self, status: int, body: dict, trace_id: str = ""):
+    def _send(self, status: int, body: dict[str, Any], trace_id: str = "") -> None:
+        """Write a JSON response with optional X-Trace-Id echo."""
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -62,10 +81,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-def main():
+def main() -> None:
+    """Start the eligibility stub HTTP server."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=28091)
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"eligibility stub listening on {args.host}:{args.port}", flush=True)

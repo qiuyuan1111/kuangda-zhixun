@@ -1,5 +1,8 @@
 package cn.edu.cumt.campus.governance.domain;
 
+/**
+ * 项目统一业务错误码与 HTTP 状态映射。
+ */
 public enum ErrorCode {
     BAD_REQUEST(40001, 400, "参数错误"),
     UNAUTHENTICATED(40101, 401, "未认证"),
@@ -21,14 +24,29 @@ public enum ErrorCode {
         this.message = message;
     }
 
+    /**
+     * 返回业务码。
+     *
+     * @return 处理结果或查询结果
+     */
     public int code() {
         return code;
     }
 
+    /**
+     * 返回对应 HTTP 状态码。
+     *
+     * @return 处理结果或查询结果
+     */
     public int httpStatus() {
         return httpStatus;
     }
 
+    /**
+     * 返回默认错误消息。
+     *
+     * @return 处理结果或查询结果
+     */
     public String message() {
         return message;
     }

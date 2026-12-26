@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.governance.api;
 
+import cn.edu.cumt.campus.governance.support.TestThreadPools;
+
 import cn.edu.cumt.campus.governance.application.TicketWorkflowService;
 import cn.edu.cumt.campus.governance.domain.VerifyTransitionResult;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -27,7 +29,6 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -42,6 +43,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TicketWorkflowIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -55,17 +59,26 @@ class TicketWorkflowIntegrationTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440401";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440402";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final TicketWorkflowService ticketWorkflowService;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    private TicketWorkflowService ticketWorkflowService;
+    TicketWorkflowIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            TicketWorkflowService ticketWorkflowService
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.ticketWorkflowService = ticketWorkflowService;
+    }
 
     @BeforeEach
     void resetState() {
@@ -335,12 +348,15 @@ class TicketWorkflowIntegrationTest {
         assertEquals("现场证据-001", jdbcTemplate.queryForObject(
                 "SELECT description FROM ticket_evidence WHERE ticket_no = ?", String.class, ticketNo));
 
-        Map<String, Object> restriction = jdbcTemplate.queryForMap("SELECT * FROM seat_restriction");
+        Map<String, Object> restriction = jdbcTemplate.queryForMap("SELECT id, room_id, layout_version, pos_id, " +
+                "restricted, active_case_count, reason, last_ticket_no, updated_at, version FROM seat_restriction");
         assertEquals("B2-A302", restriction.get("room_id"));
         assertEquals("P-21", restriction.get("pos_id"));
         assertEquals(true, restriction.get("restricted"));
         assertEquals(1, ((Number) restriction.get("active_case_count")).intValue());
-        Map<String, Object> condition = jdbcTemplate.queryForMap("SELECT * FROM seat_restriction_case");
+        Map<String, Object> condition = jdbcTemplate.queryForMap("SELECT condition_id, ticket_no, room_id, " +
+                "layout_version, pos_id, fault_type, reason, restricted, verifier_id, verified_at, " +
+                "repair_confirmed_by, repaired_at, version FROM seat_restriction_case");
         assertEquals(ticketNo, condition.get("ticket_no"));
         assertEquals("DAMAGED", condition.get("fault_type"));
         assertEquals(true, condition.get("restricted"));
@@ -350,7 +366,9 @@ class TicketWorkflowIntegrationTest {
                 "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
 
         assertEquals(1, count("outbox_event"));
-        Map<String, Object> outbox = jdbcTemplate.queryForMap("SELECT * FROM outbox_event");
+        Map<String, Object> outbox = jdbcTemplate.queryForMap("SELECT event_id, event_type, aggregate_key, " +
+                "aggregate_version, topic, payload, status, retry_count, next_retry_at, lease_until, lease_token, " +
+                "last_error, created_at, published_at, trace_id FROM outbox_event");
         assertEquals("restriction.changed", outbox.get("event_type"));
         assertEquals("PENDING", outbox.get("status"));
         assertEquals("campus.restriction.changed.v1", outbox.get("topic"));
@@ -440,7 +458,7 @@ class TicketWorkflowIntegrationTest {
         accept(ticket1, 1, TRACE_1);
         accept(ticket2, 1, TRACE_1);
 
-        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ExecutorService pool = TestThreadPools.fixed("ticket-workflow", 2);
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         try {
@@ -521,14 +539,17 @@ class TicketWorkflowIntegrationTest {
         assertEquals(false, conditionRow1.get("restricted"));
         assertEquals("gov-admin-001", conditionRow1.get("repair_confirmed_by"));
         assertNotNull(conditionRow1.get("repaired_at"));
-        Map<String, Object> restrictionAfterOne = jdbcTemplate.queryForMap("SELECT * FROM seat_restriction");
+        Map<String, Object> restrictionAfterOne = jdbcTemplate.queryForMap("SELECT id, room_id, layout_version, " +
+                "pos_id, restricted, active_case_count, reason, last_ticket_no, updated_at, version FROM " +
+                "seat_restriction");
         assertEquals(true, restrictionAfterOne.get("restricted"));
         assertEquals(1, ((Number) restrictionAfterOne.get("active_case_count")).intValue());
         assertEquals(3L, jdbcTemplate.queryForObject(
                 "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
         assertEquals(3, count("outbox_event"));
         JsonNode outboxAfterOne = objectMapper.readTree(jdbcTemplate.queryForObject(
-                "SELECT payload FROM outbox_event ORDER BY created_at DESC, aggregate_version DESC LIMIT 1", String.class));
+                "SELECT payload FROM outbox_event ORDER BY created_at DESC, "
+                        + "aggregate_version DESC LIMIT 1", String.class));
         assertTrue(outboxAfterOne.get("payload").get("restricted").asBoolean());
         assertTrue(outboxAfterOne.get("payload").has("verifiedAt"));
 
@@ -545,7 +566,9 @@ class TicketWorkflowIntegrationTest {
                 + "\",\"evidence\":\"修复证据-2\",\"conclusion\":\"已修复2\"}";
         JsonNode repaired2 = assertSuccess(postJson(path2, ADMIN_TOKEN, "k-repair-2", TRACE_1, body2), TRACE_1);
         assertEquals("REPAIRED", repaired2.get("status").asText());
-        Map<String, Object> restrictionAfterAll = jdbcTemplate.queryForMap("SELECT * FROM seat_restriction");
+        Map<String, Object> restrictionAfterAll = jdbcTemplate.queryForMap("SELECT id, room_id, layout_version, " +
+                "pos_id, restricted, active_case_count, reason, last_ticket_no, updated_at, version FROM " +
+                "seat_restriction");
         assertEquals(false, restrictionAfterAll.get("restricted"));
         assertEquals(0, ((Number) restrictionAfterAll.get("active_case_count")).intValue());
         assertNull(restrictionAfterAll.get("reason"));
@@ -553,7 +576,8 @@ class TicketWorkflowIntegrationTest {
                 "SELECT snapshot_version FROM restriction_snapshot_state", Long.class).longValue());
         assertEquals(4, count("outbox_event"));
         JsonNode outboxAfterAll = objectMapper.readTree(jdbcTemplate.queryForObject(
-                "SELECT payload FROM outbox_event ORDER BY created_at DESC, aggregate_version DESC LIMIT 1", String.class));
+                "SELECT payload FROM outbox_event ORDER BY created_at DESC, "
+                        + "aggregate_version DESC LIMIT 1", String.class));
         assertFalse(outboxAfterAll.get("payload").get("restricted").asBoolean());
         assertTrue(outboxAfterAll.get("payload").has("repairedAt"));
         assertFalse(outboxAfterAll.get("payload").has("verifiedAt"));
@@ -582,7 +606,9 @@ class TicketWorkflowIntegrationTest {
         assertEquals(1L, ((Number) ticket.get("layout_version")).longValue());
         assertEquals("P-OLD-1", ticket.get("pos_id"));
         assertEquals(2L, ((Number) ticket.get("version")).longValue());
-        Map<String, Object> mapping = jdbcTemplate.queryForMap("SELECT * FROM ticket_layout_mapping");
+        Map<String, Object> mapping = jdbcTemplate.queryForMap("SELECT mapping_id, ticket_no, room_id, " +
+                "old_layout_version, old_pos_id, new_layout_version, new_pos_id, mapping_status, mapping_basis, " +
+                "reviewer_id, created_at, reviewed_at FROM ticket_layout_mapping");
         assertEquals(ticket1, mapping.get("ticket_no"));
         assertEquals("B2-A302", mapping.get("room_id"));
         assertEquals(1L, ((Number) mapping.get("old_layout_version")).longValue());
@@ -621,7 +647,9 @@ class TicketWorkflowIntegrationTest {
         assertEquals("PENDING", reliable.get("status").asText());
         assertEquals(2, reliable.get("version").asLong());
         Map<String, Object> confirmed = jdbcTemplate.queryForMap(
-                "SELECT * FROM ticket_layout_mapping WHERE ticket_no = ?", ticket2);
+                "SELECT mapping_id, ticket_no, room_id, old_layout_version, old_pos_id, new_layout_version, " +
+                        "new_pos_id, mapping_status, mapping_basis, reviewer_id, created_at, reviewed_at FROM " +
+                        "ticket_layout_mapping WHERE ticket_no = ?", ticket2);
         assertEquals("CONFIRMED", confirmed.get("mapping_status"));
         assertEquals("P-NEW-2", confirmed.get("new_pos_id"));
         assertEquals("gov-admin-001", confirmed.get("reviewer_id"));
