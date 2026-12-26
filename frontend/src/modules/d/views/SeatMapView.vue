@@ -14,6 +14,9 @@ import {
   feedbackContextIdempotencyKey,
   formatDateTime,
   invalidTypeLabel,
+  locationText,
+  floorText,
+  seatSummary,
   isFeedbackEligible,
   remainingInvalidKeys,
   restrictionNote,
@@ -22,9 +25,11 @@ import {
   type SeatPoint,
 } from '../rules'
 import SeatMapSvg from './SeatMapSvg.vue'
-import { hasLauncher, slotText } from '@/studio/context'
+import { buildingName, clock, hasLauncher, slotText } from '@/studio/context'
+import Glyph from '@/studio/Glyph.vue'
+import './seatmap.css'
 
-type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'error'
+type ConnectionState = 'empty' | 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'error'
 
 const route = useRoute()
 const router = useRouter()
@@ -57,16 +62,10 @@ let activeAbort: AbortController | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let resolveDelay: (() => void) | null = null
 
-const roomLabel = computed(() => {
-  const room = detail.value?.room
-  if (!room) return roomId.value
-  const parts: string[] = []
-  if (room.building) parts.push(room.building)
-  if (room.floor !== null && room.floor !== undefined) parts.push(`${room.floor} 层`)
-  if (room.roomNo) parts.push(room.roomNo)
-  return parts.length ? parts.join(' ') : roomId.value
-})
-
+const room = computed(() => detail.value?.room)
+const building = computed(() => buildingName(locationText(room.value?.building)))
+const summary = computed(() => seatSummary(seats.value))
+const fromMap = String(window.history.state?.back || '').startsWith('/boxue')
 const selectedSeat = computed(
   () => seats.value.find((seat) => seat.seatKey === selectedKey.value) ?? null,
 )
@@ -80,6 +79,8 @@ const canFeedback = computed(
 
 const connectionLabel = computed(() => {
   switch (connection.value) {
+    case 'empty':
+      return '暂无数据'
     case 'connected':
       return '实时更新中'
     case 'connecting':
@@ -93,18 +94,17 @@ const connectionLabel = computed(() => {
   }
 })
 
-const connectionTagType = computed<'success' | 'info' | 'warning' | 'danger'>(() => {
-  switch (connection.value) {
-    case 'connected':
-      return 'success'
-    case 'connecting':
-      return 'info'
-    case 'reconnecting':
-      return 'warning'
-    default:
-      return 'danger'
-  }
-})
+function clearDetail() {
+  detail.value = null
+  seats.value = []
+  pageId.value = ''
+  invalid.value = null
+  affectedInvalidKeys.value = []
+  selectedKey.value = null
+  source.value = null
+  latestCaptureTime.value = null
+  feedbackError.value = ''
+}
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -180,14 +180,9 @@ function handleStreamEvent(
       break
     }
     case 'closed': {
-      pageId.value = ''
+      clearDetail()
       terminalMessage.value = evt.data.message || '教室当前不可用'
       connection.value = 'closed'
-      seats.value = []
-      selectedKey.value = null
-      invalid.value = null
-      affectedInvalidKeys.value = []
-      feedbackError.value = ''
       stop('closed')
       break
     }
@@ -195,7 +190,7 @@ function handleStreamEvent(
       if (detail.value && evt.data.layoutVersion !== detail.value.layoutVersion) {
         connection.value = 'reconnecting'
         errorMessage.value = '布局版本已更新，正在重新获取详情'
-        markSeatsUnconfirmed()
+        clearDetail()
         stop('layout')
       } else if (!detail.value) {
         pageId.value = page
@@ -240,6 +235,14 @@ async function runLoop(gen: number) {
         signal: controller.signal,
       })
       if (gen !== generation) return
+      if (!snapshot.data?.seats?.length) {
+        clearDetail()
+        if (snapshot.data) detail.value = snapshot.data
+        connection.value = 'empty'
+        loading.value = false
+        errorMessage.value = ''
+        return
+      }
       const pid = snapshot.headers.get('x-page-id')
       if (!pid) {
         throw new ApiError('D 服务未返回页面标识 X-Page-Id', 50301, snapshot.envelope.traceId, 503)
@@ -258,7 +261,7 @@ async function runLoop(gen: number) {
           roomId.value,
           pid,
           (evt) => {
-            if (gen !== generation) return
+            if (gen !== generation || controller.signal.aborted) return
             handleStreamEvent(evt, pid, (reason) => {
               stopReason = reason
               controller.abort()
@@ -279,9 +282,9 @@ async function runLoop(gen: number) {
         continue
       }
       if (isTerminalApiError(streamError)) {
+        clearDetail()
         connection.value = 'error'
         errorMessage.value = errorText(streamError)
-        markSeatsUnconfirmed()
         return
       }
       connection.value = 'reconnecting'
@@ -295,6 +298,7 @@ async function runLoop(gen: number) {
       if (gen !== generation) return
       if (error instanceof DOMException && error.name === 'AbortError') return
       if (isTerminalApiError(error)) {
+        clearDetail()
         loading.value = false
         connection.value = 'error'
         errorMessage.value = errorText(error)
@@ -323,11 +327,11 @@ function stopConnection() {
 function startConnection() {
   stopConnection()
   const gen = generation
+  clearDetail()
   terminalMessage.value = ''
-  feedbackError.value = ''
   errorMessage.value = ''
   connection.value = 'connecting'
-  loading.value = !detail.value
+  loading.value = true
   void runLoop(gen)
 }
 
@@ -339,6 +343,8 @@ function selectSeat(seat: SeatPoint) {
 async function openFeedback() {
   const seat = selectedSeat.value
   if (!seat || !detail.value || !canFeedback.value || feedbackBusy.value) return
+  const gen = generation
+  const page = pageId.value
   feedbackBusy.value = true
   feedbackError.value = ''
   try {
@@ -354,6 +360,8 @@ async function openFeedback() {
       pageId.value,
       idempotencyKey,
     )
+    // A closure, remap or new selection invalidates an in-flight handoff.
+    if (gen !== generation || page !== pageId.value || selectedKey.value !== seat.seatKey || !canFeedback.value) return
     await router.push({
       path: '/feedback/new',
       query: {
@@ -365,75 +373,147 @@ async function openFeedback() {
       },
     })
   } catch (error) {
-    feedbackError.value = errorText(error)
+    if (page === pageId.value && selectedKey.value === seat.seatKey) feedbackError.value = errorText(error)
   } finally {
     feedbackBusy.value = false
   }
 }
 
 watch([roomId, () => route.query.date, () => route.query.slot], () => {
-  if (!route.path.startsWith("/rooms/")) return
+  if (!route.path.startsWith('/rooms/')) return
   date.value = typeof route.query.date === 'string' ? route.query.date : todayInCampus()
   slot.value = typeof route.query.slot === 'string' ? route.query.slot : 'S3'
-  detail.value = null
-  seats.value = []
-  selectedKey.value = null
   startConnection()
 })
 
 onMounted(startConnection)
 onBeforeUnmount(stopConnection)
-import Glyph from '@/studio/Glyph.vue'
-const free=computed(()=>seats.value.filter(isFeedbackEligible).length)
+
 function back() {
-  if (String(window.history.state?.back || '').startsWith('/search')) router.back()
-  else void router.push({path:'/search',query:{date:date.value,slot:slot.value}})
+  if (fromMap || String(window.history.state?.back || '').startsWith('/search')) router.back()
+  else void router.push({ path: '/search', query: { date: date.value, slot: slot.value } })
 }
 </script>
+
 <template>
-  <button class="back" @click="back"><Glyph name="Back" :size="16"/>返回寻座</button>
-  <div class="split topline">
-    <div><h1>{{roomLabel}}</h1><p class="muted context">{{date}}　{{slotText(slot)}}　·　{{source === 'SIMULATED' ? (hasLauncher ? '实拍推理 · 联调' : '模拟序列') : source === 'LIVE' ? '实时观测' : '等待观测'}}</p></div>
-    <div class="flex">
-      <span class="chip" :class="{warm:connectionTagType!=='success'}"><i class="dot"/>{{connectionLabel}}</span>
-      <button class="btn compact" @click="startConnection"><Glyph name="Refresh" :size="15"/>刷新</button>
+  <div class="d-screen">
+    <div class="split actions">
+      <button class="back" @click="back"><Glyph name="Back" :size="17"/>{{ fromMap ? '返回博学楼' : '返回寻座' }}</button>
+      <button class="btn compact" @click="startConnection"><Glyph name="Refresh" :size="16"/>刷新</button>
+    </div>
+    <div class="split topline">
+      <div>
+        <h1 v-if="detail" class="location">
+          <span aria-label="教学楼" :class="{ missing: !room?.building?.trim() }">{{ building }}</span>
+          <span aria-label="楼层" :class="{ missing: room?.floor == null }">{{ floorText(room?.floor) }}</span>
+          <span aria-label="房间号" :class="{ missing: !room?.roomNo?.trim() }">{{ locationText(room?.roomNo) }}</span>
+        </h1>
+        <h1 v-else>座位分布</h1>
+        <div class="context muted">
+          <span><Glyph name="Calendar" :size="16"/>{{ date }}　{{ slotText(slot) }}</span>
+          <span v-if="detail"><Glyph name="Clock" :size="16"/>公告时段 {{ locationText(detail.noticeSlot) }}</span>
+        </div>
+      </div>
+      <div class="context">
+        <span v-if="detail" class="source">
+          {{ source === 'SIMULATED' ? (hasLauncher ? '模拟视频 · 实拍联调' : '模拟视频') : source === 'LIVE' ? '实时监测' : '暂无观测' }}
+        </span>
+        <span class="muted capture" v-if="detail">采集 {{ clock(latestCaptureTime) }}</span>
+        <span class="chip" :class="{ warm: connection !== 'connected' }" role="status">
+          <i class="dot"/>{{ connectionLabel }}
+        </span>
+      </div>
+    </div>
+    <p v-if="errorMessage || terminalMessage" role="alert" class="alert">{{ terminalMessage || errorMessage }}</p>
+    <p v-if="invalid" role="alert" class="alert">{{ invalidTypeLabel(invalid.type) }} · {{ formatDateTime(invalid.since) }}，受影响的座位暂未确认。</p>
+    <div v-if="loading" class="panel blank" role="status">正在获取座位图…</div>
+    <div v-else-if="connection === 'empty'" class="panel blank" role="status">
+      <Glyph name="Grid" :size="30"/>暂无座位数据，请稍后刷新或查看其他教室。
+    </div>
+    <div v-else-if="detail && seats.length" class="room-layout">
+      <section class="panel padded map">
+        <div class="split">
+          <h2>座位分布 <span class="muted">共 {{ seats.length }} 座</span></h2>
+          <span class="availability">可推荐空座 <b>{{ summary.available ?? '—' }}</b></span>
+        </div>
+        <SeatMapSvg :seats="seats" :selected-key="selectedKey" interactive @select="selectSeat"/>
+      </section>
+      <aside class="stack">
+        <section class="panel padded stack selection" :class="{ active: selectedSeat }">
+          <div class="split">
+            <h2 class="flex"><Glyph name="Aim"/>{{ selectedSeat ? seatPresentation(selectedSeat).label : '座位详情' }}</h2>
+            <button v-if="selectedSeat" class="back" @click="selectedKey = null">取消选择</button>
+          </div>
+          <template v-if="selectedSeat">
+            <p v-if="restrictionNote(selectedSeat)" class="alert">{{ restrictionNote(selectedSeat) }}</p>
+            <p v-else-if="!canFeedback" class="muted">仅已确认空闲且未暂停推荐的座位可反馈。</p>
+            <p v-else class="muted explanation">如现场情况与座位图不符，或座椅、设施有损坏，请提交反馈。</p>
+            <button class="btn primary" :disabled="!canFeedback || feedbackBusy" @click="openFeedback">
+              <Glyph name="ChatDotSquare"/>{{ feedbackBusy ? '正在打开…' : '反馈此座位' }}
+            </button>
+            <p v-if="feedbackError" role="alert" class="error-text">{{ feedbackError }}</p>
+          </template>
+          <p v-else class="muted">点选座位查看状态。选择可推荐空座后，可以反馈现场问题。</p>
+        </section>
+        <section class="panel padded stack">
+          <h3 class="flex"><Glyph name="Clock"/>最近采集</h3>
+          <p class="muted">{{ formatDateTime(latestCaptureTime) }}</p>
+          <p class="muted">座位图仅供参考，点选不会预留座位。</p>
+        </section>
+      </aside>
     </div>
   </div>
-  <p class="alert" v-if="errorMessage || terminalMessage">{{terminalMessage || errorMessage}}</p>
-  <p class="alert" v-if="invalid">{{invalidTypeLabel(invalid.type)}} · {{formatDateTime(invalid.since)}}</p>
-  <div v-if="loading" class="panel blank">正在获取座位图…</div>
-  <div v-else-if="seats.length && !terminalMessage" class="room-layout">
-    <section class="panel padded">
-      <div class="split seat-heading"><h2>座位分布</h2><span class="muted">共 {{seats.length}} 座</span></div>
-      <SeatMapSvg :seats="seats" :selected-key="selectedKey" interactive @select="selectSeat"/>
-    </section>
-    <aside class="stack">
-      <div class="totals panel">
-        <span>可推荐空座</span>
-        <p><b>{{seats.every(s=>s.displayState==='UNCONFIRMED'||s.restricted===undefined) ? '—' : free}}</b> / {{seats.length}}</p>
-        <div class="flex"><Glyph name="Clock" :size="15"/>{{formatDateTime(latestCaptureTime)}}</div>
-      </div>
-      <section class="panel padded stack">
-        <div class="flex"><Glyph name="Aim"/><h3>座位详情</h3></div>
-        <template v-if="selectedSeat">
-          <div class="split"><b>{{seatPresentation(selectedSeat).label}}</b><button class="back cancel" @click="selectedKey=null">取消选择</button></div>
-          <p v-if="restrictionNote(selectedSeat)" class="alert">{{restrictionNote(selectedSeat)}}</p>
-          <p class="muted">{{canFeedback?'如现场情况与座位图不符，或座椅、设施有损坏，请提交反馈。':'请选择已确认空闲且未暂停推荐的座位反馈。'}}</p>
-          <button class="btn primary" :disabled="!canFeedback || feedbackBusy" @click="openFeedback"><Glyph name="ChatDotSquare"/>反馈此座位</button>
-          <p v-if="feedbackError" class="error-text">{{feedbackError}}</p>
-        </template>
-        <p v-else class="muted">点选座位查看当前状态，选中空闲座位后可以反馈问题。</p>
-      </section>
-      <p class="muted small note">座位图仅供参考，点选不会预留座位。</p>
-    </aside>
-  </div>
 </template>
+
 <style scoped>
-.room-layout{display:grid;grid-template-columns:minmax(0,1fr) 295px;gap:22px;align-items:start;margin-top:12px}
-.context{margin-top:6px}.seat-heading{margin-bottom:17px}.totals{padding:23px 26px;background:#075e50;color:white;position:relative;overflow:hidden}
-.totals:after{content:'';position:absolute;border:1px solid #ffffff32;border-radius:50%;width:205px;height:205px;right:-103px;top:-62px;box-shadow:0 0 0 16px #fff1,0 0 0 33px #fff1}
-.totals p{font-size:16px;color:#c2ded4;margin:5px 0 11px}.totals b{font-size:44px;color:white;line-height:1.25}.totals .flex{font-size:13px;color:#d1e8e2;gap:7px}
-.note{padding:0 10px}.cancel{margin:0}.alert{margin-bottom:12px}
-@media(max-width:900px){.room-layout{grid-template-columns:1fr;gap:12px}aside{grid-template-columns:1fr 1.6fr}.note{grid-column:1/-1}}
-@media(max-width:600px){aside{grid-template-columns:1fr}.totals{display:flex;align-items:center;gap:10px;padding:10px 13px}.totals .flex{margin-left:auto;font-size:11px;width:108px}.totals b{font-size:23px}.totals p{margin:0;font-size:12px}}
+.actions {margin: -8px 0 14px}
+.location, .context, .context span {display: flex; align-items: center; flex-wrap: wrap}
+.location {gap: 8px 16px}
+.location .missing::before {content: attr(aria-label); display: block; font-size: 13px; font-weight: 400; color: var(--muted)}
+.location span + span {border-left: 1px solid #cedcd5; padding-left: 16px}
+.context {gap: 6px 16px}
+.context span {gap: 6px}
+.context.muted {margin-top: 8px}
+.context .capture {display: none}
+.source {font-size: 14px; font-weight: 600; color: var(--accent)}
+.room-layout {display: grid; grid-template-columns: minmax(0, 1fr) 286px; gap: 20px; align-items: start}
+.map, .stack {min-width: 0}
+.map h2 span {font-weight: 400; margin-left: 8px}
+.availability {font-size: 14px; color: var(--accent); display: inline-flex; gap: 7px; align-items: center}
+.availability b {font-size: 24px; line-height: 1.3}
+.alert {margin-bottom: 12px}
+.selection .alert {margin-bottom: 0}
+.selection .btn {transition: none}
+.selection h2, .stack h3 {gap: 9px}
+.stack .el-icon {color: var(--accent)}
+.stack button .el-icon {color: inherit}
+@media (max-width: 900px) {
+  .context .capture {display: flex}
+  .room-layout {grid-template-columns: minmax(0, 1fr); gap: 12px}
+  aside {grid-template-columns: repeat(2, minmax(0, 1fr))}
+  .room-layout:has(.active) {padding-bottom: 155px}
+  .selection.active {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; border-radius: 16px 16px 0 0;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); gap: 6px 12px;
+    box-shadow: 0 -8px 32px #173e351a; max-height: 45vh; overflow-y: auto;
+  }
+  .selection.active .primary {grid-area: 1 / 2}
+  .selection.active p {grid-column: 1 / -1; font-size: 13px}
+  .selection.active .explanation {display: none}
+  .selection.active h2 {font-size: 16px}
+  .selection.active .alert {padding: 6px 10px}
+  .active .split {gap: 0 8px}
+  .active .btn {padding: 8px 12px}
+  .active .back {font-size: 13px}
+}
+@media (max-width: 600px) {
+  .actions {margin-bottom: 10px}
+  .location {font-size: 20px; gap: 6px 10px}
+  .location span + span {padding-left: 10px}
+  aside {grid-template-columns: minmax(0, 1fr)}
+  .context {gap: 6px 10px}
+  .availability b {font-size: 20px}
+  .map h2 span {margin-left: 3px}
+}
 </style>

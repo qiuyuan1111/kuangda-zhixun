@@ -16,10 +16,10 @@ export interface DisplayStateMeta {
 }
 
 export const DISPLAY_STATE_META: Record<DisplayState, DisplayStateMeta> = {
-  FREE: { label: '空闲', icon: '空', color: '#18794e' },
-  OCCUPIED: { label: '有人就座', icon: '人', color: '#b42318' },
-  RESERVED_BY_ITEM: { label: '物品占座', icon: '物', color: '#9a6700' },
-  UNCONFIRMED: { label: '暂未确认', icon: '?', color: '#667085' },
+  FREE: { label: '空闲', icon: '空', color: '#096047' },
+  OCCUPIED: { label: '有人就座', icon: '人', color: '#365c91' },
+  RESERVED_BY_ITEM: { label: '物品占座', icon: '物', color: '#844c08' },
+  UNCONFIRMED: { label: '暂未确认', icon: '?', color: '#506070' },
 }
 
 export const DISPLAY_STATE_ORDER: DisplayState[] = [
@@ -55,7 +55,7 @@ export function invalidTypeLabel(type: string): string {
 
 export function seatPresentation(seat: SeatPoint): SeatPresentation {
   const base = displayStateMeta(seat.displayState)
-  if (seat.restricted !== undefined) {
+  if (typeof seat.restricted === 'boolean') {
     return {
       ...base,
       unknownRestriction: false,
@@ -66,7 +66,7 @@ export function seatPresentation(seat: SeatPoint): SeatPresentation {
   return {
     label,
     icon: base.icon,
-    color: seat.displayState === 'FREE' ? '#667085' : base.color,
+    color: seat.displayState === 'FREE' ? '#506070' : base.color,
     unknownRestriction: true,
     accessibleLabel: `${base.label}，限制信息不可用/待核，不推荐${seat.displayState === 'FREE' ? '，不显示可用' : ''}`,
   }
@@ -80,7 +80,7 @@ export function isFeedbackEligible(
 
 export function restrictionNote(seat: Pick<SeatPoint, 'restricted'>): string {
   if (seat.restricted === true) return '安全提示：该座位暂停推荐'
-  if (seat.restricted === undefined) return '限制信息不可用/待核，不推荐且不显示可用'
+  if (typeof seat.restricted !== 'boolean') return '限制信息不可用/待核，不推荐且不显示可用'
   return ''
 }
 
@@ -165,40 +165,75 @@ export interface SeatLayout {
   items: LaidOutSeat[]
 }
 
-const HORIZONTAL_PADDING = 44
-const VERTICAL_PADDING = 36
 
+export function locationText(value: string | null | undefined) {
+  return value?.trim() || '未提供'
+}
+
+export function floorText(floor: number | null | undefined) {
+  return Number.isInteger(floor) ? floor + ' 层' : '未提供'
+}
+
+export function seatSummary(seats: SeatPoint[]) {
+  const counts: Record<DisplayState, number> = {
+    FREE: 0, OCCUPIED: 0, RESERVED_BY_ITEM: 0, UNCONFIRMED: 0,
+  }
+  let locked = 0
+  let pending = 0
+  let available = 0
+  let confirmed = false
+  for (const seat of seats) {
+    // B 的原始观测与 E 的可推荐资格分别计数。
+    const state = DISPLAY_STATE_ORDER.includes(seat.displayState) ? seat.displayState : 'UNCONFIRMED'
+    counts[state]++
+    if (seat.restricted === true) locked++
+    if (typeof seat.restricted !== 'boolean') pending++
+    else if (state !== 'UNCONFIRMED') confirmed = true
+    if (isFeedbackEligible(seat)) available++
+  }
+  return { counts, locked, pending, available: confirmed ? available : null }
+}
+
+export const TARGET_SIZE = 44
+
+// Preserve the relative spacing of rows and aisles. The minimum scale depends on the
+// nearest pair of seats, not on viewport width. Tightly spaced seats scroll together.
 export function layoutSeats(seats: SeatPoint[]): SeatLayout {
-  const xs = [...new Set(seats.map((seat) => seat.x))].sort((a, b) => a - b)
-  const ys = [...new Set(seats.map((seat) => seat.y))].sort((a, b) => a - b)
-  const cols = Math.max(1, xs.length)
-  const rows = Math.max(1, ys.length)
-  const minX = xs.length ? xs[0] : 0
-  const maxX = xs.length ? xs[xs.length - 1] : 0
-  const minY = ys.length ? ys[0] : 0
-  const maxY = ys.length ? ys[ys.length - 1] : 0
-  const spanX = maxX - minX
-  const spanY = maxY - minY
-
-  const width = spanX > 0 ? 700 : 260
-  const height =
-    spanX > 0 && spanY > 0
-      ? Math.max(220, Math.min(460, Math.round((width * spanY) / spanX)))
-      : spanY > 0
-        ? 420
-        : 180
-  const usableWidth = width - HORIZONTAL_PADDING * 2
-  const usableHeight = height - VERTICAL_PADDING * 2
-  const items = seats.map((seat) => ({
+  const xs = new Set(seats.map(s => s.x))
+  const ys = new Set(seats.map(s => s.y))
+  const minX = seats.length ? Math.min(...xs) : 0
+  const minY = seats.length ? Math.min(...ys) : 0
+  const dx = seats.length ? Math.max(...xs) - minX : 0
+  const dy = seats.length ? Math.max(...ys) - minY : 0
+  let nearest = Infinity
+  let nearestX = Infinity
+  let nearestY = Infinity
+  for (let i = 0; i < seats.length; i++) {
+    const a = seats[i]!
+    for (let j = 0; j < i; j++) {
+      const b = seats[j]!
+      const gapX = Math.abs(a.x - b.x)
+      const gapY = Math.abs(a.y - b.y)
+      if (gapX) nearestX = Math.min(nearestX, gapX)
+      if (gapY) nearestY = Math.min(nearestY, gapY)
+      const gap = Math.max(gapX, gapY)
+      if (gap > 0) nearest = Math.min(nearest, gap)
+    }
+  }
+  // Normalized grids can have different row and column pitches. Keep gaps
+  // proportional on each axis, without magnifying tiny offsets in staggered rows.
+  function scale(span: number, smallestGap: number) {
+    return span ? Math.max((TARGET_SIZE + 2) / Math.max(nearest, smallestGap), 168 / span) : 1
+  }
+  const scaleX = scale(dx, nearestX)
+  const scaleY = scale(dy, nearestY)
+  const padding = TARGET_SIZE / 2 + 5
+  const width = Math.ceil(dx * scaleX) + 2 * padding
+  const height = Math.ceil(dy * scaleY) + 2 * padding
+  const items = seats.map(seat => ({
     ...seat,
-    cx:
-      spanX > 0
-        ? HORIZONTAL_PADDING + ((seat.x - minX) / spanX) * usableWidth
-        : width / 2,
-    cy:
-      spanY > 0
-        ? VERTICAL_PADDING + ((seat.y - minY) / spanY) * usableHeight
-        : height / 2,
+    cx: padding + (seat.x - minX) * scaleX,
+    cy: padding + (seat.y - minY) * scaleY,
   }))
-  return { cols, rows, width, height, items }
+  return { cols: xs.size, rows: ys.size, width, height, items }
 }

@@ -1,0 +1,31 @@
+/* D 页沿用公共主题，仅在这里补充触控尺寸与小屏排版。 */
+body:has(.d-screen) .mast .identity {min-height: 44px}
+body:has(.d-screen) .mast .tabs {overflow-x: auto; scrollbar-width: none}
+.d-screen {
+  --accent: var(--teal);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.d-screen :is(button, .btn, .back, select, input, a) {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+.d-screen .btn {font-size: 14px}
+.d-screen :is(button, .btn):disabled {opacity: 1; background-color: #edf2ef; color: #53675f; border-color: var(--line)}
+.d-screen .back {margin: 0; font-size: 14px}
+.d-screen .muted {font-size: 14px}
+.d-screen .chip {font-size: 13px}
+.d-screen :is(button, a, input, select):focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 2px;
+}
+.d-screen label {display: grid; gap: 5px; font-size: 14px; color: var(--muted)}
+.d-screen :is(select, input) {font-size: 16px}
+.d-screen .blank {line-height: 1.8}
+@media (max-width: 640px) {
+  .d-screen .padded {padding: 14px}
+  .d-screen .muted {font-size: 13px}
+  body:has(.d-screen) .mast .tabs {gap: 20px}
+}
