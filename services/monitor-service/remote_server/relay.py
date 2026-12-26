@@ -8,6 +8,31 @@ import socket
 import sys
 
 
+def allowed(obj):
+    if type(obj) is not dict:
+        return False
+    if obj == {"op": "health"}:
+        return True
+    if obj.get("op") != "infer":
+        return False
+    if obj.get("mode") == "latest":
+        return (
+            set(obj) == {"op", "mode", "after"}
+            and type(obj["after"]) is str
+            and re.fullmatch(r"(?:[0-9a-f]{32}:[0-9]{1,18})?", obj["after"]) is not None
+        )
+    fields = {"op", "ref", "n"}
+    if obj.get("mode") == "archive":
+        fields.add("mode")
+    return (
+        set(obj) == fields
+        and type(obj["ref"]) is str
+        and re.fullmatch("L0[1-8]|S0[12]", obj["ref"]) is not None
+        and type(obj["n"]) is int
+        and 0 <= obj["n"] < 20
+    )
+
+
 def main():
     if os.environ.get("SSH_ORIGINAL_COMMAND") != "campus-vision-v1":
         return 1
@@ -22,15 +47,8 @@ def main():
                 if len(line) > 480 or not line.endswith(b"\n"):
                     return 2
                 obj = json.loads(line)
-                if type(obj) is not dict or obj.get("op") not in ("health", "infer"):
+                if not allowed(obj):
                     return 2
-                if set(obj) - {"op", "ref", "n"}:
-                    return 2
-                if obj["op"] == "infer":
-                    if not re.fullmatch("L0[1-8]|S0[12]", str(obj.get("ref"))):
-                        return 2
-                    if type(obj.get("n")) is not int or not 0 <= obj["n"] < 20:
-                        return 2
                 sock.sendall(line)
                 answer = result.readline(256000)
                 if not answer.endswith(b"\n"):

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Request
 
 from .http_response import MESSAGES, request_trace, respond
+from .singleflight import SingleFlight
 
 
 class ReadError(Exception):
@@ -172,6 +173,7 @@ class FrameReader:
 def read_router(reader, authorize, active, *, ttl=90, clock=lambda: datetime.now(UTC)):
     """authorize 校验令牌、教室和用途后返回服务身份。active 核实 A 资格并返回当前布局。"""
     router = APIRouter(prefix="/api/v1/monitor/rooms/{roomId}/states")
+    reads = SingleFlight()
     if ttl <= 0:
         raise ValueError("有效期必须大于零")
 
@@ -194,12 +196,14 @@ def read_router(reader, authorize, active, *, ttl=90, clock=lambda: datetime.now
             if history:
                 if caller not in ("SERVICE_D", "SERVICE_E"):
                     raise ReadError(40301)
-                data = reader.history(room, window)
+                data = reads.read(("history", room, window), lambda: reader.history(room, window))
             else:
                 if caller not in ("SERVICE_C", "SERVICE_D"):
                     raise ReadError(40301)
                 layout = active(room, trace)
-                frame, invalidated = reader.current(room, layout.version)
+                frame, invalidated = reads.read(
+                    ("latest", room, layout.version), lambda: reader.current(room, layout.version)
+                )
                 data = snapshot(frame, layout, invalidated, clock(), ttl)
         except ReadError as exc:
             code = exc.code
