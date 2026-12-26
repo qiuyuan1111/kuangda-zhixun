@@ -111,6 +111,24 @@ class SharedSnapshots(unittest.TestCase):
         self.data["rooms"].pop("R9")
         self.assertRaises(ValueError, self.decode)
 
+    def test_clock_lead_defers_the_whole_batch_without_advancing_or_changing_capture(
+        self,
+    ):
+        after = self.epoch + ":6"
+        at = self.now + timedelta(milliseconds=127)
+        self.data["rooms"]["R9"]["sample"]["captured"] = at.isoformat()
+        self.assertIsNone(self.decode(after))
+        self.now += timedelta(seconds=1)
+        key, frames = self.decode(after)
+        self.assertEqual(key, self.epoch + ":7")
+        self.assertEqual(frames["R9"][0].capture_time, at)
+        self.assertEqual(len(frames), 10)
+
+    def test_large_clock_lead_is_rejected(self):
+        at = self.now + timedelta(seconds=3)
+        self.data["rooms"]["R9"]["sample"]["captured"] = at.isoformat()
+        self.assertRaises(ValueError, self.decode)
+
     def test_replay_and_raw_images_rejected(self):
         first = self.data["rooms"]["R0"]
         first["sample"]["image"] = "video"

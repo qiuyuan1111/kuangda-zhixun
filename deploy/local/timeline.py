@@ -1,7 +1,7 @@
 """Validated read-only access to the B server's shared ten-room generations."""
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from monitor.domain import Observation, Seat, classify
 from monitor.interruptions import SessionGuard, expired
@@ -9,6 +9,7 @@ from monitor.publishing import record_frame
 from monitor.remote import RemoteVision, validate_infer
 
 _ID = re.compile(r"([0-9a-f]{32}):([0-9]{1,18})")
+MAX_CLOCK_LEAD = timedelta(seconds=2)
 
 
 def decode_snapshot(payload, manifest, after, now):
@@ -30,6 +31,7 @@ def decode_snapshot(payload, manifest, after, now):
     if type(rooms) is not dict or len(rooms) != 10 or set(rooms) != set(manifest.media):
         raise ValueError("共享采样未覆盖完整的十路绑定")
     batch = {}
+    pending_clock = False
     for ref, entry in rooms.items():
         if type(entry) is not dict or set(entry) != {"sample", "seats"}:
             raise ValueError("共享采样字段不符")
@@ -40,8 +42,14 @@ def decode_snapshot(payload, manifest, after, now):
             binding=manifest.media[ref],
             manifest=manifest,
         )
-        if sample.capture_time > now or expired(sample.capture_time, now):
+        if sample.capture_time - now > MAX_CLOCK_LEAD or expired(
+            sample.capture_time, now
+        ):
             raise ValueError("拒绝过期或未来的共享采样")
+        # A warm batch can arrive before the subscriber clock reaches the final capture.
+        # Keep the old cursor and re-read on the next poll. Never publish a future frame.
+        if sample.capture_time > now:
+            pending_clock = True
         states = entry["seats"]
         if type(states) is not dict or set(states) != set(sample.observations):
             raise ValueError("共享座位与检测结果不符")
@@ -59,7 +67,7 @@ def decode_snapshot(payload, manifest, after, now):
                 raise ValueError("座位判定与原始观测不一致")
             seats[pos] = seat
         batch[ref] = (sample, diag, seats)
-    return key, batch
+    return None if pending_clock else (key, batch)
 
 
 class SharedRemote(RemoteVision):
