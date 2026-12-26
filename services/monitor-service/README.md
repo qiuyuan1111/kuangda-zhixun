@@ -6,6 +6,37 @@
 - 数据库：`database/monitor/migration/`（`campus_monitor`）
 - 公共契约：`contracts/common/`、`contracts/asyncapi/`
 
+## 本机监测助手（实拍回放）
+
+在单人 TEST 电脑上运行。助手独立监听 `127.0.0.1:5408`，使用本机演示管理员身份。正式 B 服务不挂载此页面或本地命令，不要把助手端口转发到其他机器。
+
+### 首次运行
+
+准备 Python 3.12、Node.js 20 和获授权的本机回放素材。以下命令从 `services/monitor-service` 目录执行，把示例目录换成本机实际路径。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-replay.txt
+.\start-agent.ps1 -Build -Assets 'D:\replay\original' -Mapping 'D:\replay\demo\bindings.json' -Layouts 'D:\replay\demo\layouts.json' -Cache 'D:\replay\work\index.json'
+```
+
+- `-Assets` 指向包含原机位 `bindings.json`、`videos` 和 `models` 的素材目录。使用本机 ONNX 模型、MP4 和对应的 NPZ 标定。仅有云端识别结果时无法进行本机画面复核。
+- `-Mapping` 和 `-Layouts` 分别是演示教室的媒体绑定和逐座布局。素材摘要、媒体集合、模型和布局必须一致。若持有经过核验的逐座对照表，可将 `seat-map.csv` 放在缓存旁。缺少对照表时，无法定位的位置保持未知。
+- `-Cache` 使用仓库外的独立 JSON 文件。首次建立索引需要处理录像，后续启动可去掉 `-Build`。前端变化后加 `-Build`，需要重新采样时加 `-Refresh`。用 Ctrl+C 退出服务。
+
+### 启动与停止
+
+从本机管理端的「座位监测 → 启动监测助手」进入，或直接打开 [启动配置](http://127.0.0.1:5408/admin/monitor/agent#setup)。页面上的「启动助手」应用当前会话的 AI 设置，启动前仍可用本机规则。若通过 `-Port` 改了端口，请在浏览器地址中一并修改。
+
+1. 在「启动配置」填写 OpenAI API Key 和可用模型，默认模型为 `gpt-4.1-mini`。启用任一 AI 功能时只连接 OpenAI。
+2. 分别设置「一键巡检」「异常诊断」「视觉复核」。关闭某项后，该项由本机规则选择检查步骤。三项全关可直接启动，无需密钥。开关不影响本机视觉检测。
+3. 点击「确认启动」。启用 OpenAI 时会发送一次仅含测试计数的验证请求，可能计费。使用「启动配置」调整开关时，留空可沿用当前密钥。同一服务和模型仅调整开关可免重复验证。新配置验证失败时保留之前的设置。
+4. 每个服务进程最多尝试 30 次 OpenAI 请求，含验证和失败请求。达到上限或模型调用失败时自动使用规则，界面显示实际来源。点击「停止助手」清除本浏览器会话的模型配置和密钥，继续本机规则检查。
+
+API Key 只在启动时交给本机服务并保存在该浏览器会话对应的进程内存中。同一浏览器可能共享会话，离开前请点击「停止助手」。不要把密钥写进命令行、代码或配置文件。OpenAI 请求只包含模型设置、固定检查工具和汇总计数，录像、局部图、教室和座位编号留在本机。
+
+模型只选择检查项。管理员可以查看相邻画面、确认建议、手动纠错或撤销。结果写入缓存旁的 SQLite 记录，按回放索引区分。操作不会覆盖原始识别、修改正式库或发布座位事件。
+
 ## 视觉识别与四态测试
 
 在本目录使用 Python 3.12 的独立环境。仅部署外观判定时，运行 `python -m pip install -r monitor/appearance-requirements.txt`。单独验证视觉分支时执行以下命令，测试清单会安装同一组 NumPy 运行依赖。
