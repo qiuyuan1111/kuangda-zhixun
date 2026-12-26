@@ -16,7 +16,7 @@ from .config import runtime_env
 from .domain import Fault
 from .http_response import respond
 from .infrastructure.access import AdminAccess, Catalog
-from .infrastructure.mysql import MySQL
+from .infrastructure.mysql import MySQL, ReadPool
 from .infrastructure.query_access import CAMPUS, QueryAccess, QueryPolicy
 from .infrastructure.resource import ResourceClient
 from .readback import FrameReader, read_router
@@ -41,6 +41,7 @@ def build():
         ),
         int(env["B_IDEMPOTENCY_HOURS"]),
     )
+    reads = ReadPool(db)
     client = httpx.Client(
         base_url=env["B_RESOURCE_URL"],
         headers={"Authorization": "Bearer " + env["B_SERVICE_TOKEN"]},
@@ -49,8 +50,11 @@ def build():
 
     @asynccontextmanager
     async def lifespan(app):
-        with client:
-            yield
+        try:
+            with client:
+                yield
+        finally:
+            reads.close()
 
     logging.getLogger("monitor").setLevel(logging.INFO)
     resources = ResourceClient(client)
@@ -66,7 +70,7 @@ def build():
         return resources.current_layout(room, trace, now, slot)
 
     app = create_app(Submit(db, resources), access, env["B_ENV"], lifespan=lifespan)
-    app.include_router(read_router(FrameReader(db), authorize, active, clock=clock))
+    app.include_router(read_router(FrameReader(reads), authorize, active, clock=clock))
 
     @app.get("/health", include_in_schema=False)
     def health(request: Request):
