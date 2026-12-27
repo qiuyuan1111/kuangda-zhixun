@@ -11,6 +11,19 @@ spring:
     driver-class-name: com.mysql.cj.jdbc.Driver
   flyway:
     enabled: ${FLYWAY_ENABLED:false}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      group-id: ${GOVERNANCE_KAFKA_GROUP_ID:campus-e-governance-v1}
+      auto-offset-reset: ${GOVERNANCE_KAFKA_AUTO_OFFSET_RESET:latest}
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
   jackson:
     time-zone: UTC
 
@@ -26,6 +39,24 @@ campus:
     context-key: ${GOVERNANCE_FEEDBACK_CONTEXT_KEY:}
     # 调用模块 A IF-A-02 的服务令牌，不写入仓库。
     service-token: ${GOVERNANCE_SERVICE_TOKEN:}
+    # 同座位重复反馈关联的相近时段窗口（ISO-8601 时长），默认 24h。
+    relation-window: ${GOVERNANCE_RELATION_WINDOW:24h}
+    health:
+      stale-threshold-seconds: ${GOVERNANCE_HEALTH_STALE_SECONDS:90}
+      stale-thresholds: {}
+      # Kafka 健康事件消费（A health.notice / B monitor.invalid），生产按环境开启
+      kafka-enabled: ${GOVERNANCE_HEALTH_KAFKA_ENABLED:false}
+      consumer-group: ${GOVERNANCE_KAFKA_GROUP_ID:campus-e-governance-v1}
+      topics:
+        health-notice: ${GOVERNANCE_HEALTH_NOTICE_TOPIC:campus.health.notice.v1}
+        monitor-invalid: ${GOVERNANCE_MONITOR_INVALID_TOPIC:campus.monitor.invalid.v1}
+    outbox:
+      # 事务性发件箱 Kafka 投递中继（restriction.changed 3 秒内同步 C/D），生产按环境开启
+      kafka-enabled: ${GOVERNANCE_OUTBOX_KAFKA_ENABLED:false}
+      poll-interval-ms: ${GOVERNANCE_OUTBOX_POLL_INTERVAL_MS:1000}
+      batch-size: ${GOVERNANCE_OUTBOX_BATCH_SIZE:20}
+      claim-lease-seconds: ${GOVERNANCE_OUTBOX_CLAIM_LEASE_SECONDS:30}
+      max-retries: ${GOVERNANCE_OUTBOX_MAX_RETRIES:10}
     auth:
       # 本地开发与自动化测试的轻量 Bearer 令牌占位；生产由认证服务/网关注入真实主体解析。
       tokens: {}
@@ -33,3 +64,24 @@ campus:
       base-url: ${RESOURCE_BASE_URL:http://127.0.0.1:8081}
       connect-timeout-ms: 200
       budget-ms: ${RESOURCE_ELIGIBILITY_BUDGET_MS:1000}
+    report:
+      # DOCX 报告存储：local 私有目录（默认）或 obs 私有桶；OBS 需注入 endpoint/bucket/AK/SK
+      storage-type: ${GOVERNANCE_REPORT_STORAGE_TYPE:local}
+      storage-dir: ${GOVERNANCE_REPORT_STORAGE_DIR:target/reports}
+      template: ${GOVERNANCE_REPORT_TEMPLATE:classpath:report-templates/default-v1.txt}
+      template-version: ${GOVERNANCE_REPORT_TEMPLATE_VERSION:V1}
+      # 生产默认异步 worker：POST 返回 PENDING，GET 返回当前状态与成功后的短期下载链接
+      async-enabled: ${GOVERNANCE_REPORT_ASYNC_ENABLED:true}
+      recovery-interval-ms: ${GOVERNANCE_REPORT_RECOVERY_INTERVAL_MS:5000}
+      recovery-batch-size: ${GOVERNANCE_REPORT_RECOVERY_BATCH_SIZE:20}
+      running-stale: ${GOVERNANCE_REPORT_RUNNING_STALE:10m}
+      # 短期授权下载链接：HMAC-SHA256 签名，下载时再次 Bearer 鉴权；密钥仅环境注入
+      download-ttl: ${GOVERNANCE_REPORT_DOWNLOAD_TTL:5m}
+      download-secret: ${GOVERNANCE_REPORT_DOWNLOAD_SECRET:}
+      download-base-url: ${GOVERNANCE_REPORT_DOWNLOAD_BASE_URL:}
+      obs-endpoint: ${GOVERNANCE_REPORT_OBS_ENDPOINT:}
+      obs-bucket: ${GOVERNANCE_REPORT_OBS_BUCKET:}
+      obs-access-key: ${GOVERNANCE_REPORT_OBS_ACCESS_KEY:}
+      obs-secret-key: ${GOVERNANCE_REPORT_OBS_SECRET_KEY:}
+      obs-connection-timeout-ms: ${GOVERNANCE_REPORT_OBS_CONNECTION_TIMEOUT_MS:3000}
+      obs-socket-timeout-ms: ${GOVERNANCE_REPORT_OBS_SOCKET_TIMEOUT_MS:10000}

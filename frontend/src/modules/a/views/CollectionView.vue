@@ -392,7 +392,7 @@ onBeforeUnmount(()=>{leaving=true;ledgerRequest?.abort();clearTimeout(timer)})
           <el-input-number v-model="stageForm.expectedRowCount" :min="0" />
         </el-form-item>
         <el-form-item label="错误码">
-          <el-input v-model="stageForm.errorCode" placeholder="失败阶段可选" maxlength="64" />
+          <el-input v-model="stageForm.errorCode" placeholder="失败阶段可选" maxlength="32" />
         </el-form-item>
         <el-form-item label="错误说明">
           <el-input v-model="stageForm.errorMessage" type="textarea" :rows="2" maxlength="512" placeholder="失败阶段可选" />

@@ -15,6 +15,7 @@ campus:
   governance:
     context-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
     service-token: test-service-token
+    relation-window: 24h
     auth:
       tokens:
         test-student-token:
@@ -41,9 +42,18 @@ campus:
         test-service-a-token:
           user-id: service-a-001
           role: SERVICE_A
+        test-external-token:
+          user-id: external-01
+          role: EXTERNAL
+          allowed-rooms:
+            - B2-A302
     eligibility:
       base-url: http://127.0.0.1:1
       connect-timeout-ms: 200
       budget-ms: 500
     report:
+      storage-type: local
       storage-dir: target/test-reports
+      async-enabled: false
+      download-secret: test-report-download-secret
+      download-ttl: PT5M

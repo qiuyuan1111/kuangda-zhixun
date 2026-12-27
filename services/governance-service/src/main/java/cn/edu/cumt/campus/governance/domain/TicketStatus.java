@@ -2,6 +2,9 @@ package cn.edu.cumt.campus.governance.domain;
 
 import java.util.Optional;
 
+/**
+ * 工单状态枚举，支持按契约值解析。
+ */
 public enum TicketStatus {
     PENDING,
     PROCESSING,
@@ -9,6 +12,12 @@ public enum TicketStatus {
     REPAIRED,
     CLOSED;
 
+    /**
+     * 按契约值解析工单状态，非法或空值返回空 Optional。
+     *
+     * @param value 输入值
+     * @return 处理结果或查询结果
+     */
     public static Optional<TicketStatus> fromApi(String value) {
         if (value == null) {
             return Optional.empty();
