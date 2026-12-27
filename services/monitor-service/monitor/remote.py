@@ -21,7 +21,7 @@ from .provenance import Detection
 from .replay import Manifest, ReplayWorker
 from .streaming import STEP
 
-DEFAULT_WORKER_VERSION = "vision-9ceefb59ec0751ba"
+DEFAULT_WORKER_VERSION = "vision-565bcfc61806abea"
 DEFAULT_CODE_RELEASE = "ab-4c6fb1431bd3ec"
 _ROW_FIELDS = {"ref", "n", "seq", "media", "captured", "preview", "model", "elapsed", "rows", "reused"}
 _FORBIDDEN_RESULT_FIELDS = {"jpeg", "image", "frame", "picture", "pictures"}

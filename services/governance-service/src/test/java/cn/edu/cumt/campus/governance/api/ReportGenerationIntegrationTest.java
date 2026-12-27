@@ -22,7 +22,6 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -38,6 +37,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * ReportGenerationIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -52,14 +54,22 @@ class ReportGenerationIntegrationTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655441201";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655441202";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    ReportGenerationIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -226,7 +236,9 @@ class ReportGenerationIntegrationTest {
         assertNotNull(created.get("createdAt").asText());
 
         Map<String, Object> task = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_task WHERE report_id = ?", reportId);
+                "SELECT report_id, requester_id, report_scope, template_version, status, snapshot_at, object_key, " +
+                        "file_hash, error_message, created_at, started_at, finished_at, version FROM report_task " +
+                        "WHERE report_id = ?", reportId);
         assertEquals("gov-admin-001", task.get("requester_id"));
         assertEquals("SUCCESS", task.get("status"));
         assertNotNull(task.get("snapshot_at"));
@@ -260,7 +272,8 @@ class ReportGenerationIntegrationTest {
         assertFalse(documentXml.contains("HE-1203"));
 
         Map<String, Object> snapshot = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_snapshot WHERE report_id = ?", reportId);
+                "SELECT snapshot_id, report_id, snapshot_at, statistics, source_records, missing_data_notes, " +
+                        "snapshot_hash, created_at FROM report_snapshot WHERE report_id = ?", reportId);
         assertEquals(64, snapshot.get("snapshot_hash").toString().length());
         JsonNode statistics = objectMapper.readTree((String) snapshot.get("statistics"));
         assertEquals(2, statistics.get("tickets").get("total").asInt());
@@ -313,7 +326,8 @@ class ReportGenerationIntegrationTest {
                 TRACE_1);
         String reportId = created.get("reportId").asText();
         Map<String, Object> snapshot = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_snapshot WHERE report_id = ?", reportId);
+                "SELECT snapshot_id, report_id, snapshot_at, statistics, source_records, missing_data_notes, " +
+                        "snapshot_hash, created_at FROM report_snapshot WHERE report_id = ?", reportId);
         JsonNode notes = objectMapper.readTree((String) snapshot.get("missing_data_notes"));
         assertEquals(2, notes.size());
         assertTrue(notes.toString().contains("无记录"));

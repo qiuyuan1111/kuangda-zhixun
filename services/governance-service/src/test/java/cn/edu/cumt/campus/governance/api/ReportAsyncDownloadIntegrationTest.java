@@ -44,6 +44,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "campus.governance.report.download-ttl=PT5M",
         "campus.governance.report.recovery-interval-ms=600000"
 })
+/**
+ * ReportAsyncDownloadIntegrationTest 自动化测试类。
+ */
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("FR-E-010 异步报告 worker 与 IF-E-07c 短期签名下载验收")
@@ -56,14 +59,22 @@ class ReportAsyncDownloadIntegrationTest {
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655441230";
     private static final Instant T0 = Instant.parse("2026-12-16T10:00:00Z");
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    ReportAsyncDownloadIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -88,7 +99,8 @@ class ReportAsyncDownloadIntegrationTest {
     private JsonNode postReport(String key) throws Exception {
         MvcResult result = mockMvc.perform(post(REPORTS)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"from\":\"2026-12-16T00:00:00Z\",\"to\":\"2026-12-17T00:00:00Z\",\"roomId\":\"B2-A302\"}")
+                        .content("{\"from\":\"2026-12-16T00:00:00Z\",\"to\":\"2026-12-17T00:00:00Z\"," +
+                                "\"roomId\":\"B2-A302\"}")
                         .header("Authorization", ADMIN_TOKEN)
                         .header("Idempotency-Key", key)
                         .header("X-Trace-Id", TRACE))
@@ -144,7 +156,8 @@ class ReportAsyncDownloadIntegrationTest {
         assertTrue(downloadUrl.contains("signature="));
 
         java.util.Map<String, Object> task = jdbcTemplate.queryForMap(
-                "SELECT status, object_key, file_hash, snapshot_at, started_at, finished_at FROM report_task WHERE report_id = ?",
+                "SELECT status, object_key, file_hash, snapshot_at, started_at, finished_at FROM report_task WHERE " +
+                        "report_id = ?",
                 reportId);
         assertEquals("SUCCESS", task.get("status"));
         assertNotNull(task.get("snapshot_at"));

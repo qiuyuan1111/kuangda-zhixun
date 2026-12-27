@@ -9,6 +9,7 @@ import { useSessionStore } from '@/stores/session'
 import { getHistory, getReplayAt, getLatest, ROOM_ID, seatLabels, seatSummary, type Frame } from '../api'
 
 const session = useSessionStore()
+const localConsole = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
 const route=useRoute()
 const requestedRoom = typeof route.query.roomId === 'string' ? route.query.roomId.trim() : ''
 const current = ref(requestedRoom && (!roomIds.length || roomIds.includes(requestedRoom))
@@ -263,6 +264,9 @@ onUnmounted(() => {
 <template>
   <div class="split topline">
     <div><h1>座位监测</h1><p class="muted caption">{{roomIds.length ? '固定监测 '+roomIds.length+' 间教室 · '+roomIds.reduce((sum,r)=>sum+rooms[r]!.capacity,0).toLocaleString()+' 个座位 · ':''}}每 30 秒采样<span class="cloud-state" v-if="useEcs" :class="{lost:link!=='connected'}"> · {{ statusText }}</span></p></div>
+    <a v-if="localConsole && session.isMonitorAdmin" class="btn" href="http://127.0.0.1:5408/admin/monitor/agent#setup" target="_blank" rel="noopener noreferrer">
+      <Glyph name="Setting" :size="16"/>启动监测助手
+    </a>
     <div class="seg">
       <button :class="{selected:!history}" @click="switchTo(current,false)"><Glyph name="Monitor" :size="16"/>最新状态</button>
       <button :class="{selected:history}" @click="switchTo(current,true)"><Glyph name="Clock" :size="16"/>历史观测</button>

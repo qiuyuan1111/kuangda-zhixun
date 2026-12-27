@@ -1,6 +1,5 @@
 package cn.edu.cumt.campus.governance.api;
 
-import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.FeedbackContext;
 import cn.edu.cumt.campus.governance.domain.port.EligibilityOutcome;
 import cn.edu.cumt.campus.governance.domain.port.EligibilityVerifier;
@@ -10,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -53,6 +53,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * FeedbackControllerIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -67,21 +70,33 @@ class FeedbackControllerIntegrationTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440001";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440002";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
-    @Autowired
-    private MutableClock testClock;
+    private final MutableClock testClock;
 
     @MockBean
     private EligibilityVerifier eligibilityVerifier;
 
+    @Autowired
+    FeedbackControllerIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            MutableClock testClock
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.testClock = testClock;
+    }
+
+    /**
+     * 测试时钟配置：向测试上下文提供可推进的主时钟 Bean。
+     */
     @TestConfiguration
     static class ClockConfig {
 
@@ -214,6 +229,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("三类问题类型提交成功并落库工单、审计与幂等记录")
     void successForAllProblemTypesPersistsTicketAuditAndIdempotency() throws Exception {
         String[] types = {"DAMAGED", "FACILITY", "STATE_MISMATCH"};
         for (int i = 0; i < types.length; i++) {
@@ -228,7 +244,10 @@ class FeedbackControllerIntegrationTest {
             String ticketNo = data.get("ticketNo").asText();
 
             Map<String, Object> ticket = jdbcTemplate.queryForMap(
-                    "SELECT * FROM feedback_ticket WHERE ticket_no = ?", ticketNo);
+                    "SELECT ticket_no, student_id, room_id, layout_version, pos_id, problem_type, description, " +
+                            "ticket_status, observed_at, source, handler_id, affects_use, conclusion, close_reason, " +
+                            "verified_at, closed_at, created_at, updated_at, version, trace_id FROM feedback_ticket " +
+                            "WHERE ticket_no = ?", ticketNo);
             assertEquals("stu-001", ticket.get("student_id"));
             assertEquals("B2-A302", ticket.get("room_id"));
             assertEquals(1L, ((Number) ticket.get("layout_version")).longValue());
@@ -244,13 +263,17 @@ class FeedbackControllerIntegrationTest {
             assertNull(ticket.get("closed_at"));
             assertEquals(LocalDateTime.ofInstant(Instant.parse("2026-12-16T09:55:00Z"), ZoneOffset.UTC),
                     jdbcTemplate.queryForObject(
-                            "SELECT observed_at FROM feedback_ticket WHERE ticket_no = ?", LocalDateTime.class, ticketNo));
+                            "SELECT observed_at FROM feedback_ticket WHERE ticket_no = ?",
+                            LocalDateTime.class, ticketNo));
             assertEquals(LocalDateTime.ofInstant(T0, ZoneOffset.UTC),
                     jdbcTemplate.queryForObject(
-                            "SELECT created_at FROM feedback_ticket WHERE ticket_no = ?", LocalDateTime.class, ticketNo));
+                            "SELECT created_at FROM feedback_ticket WHERE ticket_no = ?",
+                            LocalDateTime.class, ticketNo));
 
             Map<String, Object> audit = jdbcTemplate.queryForMap(
-                    "SELECT * FROM ticket_audit_log WHERE ticket_no = ?", ticketNo);
+                    "SELECT audit_id, ticket_no, operator_id, action, before_status, after_status, before_snapshot, " +
+                            "after_snapshot, conclusion, occurred_at, trace_id FROM ticket_audit_log WHERE " +
+                            "ticket_no = ?", ticketNo);
             assertEquals("stu-001", audit.get("operator_id"));
             assertEquals("CREATE", audit.get("action"));
             assertNull(audit.get("before_status"));
@@ -261,10 +284,13 @@ class FeedbackControllerIntegrationTest {
             assertEquals(trace, audit.get("trace_id"));
             assertEquals(LocalDateTime.ofInstant(T0, ZoneOffset.UTC),
                     jdbcTemplate.queryForObject(
-                            "SELECT occurred_at FROM ticket_audit_log WHERE ticket_no = ?", LocalDateTime.class, ticketNo));
+                            "SELECT occurred_at FROM ticket_audit_log WHERE ticket_no = ?",
+                            LocalDateTime.class, ticketNo));
 
             Map<String, Object> idempotency = jdbcTemplate.queryForMap(
-                    "SELECT * FROM idempotency_record WHERE caller_id = ? AND operation = ? AND idempotency_key = ?",
+                    "SELECT id, caller_id, operation, idempotency_key, request_hash, response_data, created_at, " +
+                            "expires_at FROM idempotency_record WHERE caller_id = ? AND operation = ? AND " +
+                            "idempotency_key = ?",
                     "stu-001", "POST:feedbacks", key);
             assertTrue(idempotency.get("request_hash").toString().matches("^[0-9a-f]{64}$"));
             JsonNode storedResponse = objectMapper.readTree((String) idempotency.get("response_data"));
@@ -281,6 +307,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("非状态不一致问题允许 observedAt 为空并提交成功")
     void successWhenObservedAtIsNullForNonStateMismatch() throws Exception {
         String ctx = contextTokenWithObservation("stu-001", null, null);
         ResultActions result = postFeedback(
@@ -296,6 +323,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("缺失或非法令牌返回 40101 且不写库")
     void missingOrInvalidTokenReturns40101WithoutWrites() throws Exception {
         String body = requestJson(contextToken("stu-001"), "DAMAGED", "x");
 
@@ -309,6 +337,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("非学生角色返回 40301 且不写库")
     void nonStudentRoleReturns40301WithoutWrites() throws Exception {
         assertError(postFeedback(
                 ADMIN_TOKEN, "idem-admin", TRACE_1, requestJson(contextToken("stu-001"), "DAMAGED", "x")),
@@ -319,6 +348,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("非法请求参数返回 40001 且不写库")
     void invalidRequestParametersReturn40001WithoutWrites() throws Exception {
         String ctx = contextToken("stu-001");
         String validBody = requestJson(ctx, "DAMAGED", "x");
@@ -353,6 +383,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("非法或过期上下文返回 40001 且不写库")
     void invalidOrExpiredContextReturns40001WithoutWrites() throws Exception {
         String expired = TestFeedbackContexts.standardToken("stu-001", T0.minusSeconds(600), T0);
         assertError(postFeedback(STUDENT_TOKEN, "idem-expired", TRACE_1,
@@ -381,6 +412,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("上下文绑定其他用户返回 40301 且不写库")
     void contextBoundToAnotherUserReturns40301WithoutWrites() throws Exception {
         assertError(postFeedback(STUDENT_TOKEN, "idem-other-user", TRACE_1,
                 requestJson(contextToken("stu-002"), "DAMAGED", "x")), 403, 40301, TRACE_1);
@@ -390,6 +422,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("教室不可用返回 40302 且不写库，后续同键可重试")
     void roomUnavailableReturns40302WithoutWritesAndKeyCanRetryLater() throws Exception {
         when(eligibilityVerifier.verify(any(FeedbackContext.class), anyString()))
                 .thenReturn(EligibilityOutcome.ROOM_UNAVAILABLE);
@@ -412,6 +445,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("A 资格核验失败映射为对应错误码")
     void eligibilityFailureMappings() throws Exception {
         String ctx = contextToken("stu-001");
         String body = requestJson(ctx, "DAMAGED", "x");
@@ -431,6 +465,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("同键同请求重试返回原结果且优先于上下文过期校验")
     void exactRetryReturnsOriginalResultAndBeatsContextExpiry() throws Exception {
         String ctx = contextToken("stu-001");
         String body = requestJson(ctx, "DAMAGED", "同一请求");
@@ -456,6 +491,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("同键异请求返回 40901")
     void sameKeyWithDifferentContentReturns40901() throws Exception {
         String ctx = contextToken("stu-001");
         assertSuccessEnvelope(postFeedback(
@@ -472,6 +508,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("幂等作用域按调用方隔离")
     void idempotencyScopeIsIsolatedPerCaller() throws Exception {
         JsonNode first = assertSuccessEnvelope(postFeedback(
                 STUDENT_TOKEN, "shared-key", TRACE_1,
@@ -486,6 +523,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("链路追踪头接受合法 UUID 并替换非法值")
     void traceHeaderUsesValidUuidAndReplacesInvalidValue() throws Exception {
         String uppercaseTrace = "550E8400-E29B-41D4-A716-446655440001";
         JsonNode data = assertSuccessEnvelope(postFeedback(
@@ -506,6 +544,7 @@ class FeedbackControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("错误响应不泄露学生数据与内部位置")
     void errorResponseContainsNoStudentDataOrInternalLocation() throws Exception {
         ResultActions result = postFeedback(STUDENT_TOKEN, "idem-error-clean", TRACE_1,
                 requestJson(contextToken("stu-001"), "BAD", "x"));

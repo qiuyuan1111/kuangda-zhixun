@@ -91,7 +91,11 @@ function generateCtx() {
   const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
   cipher.setAAD(AAD);
   const ct = Buffer.concat([cipher.update(claims, 'utf8'), cipher.final(), cipher.getAuthTag()]);
-  const b64u = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64u = (b) => b
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
   return 'v1.' + b64u(nonce) + '.' + b64u(ct);
 }
 
@@ -119,7 +123,8 @@ function mysqlQuery(sql) {
     '-e', sql,
     env('MYSQL_DB', 'campus_governance_nfr'),
   ];
-  const out = execSync(`"${mysqlBin}" ${args.map((a) => `"${a.replace(/"/g, '\\"')}"`).join(' ')}`, {
+  const quotedArgs = args.map((a) => `"${a.replace(/"/g, '\\"')}"`).join(' ');
+  const out = execSync(`"${mysqlBin}" ${quotedArgs}`, {
     env: { ...process.env },
     encoding: 'utf8',
   }).trim();
@@ -133,11 +138,17 @@ async function main() {
   const sameKey = 'nfr7-same-' + crypto.randomUUID();
   const firstTicket = await submit(ctx, sameKey, 'NFR7 restart drill duplicate');
   const replayBefore = await submit(ctx, sameKey, 'NFR7 restart drill duplicate');
-  if (replayBefore !== firstTicket) throw new Error('same-key replay before restart returned different ticket');
+  if (replayBefore !== firstTicket) {
+    throw new Error('same-key replay before restart returned different ticket');
+  }
 
   const created = [];
   for (let i = 0; i < uniqueCount; i++) {
-    created.push(await submit(generateCtx(), `nfr7-unique-${i}-${crypto.randomUUID()}`, 'NFR7 restart drill unique ' + i));
+    created.push(await submit(
+      generateCtx(),
+      `nfr7-unique-${i}-${crypto.randomUUID()}`,
+      'NFR7 restart drill unique ' + i,
+    ));
   }
   const preCount = mysqlQuery('SELECT COUNT(*) FROM feedback_ticket');
   const preDistinct = mysqlQuery('SELECT COUNT(DISTINCT ticket_no) FROM feedback_ticket');
@@ -170,7 +181,9 @@ async function main() {
   });
   const apiTotal = listResp.json?.data?.total;
   const sameTicketAfterRestart = replayAfter === firstTicket;
-  const addedExactly = baselineCount == null ? true : Number(preCount) === Number(baselineCount) + expectedAdded;
+  const addedExactly = baselineCount == null
+    ? true
+    : Number(preCount) === Number(baselineCount) + expectedAdded;
   const noDirtyDuplicates = preCount === preDistinct && postCount === postDistinct
     && postCount === preCount && addedExactly;
   const passed = sameTicketAfterRestart && lost.length === 0 && noDirtyDuplicates
@@ -201,7 +214,12 @@ async function main() {
   };
   fs.mkdirSync(outputDir, { recursive: true });
   fs.writeFileSync(path.join(outputDir, 'tn-e-007-restart.json'), JSON.stringify(report, null, 2));
-  console.log(`TN-E-007 restart drill pre=${preCount}/${preDistinct} post=${postCount}/${postDistinct} lost=${lost.length} sameTicket=${sameTicketAfterRestart} duplicatesFree=${noDirtyDuplicates} passed=${passed}`);
+  console.log(
+    `TN-E-007 restart drill pre=${preCount}/${preDistinct} `
+    + `post=${postCount}/${postDistinct} lost=${lost.length} `
+    + `sameTicket=${sameTicketAfterRestart} `
+    + `duplicatesFree=${noDirtyDuplicates} passed=${passed}`,
+  );
   process.exit(passed ? 0 : 1);
 }
 

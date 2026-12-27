@@ -6,9 +6,17 @@ import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilde
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/**
+ * 严格 JSON 反序列化定制，拒绝未知字段与尾随内容。
+ */
 @Configuration
 public class JacksonConfig {
 
+    /**
+     * 配置反序列化拒绝未知字段与尾随令牌。
+     *
+     * @return 处理结果或查询结果
+     */
     @Bean
     public Jackson2ObjectMapperBuilderCustomizer strictJsonCustomizer() {
         return builder -> builder.featuresToEnable(
