@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { exportText, localAgent, position, requestAgent, reviewQueue, type Seat } from './agent'
+import { exportText, localAgent, modelChoices, position, requestAgent, reviewQueue, type Seat } from './agent'
 
 const seat: Seat = {
   id: 'p', row: 3, col: 2, state: 'UNKNOWN', reason: 'UNCERTAIN', canCheck: true, uncertain: 5,
@@ -23,34 +23,56 @@ describe('B 本机监测助手', () => {
     }
   })
 
-  it('本机管理员启动和停止只使用同源请求，三项配置互相独立，密钥不写浏览器存储', async () => {
+  it('模型按预设排序，读到列表后只保留可见候选并区分已停用和即将停用', () => {
+    const catalog = {
+      default: 'gpt-5.4-mini',
+      presets: {'gpt-5.4-mini':'推荐', 'gpt-6-luna':'轻量'},
+      shutdown: {'gpt-4.1-mini':'2027-01-14','gpt-5-mini':'2026-12-11'},
+      retired: ['gpt-5-mini'],
+    }
+    expect(modelChoices(catalog, null)[0]?.ids).toEqual(['gpt-5.4-mini', 'gpt-6-luna'])
+    expect(modelChoices(catalog, [])).toEqual([])
+    expect(modelChoices(catalog, ['gpt-7', 'gpt-4.1-mini', 'gpt-6-luna', 'gpt-5-mini'])).toEqual([
+      {label: '常用模型', ids: ['gpt-6-luna']},
+      {label: '其他候选', ids: ['gpt-7']},
+      {label: '即将停用', ids: ['gpt-4.1-mini']},
+    ])
+  })
+
+  it('读取模型、启动和停止只使用同源请求，三项配置互相独立，密钥不写浏览器存储', async () => {
     vi.resetModules()
     const storage = { getItem: vi.fn(() => 'MONITOR_ADMIN'), setItem: vi.fn() }
     const fetch = vi.fn(async (_url: string, init: RequestInit) => ({
-      ok: true, json: async () => ({control: {running: JSON.parse(String(init.body)).action === 'start'}}),
+      ok: true, json: async () => ({
+        models: ['gpt-5.4-mini'], control: {running: JSON.parse(String(init.body)).action === 'start'},
+      }),
     }))
     vi.stubGlobal('document', {querySelector: () => ({content: 'local'})})
     vi.stubGlobal('location', {hostname: '127.0.0.1'})
     vi.stubGlobal('localStorage', storage)
     vi.stubGlobal('fetch', fetch)
     try {
-      const { configureAgent } = await import('./agent')
+      const { configureAgent, readAgentModels } = await import('./agent')
       const settings = {
-        provider: 'openai' as const, model: 'gpt-4.1-mini', apiKey: 'test-only',
+        provider: 'openai' as const, model: 'gpt-5.4-mini', apiKey: 'test-only',
         features: {patrol: false, diagnose: true, review: false},
       }
+      expect(await readAgentModels(settings.apiKey)).toEqual([settings.model])
       expect((await configureAgent(settings)).running).toBe(true)
+      expect(await readAgentModels()).toEqual([settings.model])
       expect((await configureAgent()).running).toBe(false)
       for (const [url, init] of fetch.mock.calls) {
         expect(url).toBe('/local/b-agent')
         expect(init).toMatchObject({method: 'POST', credentials: 'same-origin', cache: 'no-store'})
       }
       expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
-        {...settings, action: 'start'}, {action: 'stop'},
+        {action: 'models', apiKey: settings.apiKey}, {...settings, action: 'start'},
+        {action: 'models'}, {action: 'stop'},
       ])
       storage.getItem.mockReturnValue('STUDENT')
       await expect(configureAgent(settings)).rejects.toThrow('管理员')
-      expect(fetch).toHaveBeenCalledTimes(2)
+      await expect(readAgentModels()).rejects.toThrow('管理员')
+      expect(fetch).toHaveBeenCalledTimes(4)
       expect(storage.setItem).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()

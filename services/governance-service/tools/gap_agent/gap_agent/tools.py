@@ -10,7 +10,11 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import py_compile
+import re
 import sqlite3
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -18,7 +22,14 @@ from typing import Any, Callable
 from gap_agent.gatekeeper import GateKeeper
 from gap_agent.ledger import LedgerStore
 from gap_agent.models import GateLevel, Priority
-from gap_agent.scanner import RepoFacts, scan_evidence, scan_repo, scan_workspace_docs
+from gap_agent.rubric import parse_rubric_docx
+from gap_agent.scanner import (
+    RepoFacts,
+    extract_code_facts,
+    scan_evidence,
+    scan_repo,
+    scan_workspace_docs,
+)
 from gap_agent.selfcheck import (
     check_citations,
     check_contract_consistency,
@@ -125,10 +136,13 @@ class ToolRegistry:
 
     def _register_defaults(self) -> None:
         """注册内置工具。"""
+        self.register("parse_rubric", "解析课程要求 docx", self._parse_rubric)
         self.register("inventory_docs", "扫描工作区文档", self._inventory_docs)
         self.register("scan_repo_state", "扫描代码仓库事实", self._scan_repo_state)
+        self.register("extract_code_facts", "抽取治理服务代码事实", self._extract_code_facts)
         self.register("read_evidence", "扫描执行证据目录", self._read_evidence)
         self.register("diff_consistency", "检查契约与控制器一致性", self._diff_consistency)
+        self.register("run_local_checks", "运行本地语法检查或测试", self._run_local_checks)
         self.register("query_ledger", "查询缺口台账", self._query_ledger)
         self.register("rubric_lint", "检查草稿章节完整性", self._rubric_lint)
         self.register("citation_check", "检查草稿证据引用", self._citation_check)
@@ -139,6 +153,60 @@ class ToolRegistry:
         self.register("update_trace_matrix", "写入追踪矩阵", self._update_trace_matrix)
         self.register("create_branch_and_pr", "生成建分支与 PR 计划", self._create_branch_and_pr)
         self.register("writeback_workitems", "生成 CodeArts 回写计划", self._writeback_workitems)
+
+    def _parse_rubric(self, rubric_path: str) -> dict[str, Any]:
+        """解析课程要求 docx。"""
+        items = parse_rubric_docx(Path(rubric_path))
+        return {
+            "count": len(items),
+            "items": [
+                {"item_id": item.item_id, "section": item.section, "text": item.text}
+                for item in items
+            ],
+        }
+
+    def _extract_code_facts(self, repo_root: str) -> dict[str, Any]:
+        """抽取治理服务代码事实。"""
+        facts = extract_code_facts(Path(repo_root))
+        return {
+            "classes": list(facts.classes),
+            "public_method_count": facts.public_method_count,
+            "endpoint_count": facts.endpoint_count,
+            "migrations": list(facts.migrations),
+            "test_file_count": facts.test_file_count,
+        }
+
+    def _run_local_checks(self, kind: str, target: str = "") -> dict[str, Any]:
+        """运行受限的本地检查：py_compile 或 pytest。"""
+        if kind == "py_compile":
+            root = Path(target) if target else Path(__file__).resolve().parent
+            files = sorted(root.rglob("*.py")) if root.is_dir() else [root]
+            compiled = 0
+            try:
+                for path in files:
+                    py_compile.compile(str(path), doraise=True)
+                    compiled += 1
+            except py_compile.PyCompileError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "files": compiled}
+        if kind == "pytest":
+            project_root = Path(__file__).resolve().parents[1]
+            command = [sys.executable, "-m", "pytest", target or "tests", "-q"]
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=project_root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return {"ok": False, "error": "pytest timeout"}
+            tail = (completed.stdout + completed.stderr)[-500:]
+            return {"ok": completed.returncode == 0, "returncode": completed.returncode,
+                    "output_tail": tail}
+        raise ValueError(f"不支持的本地检查类型: {kind}")
 
     def _inventory_docs(self, workspace_root: str, limit: int = 50) -> dict[str, Any]:
         """扫描工作区文档。"""
@@ -208,7 +276,9 @@ class ToolRegistry:
         return {"name": result.name, "passed": result.passed, "details": list(result.details)}
 
     def _draft_artifact(self, gap_id: str, content: str) -> dict[str, Any]:
-        """写入暂存草稿。"""
+        """写入暂存草稿（gap_id 仅允许字母、数字、下划线与连字符）。"""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", gap_id):
+            raise ValueError(f"非法缺口编号: {gap_id}")
         self._staging_dir.mkdir(parents=True, exist_ok=True)
         target = self._staging_dir / f"{gap_id}.md"
         target.write_text(content, encoding="utf-8")

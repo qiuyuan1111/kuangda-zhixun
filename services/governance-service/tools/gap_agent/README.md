@@ -15,11 +15,15 @@ EGCA 是 E 模块结题验收的开发辅助元 Agent：对照《软件工程》
 - `selfcheck.py`：章节、引用、防造假与契约一致性自检。
 - `gatekeeper.py`：L0 自动 / L1 确认 / L2 确认 / L3 明确批准门禁。
 - `model_adapter.py`：可选 LLM 适配器（30s 超时、重试 1 次、熔断、模板降级）。
-- `tools.py`：工具注册表（只读/校验/受控写入，写入默认暂存或 dry-run）。
+- `tools.py`：工具注册表（只读/校验/受控写入，写入默认暂存或 dry-run；含 parse_rubric、inventory_docs、scan_repo_state、extract_code_facts、read_evidence、diff_consistency、run_local_checks、query_ledger 及校验/写入工具）。
 - `orchestrator.py`：感知→决策→行动→自检→报告主循环。
 - `cli.py`：命令行入口。
+- `tests/golden_set.json`：黄金集（9 类课程要求、27 条缺口），由 `test_golden_set.py` 回放校验。
 
 ## 快速开始
+
+运行期无第三方依赖；测试需要开发依赖 `pytest`（`pip install pytest`），
+`pyproject.toml` 的 `dependencies` 保持为空。
 
 ```bash
 cd services/governance-service/tools/gap_agent
@@ -64,6 +68,8 @@ python -m gap_agent --repo ../../../.. tools
 
 ## 验证
 
-- `python -m pytest tests -q`：41 项用例通过（单元/集成/回放/降级/门禁）。
+- `python -m pytest tests -q`：45 项用例通过（单元/集成/黄金集回放/降级/门禁）。
+- `python -m pytest tests -q --cov=gap_agent --cov-report=term-missing`：语句覆盖率约 91%
+  （最近一次：45 passed，TOTAL 91%）。
 - 代码遵循《编程规范说明》V1.0（Google Python Style Guide）：4 空格缩进、
   UTF-8/LF、行宽 ≤100、Google 风格 docstring、完整类型标注、窄异常、logging。

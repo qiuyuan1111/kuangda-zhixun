@@ -47,6 +47,11 @@ def test_write_tool_requires_approval_and_writes_staging(tmp_path: Path) -> None
         path = Path(allowed.data["path"])
         assert path.exists()
         assert path.read_text(encoding="utf-8") == "草稿内容"
+        malicious = registry.call(
+            "draft_artifact", gap_id="../evil", content="x", approved=True
+        )
+        assert not malicious.ok
+        assert "非法缺口编号" in malicious.error
     finally:
         ledger.close()
 
@@ -71,6 +76,40 @@ def test_dry_run_pr_and_workitem_plans(tmp_path: Path) -> None:
         )
         assert wb.ok
         assert wb.data["dry_run"] is True
+    finally:
+        ledger.close()
+
+
+def test_parse_rubric_code_facts_and_local_checks(
+    tmp_path: Path, docx_factory
+) -> None:
+    registry, ledger = _build_registry(tmp_path)
+    try:
+        rubric = docx_factory("rubric.docx", ["五、Agent（智能体）要素要求", "Agent 须绘制状态图"])
+        parsed = registry.call("parse_rubric", rubric_path=str(rubric))
+        assert parsed.ok and parsed.data["count"] == 1
+        repo = tmp_path / "repo"
+        java = repo / "services" / "governance-service" / "src" / "main" / "java"
+        java.mkdir(parents=True)
+        (java / "DemoController.java").write_text(
+            '@GetMapping(path = "/api/v1/demo")\npublic class DemoController {}',
+            encoding="utf-8",
+        )
+        migration = repo / "database" / "governance" / "migration"
+        migration.mkdir(parents=True)
+        (migration / "V1__demo.sql").write_text("SELECT 1;", encoding="utf-8")
+        facts = registry.call("extract_code_facts", repo_root=str(repo))
+        assert facts.ok
+        assert "DemoController" in facts.data["classes"]
+        assert facts.data["endpoint_count"] == 1
+        assert facts.data["migrations"] == ["V1__demo.sql"]
+        compile_dir = tmp_path / "compile_demo"
+        compile_dir.mkdir()
+        (compile_dir / "demo.py").write_text("value = 1\n", encoding="utf-8")
+        checked = registry.call("run_local_checks", kind="py_compile", target=str(compile_dir))
+        assert checked.ok and checked.data["ok"] and checked.data["files"] == 1
+        invalid = registry.call("run_local_checks", kind="unknown")
+        assert not invalid.ok
     finally:
         ledger.close()
 

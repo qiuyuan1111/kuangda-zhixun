@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import subprocess
 import zipfile
 from dataclasses import dataclass, field
@@ -56,6 +57,32 @@ class RepoFacts:
     migration_count: int = 0
     test_file_count: int = 0
     source_file_count: int = 0
+
+
+@dataclass(frozen=True)
+class CodeFacts:
+    """治理服务代码事实摘要，供详细设计类草稿引用。
+
+    Attributes:
+        classes: 主代码中的类名列表。
+        public_method_count: 公共方法数量。
+        endpoint_count: 控制器映射路径数量。
+        migrations: 迁移文件名列表。
+        test_file_count: 测试文件数量。
+    """
+
+    classes: tuple[str, ...] = ()
+    public_method_count: int = 0
+    endpoint_count: int = 0
+    migrations: tuple[str, ...] = ()
+    test_file_count: int = 0
+
+
+_CLASS_PATTERN = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Z]\w*)")
+_PUBLIC_METHOD_PATTERN = re.compile(r"\bpublic\s+[\w<>\[\], ?]+\s+\w+\s*\(")
+_ENDPOINT_PATTERN = re.compile(
+    r"@(?:Get|Post|Put|Delete|Patch)Mapping\(\s*(?:path\s*=\s*)?([^,\)]+)"
+)
 
 
 @dataclass
@@ -277,6 +304,46 @@ def scan_repo(repo_root: Path) -> RepoFacts:
         migration_count=migration_count,
         test_file_count=test_count,
         source_file_count=source_count,
+    )
+
+
+def extract_code_facts(repo_root: Path) -> CodeFacts:
+    """抽取治理服务主代码与迁移事实。
+
+    Args:
+        repo_root: 仓库根目录。
+
+    Returns:
+        :class:`CodeFacts`；目录不存在时返回空事实。
+    """
+    main_dir = repo_root / "services" / "governance-service" / "src" / "main" / "java"
+    classes: set[str] = set()
+    public_methods = 0
+    endpoints = 0
+    if main_dir.exists():
+        for java_file in sorted(main_dir.rglob("*.java")):
+            try:
+                text = java_file.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                LOGGER.warning("读取主代码失败 path=%s error=%s", java_file, exc)
+                continue
+            classes.update(_CLASS_PATTERN.findall(text))
+            public_methods += len(_PUBLIC_METHOD_PATTERN.findall(text))
+            endpoints += len(_ENDPOINT_PATTERN.findall(text))
+    migration_dir = repo_root / "database" / "governance" / "migration"
+    migrations = (
+        tuple(sorted(path.name for path in migration_dir.glob("*.sql")))
+        if migration_dir.exists()
+        else ()
+    )
+    test_dir = repo_root / "services" / "governance-service" / "src" / "test"
+    test_files = len(list(test_dir.rglob("*.java"))) if test_dir.exists() else 0
+    return CodeFacts(
+        classes=tuple(sorted(classes)),
+        public_method_count=public_methods,
+        endpoint_count=endpoints,
+        migrations=migrations,
+        test_file_count=test_files,
     )
 
 
