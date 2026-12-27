@@ -5,6 +5,10 @@ import {
   feedbackContextIdempotencyKey,
   isFeedbackEligible,
   layoutSeats,
+  TARGET_SIZE,
+  seatSummary,
+  floorText,
+  locationText,
   normalizeReplayAt,
   remainingInvalidKeys,
   restrictionNote,
@@ -44,7 +48,7 @@ describe('D 模块前端规则', () => {
     const unknown = seatPresentation({ ...seats[0], restricted: undefined })
     expect(unknown.unknownRestriction).toBe(true)
     expect(unknown.label).toBe('限制信息缺失（不显示可用）')
-    expect(unknown.color).not.toBe('#18794e')
+    expect(unknown.color).not.toBe(seatPresentation(seats[0]).color)
     expect(unknown.accessibleLabel).toContain('限制信息不可用/待核')
     expect(unknown.accessibleLabel).toContain('不显示可用')
     const confirmedFree = seatPresentation(seats[0])
@@ -86,6 +90,45 @@ describe('D 模块前端规则', () => {
       sparse.items.find((item) => item.seatKey === 'c')!.cx -
       sparse.items.find((item) => item.seatKey === 'b')!.cx
     expect(sparseLastGap).toBeGreaterThan(sparseGap)
+  })
+
+  it('加锁、解除与限制未知都不改变四态图标和统计', () => {
+    const locked = seats.map(s => ({ ...s, restricted: true }))
+    const pending = seats.map(s => ({ ...s, restricted: undefined }))
+    const counts = { FREE: 1, OCCUPIED: 1, RESERVED_BY_ITEM: 1, UNCONFIRMED: 1 }
+    expect(seatSummary(locked)).toEqual({ counts, locked: 4, pending: 0, available: 0 })
+    expect(seatSummary(pending)).toEqual({ counts, locked: 0, pending: 4, available: null })
+    expect(seatSummary(seats)).toEqual({ counts, locked: 1, pending: 1, available: 1 })
+    for (const points of [seats, locked, pending]) {
+      expect(points.map(s => seatPresentation(s).icon)).toEqual(['check', 'person', 'bag', 'question'])
+    }
+    expect(locked.every(s => seatPresentation(s).accessibleLabel.includes('暂停推荐'))).toBe(true)
+    expect(seatSummary([{ ...seats[3]!, restricted: false }]).available).toBeNull()
+    expect(seatSummary([]).available).toBeNull()
+  })
+
+  it('楼层和位置逐字段兜底，保留零楼层与公告原文', () => {
+    expect([null, undefined, ' ', ''].map(locationText)).toEqual(Array(4).fill('未提供'))
+    expect(floorText(null)).toBe('未提供')
+    expect(floorText(0)).toBe('0 层')
+    expect(locationText(' S3-S4 ')).toBe('S3-S4')
+  })
+
+  it('密集、错行及单列布局中 44px 热区无重叠且全部位于画布内', () => {
+    expect(TARGET_SIZE).toBeGreaterThanOrEqual(44)
+    const grid = Array.from({ length: 160 }, (_, i) => ({
+      ...seats[0]!, seatKey: String(i), x: (i % 16) / 16, y: Math.floor(i / 16) / 11,
+    }))
+    for (const input of [grid, grid.slice(0, 1), grid.filter(s => !s.x),
+      [...grid, { ...seats[0]!, x: 0.02, y: 0.04 }]]) {
+      const layout = layoutSeats(input)
+      for (const [i, a] of layout.items.entries()) {
+        expect(Math.min(a.cx, layout.width - a.cx, a.cy, layout.height - a.cy)).toBeGreaterThanOrEqual(22)
+        const intersects = layout.items.slice(0, i).some(b =>
+          Math.abs(a.cx - b.cx) < 44 && Math.abs(a.cy - b.cy) < 44)
+        expect(intersects).toBe(false)
+      }
+    }
   })
 
   it('反馈上下文幂等键随 pageId/座位/随机 nonce 变化且不超过 128 字符', () => {
