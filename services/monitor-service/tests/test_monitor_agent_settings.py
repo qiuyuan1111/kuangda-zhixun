@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from monitor.agent import settings
+from monitor.agent import models, settings
 from monitor.agent.evidence import Channel, Frame, Survey
 from monitor.agent.local import Assistant, local_app
 from monitor.agent.planner import Planner
@@ -26,7 +26,7 @@ def start(bits=(True, True, True), **values):
     return {
         "action": "start",
         "provider": "openai",
-        "model": "gpt-4.1-mini",
+        "model": "gpt-5.4-mini",
         "features": dict(zip(ACTIONS, bits, strict=True)),
         **values,
     }
@@ -86,6 +86,22 @@ def host(tmp_path, monkeypatch):
         return Planner(provider, model, httpx.MockTransport(upstream), **kwargs)
 
     monkeypatch.setattr(settings, "Planner", factory)
+
+    state.list_requests = 0
+    state.list_response = {"data": [{"id": models.OPENAI_MODEL}]}
+
+    def get_models(req):
+        assert req.method == "GET" and str(req.url) == "https://api.openai.com/v1/models"
+        assert req.headers["Authorization"] == "Bearer " + KEY
+        assert not req.content
+        state.list_requests += 1
+        return httpx.Response(state.status, json=state.list_response)
+
+    monkeypatch.setattr(
+        settings,
+        "list_text_models",
+        lambda key, _: models.list_text_models(key, httpx.MockTransport(get_models)),
+    )
 
     def client():
         return httpx.AsyncClient(
@@ -179,5 +195,99 @@ def test_bad_settings_and_process_call_limit(host):
             await post(c, start((False,) * 3))
             assert not (await enter(c))["hasKey"]
             assert len(host.calls) == 1
+
+    asyncio.run(run())
+
+
+def test_catalog_filters_only_model_ids_and_does_not_start_or_replace_session(host):
+    async def run():
+        async with host.client() as c, host.client() as other:
+            query = {"action": "models", "apiKey": KEY}
+            await post(c, query, 403)
+            initial = await enter(c)
+            assert initial["model"] == "gpt-5.4-mini"
+            catalog = (await post(c, {"action": "open"}))["modelCatalog"]
+            assert catalog["default"] == initial["model"] and initial["model"] in catalog["presets"]
+            assert catalog["shutdown"]["gpt-4.1-mini"] == "2027-01-14"
+            await post(c, dict(query, url="https://example.invalid"), 400)
+            await post(c, {"action": "models"}, 422)
+            await post(c, dict(query, apiKey="bad-key"), 422)
+            assert not host.list_requests
+            host.list_response = {
+                "data": [
+                    {"id": name, "owned_by": KEY}
+                    for name in (
+                        "gpt-5.4-mini",
+                        "gpt-5.4-mini",
+                        "gpt-6-luna",
+                        "gpt-10-mini",
+                        "gpt-4o-mini-tts",
+                        "gpt-4o-realtime-preview",
+                        "gpt-4o-audio-preview",
+                        "gpt-image-2",
+                        "text-embedding-3-small",
+                        "ft:gpt-5.4:private",
+                        KEY,
+                        "gpt-5.4-" + KEY,
+                        "<html>",
+                        None,
+                    )
+                ]
+                + [None, {}]
+            }
+            assert await post(c, query) == {"models": ["gpt-10-mini", "gpt-5.4-mini", "gpt-6-luna"]}
+            assert await enter(c) == initial and not host.calls
+            await post(c, {"action": "models"}, 422)
+            running = (await post(c, start(apiKey=KEY)))["control"]
+            await enter(other)
+            await post(other, {"action": "models"}, 422)
+            await post(c, {"action": "models"})
+            assert host.list_requests == 2 and len(host.calls) == 1
+            assert await enter(c) == running
+            await post(c, {"action": "stop"})
+            await post(c, {"action": "models"}, 422)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "status,code,tip",
+    [
+        (200, "", "格式异常"),
+        (401, "", "认证失败"),
+        (403, "", "无权读取"),
+        (429, "insufficient_quota", "额度不足"),
+        (429, "credit_balance_exhausted", "额度不足"),
+        (429, "rate_limit_exceeded", "过于频繁"),
+        (503, "", "稍后重试"),
+    ],
+)
+def test_model_list_failure_does_not_leak_error_or_spend_calls(host, status, code, tip):
+    async def run():
+        async with host.client() as c:
+            current = await enter(c)
+            host.status = status
+            host.list_response = {"error": {"code": code, "message": KEY}}
+            failure = await post(c, {"action": "models", "apiKey": KEY}, 422)
+            assert tip in failure["message"]
+            assert await enter(c) == current and not host.calls
+
+    asyncio.run(run())
+
+
+def test_retirement_before_probe_and_missing_model_keep_running_configuration(host, monkeypatch):
+    async def run():
+        async with host.client() as c:
+            await enter(c)
+            previous = (await post(c, start(apiKey=KEY)))["control"]
+            monkeypatch.setitem(models.SHUTDOWN, "gpt-retired", "2000-01-01")
+            failure = await post(c, start(model="gpt-retired"), 422)
+            assert "已停用" in failure["message"] and len(host.calls) == 1
+            host.status = 404
+            failure = await post(c, start(model="gpt-missing"), 422)
+            assert "重新读取" in failure["message"] and len(host.calls) == 2
+            active = await enter(c)
+            assert active["model"] == previous["model"] and active["hasKey"]
+            assert active["remaining"] == previous["remaining"] - 1
 
     asyncio.run(run())

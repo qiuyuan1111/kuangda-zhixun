@@ -124,3 +124,16 @@
   - 打包 JAR 连接已迁移的真实 MySQL `campus_resource`：启动日志 `Tomcat started on port 18081` / `Started ResourceServiceApplication in 8.855 seconds`，`GET /actuator/health` → `200 {"status":"UP"}`；
   - H2 常规全量 `mvn test`：**Tests run: 52, Failures: 0, Errors: 0, Skipped: 2**（跳过为需 Docker 的 `MySqlMigrationSchemaTest` 与未设置 `RESOURCE_IT_MYSQL_URL` 的 `RealMySqlStartupVerificationTest`；后者在本机真实 MySQL 环境已实跑通过）；
   - 未执行/未声称：真实 Kafka→D 消费/SSE/回放、Redis、真实 Auth/JWKS/OBS 集群、PL02–PL04、Docker Testcontainers 用例；Kafka 异步链路与第二轮联调仍待 Kafka 就绪后执行。
+
+## Agent 只读业务工具接口（A-API-25 ~ A-API-28）
+
+按方案 A（C 为统一业务 Agent，A/B/D/E 提供只读业务工具），模块 A 新增独立只读工具接口，供统一 Agent 通过 `SERVICE_C` 服务令牌或 `RESOURCE_ADMIN` 令牌调用（不改既有 IF-A / A-API 冻结接口语义，契约见 `contracts/openapi/module-a.yaml` 与 `campus-openapi.yaml`）：
+
+- `GET /api/v1/resource/agent-tools/notices`（A-API-25）：公告只读分页查询，默认仅返回 `status=PUBLISHED`（`SERVICE_C` 仅限 `PUBLISHED`，传其他状态返 `40301` 且不暴露内部 `review_remark`），支持 `date` / `from` / `to` / `slot` / `periodPair` / `buildingId` / `roomId` / `venueCategory` / `status` / `page` / `pageSize`。
+- `GET /api/v1/resource/agent-tools/notices/{noticeId}`（A-API-26）：公告只读详情与结构化 `abnormalSummary`（`SERVICE_C` 仅限读取 `PUBLISHED` 公告详情且不暴露内部 `review_remark`），供 C 模板直接引用。
+- `GET /api/v1/resource/agent-tools/rooms/{roomId}/layout-summary`（A-API-27）：教室已发布布局脱敏摘要，返回 `roomId`、`layoutVersion`、`grid`、`totalSeats`、`aisleCols` 与中性分区统计（`W/M/R` 仅几何方位），**严禁返回 `posId` 或座位级标识**（对齐 `BR-A-004` / `TN-A-005`）。
+- `GET /api/v1/resource/agent-tools/collection-tasks`（A-API-28）：采集任务只读查询（运维/管理视角，字段 `stage`/`targetDate` 与冻结 `A-API-19` 对齐，无 `nextRunAt`、个人信息或 `uploadIdempotencyKey`）。
+
+权限与约束：仅 `SERVICE_C` 与 `RESOURCE_ADMIN` 可访问；其他身份返回 `403/40301`，未认证返回 `401/40101`；严格只读零写入；既有 `IF-A-03` 与 `IF-A-10a` 权限保持不变。
+
+验证：`AgentToolIntegrationTest` 覆盖权限隔离、筛选逻辑、结构化异常摘要、脱敏无 `posId`/无幂等键、零写入与旧接口隔离；详见对应 PR 测试证据。
