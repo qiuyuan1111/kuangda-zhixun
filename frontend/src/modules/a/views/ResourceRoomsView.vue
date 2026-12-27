@@ -155,6 +155,8 @@ const previewPublishSeats = computed(() => {
       nextVersion,
       aisleCols: aisles,
       prevSeats: layoutDetail.value?.seats,
+      prevGridRows: layoutDetail.value?.gridRows,
+      prevGridCols: layoutDetail.value?.gridCols,
     })
     return { seats, error: '' }
   } catch (cause) {
@@ -1269,6 +1271,18 @@ onBeforeUnmount(() => {
         </el-form-item>
         <el-form-item label="预计总座位数">
           <strong>{{ previewPublishSeats.seats.length }}</strong> 座
+          <span
+            v-if="
+              layoutDetail &&
+              layoutDetail.seats.length > 0 &&
+              previewPublishSeats.seats.length > 0 &&
+              previewPublishSeats.seats.every((s) => s.prevPosId === null)
+            "
+            class="muted"
+            style="margin-left: 8px; font-size: 12px"
+          >
+            网格或过道已变化，prevPosId 已自动置 null 避免错配
+          </span>
         </el-form-item>
       </el-form>
       <template #footer>

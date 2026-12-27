@@ -750,6 +750,9 @@ def main() -> int:
         help="独立回放库的逐室分区 JSON，默认处理文件内教室；显式 --rooms 中的其他教室沿用原布局",
     )
     args = parser.parse_args()
+    if args.only_room_buildings and not args.rooms.strip():
+        print("错误: --only-room-buildings 必须与 --rooms 同时使用。", file=sys.stderr)
+        return 2
     try:
         replay = load_replay_layouts(args.replay_layouts) if args.replay_layouts else {}
     except (OSError, ValueError) as exc:

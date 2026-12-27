@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -30,16 +32,20 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * NfrE006ReportCorrectnessTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("TN-E-006 Word 报告统计数值与源表 100% 对账验收")
 class NfrE006ReportCorrectnessTest {
+
+    private static final Logger log = LoggerFactory.getLogger(NfrE006ReportCorrectnessTest.class);
 
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final String REPORTS = "/api/v1/governance/reports";
@@ -48,14 +54,22 @@ class NfrE006ReportCorrectnessTest {
     private static final String TO = "2026-12-16T23:59:59.999Z";
     private static final String ROOM = "B2-A302";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    NfrE006ReportCorrectnessTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -196,7 +210,8 @@ class NfrE006ReportCorrectnessTest {
         throw new IllegalStateException("missing line prefix " + prefix);
     }
 
-    private static Map<String, Integer> sectionCounts(List<String> lines, String sectionStart, String sectionEnd, String label) {
+    private static Map<String, Integer> sectionCounts(
+            List<String> lines, String sectionStart, String sectionEnd, String label) {
         int start = lines.indexOf(sectionStart);
         int end = lines.indexOf(sectionEnd);
         Map<String, Integer> counts = new LinkedHashMap<>();
@@ -228,7 +243,8 @@ class NfrE006ReportCorrectnessTest {
         List<String> lines = lines(docx);
         LocalDateTime fromTs = LocalDateTime.ofInstant(Instant.parse(FROM), ZoneOffset.UTC);
         LocalDateTime toTs = LocalDateTime.ofInstant(Instant.parse(TO), ZoneOffset.UTC);
-        String filter = " WHERE room_id = '" + ROOM + "' AND created_at >= '" + fromTs + "' AND created_at <= '" + toTs + "'";
+        String filter = " WHERE room_id = '" + ROOM + "' AND created_at >= '" + fromTs + "'"
+                + " AND created_at <= '" + toTs + "'";
 
         Map<String, Integer> expectedTicketStatus = queryCounts(
                 "SELECT ticket_status AS k, COUNT(*) AS c FROM feedback_ticket" + filter + " GROUP BY ticket_status");
@@ -314,7 +330,7 @@ class NfrE006ReportCorrectnessTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-006.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-006 checked=" + checks.size() + " matched=" + matched + " rate=" + rate);
+        log.info("TN-E-006 checked={} matched={} rate={}", checks.size(), matched, rate);
 
         assertTrue(mismatches.isEmpty(), "对账不一致: " + mismatches);
         assertEquals(1.0, rate);

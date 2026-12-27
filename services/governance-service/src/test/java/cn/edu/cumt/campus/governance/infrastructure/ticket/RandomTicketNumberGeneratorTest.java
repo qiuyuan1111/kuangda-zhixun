@@ -1,5 +1,6 @@
 package cn.edu.cumt.campus.governance.infrastructure.ticket;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
@@ -10,9 +11,13 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * RandomTicketNumberGeneratorTest 自动化测试类。
+ */
 class RandomTicketNumberGeneratorTest {
 
     @Test
+    @DisplayName("生成符合契约长度的 UTC 日期工单号")
     void generatesUtcDateBasedTicketNumberWithinContractLength() {
         RandomTicketNumberGenerator generator = new RandomTicketNumberGenerator(new SecureRandom());
         Instant aroundUtcMidnight = Instant.parse("2026-12-16T23:30:00Z");
