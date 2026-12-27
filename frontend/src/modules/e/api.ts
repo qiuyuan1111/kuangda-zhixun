@@ -1,4 +1,4 @@
-import { apiGet, apiPost, ApiError } from '@/api/client'
+import { apiGet, apiPost, ApiError, createTraceId } from '@/api/client'
 import type { DemoRole } from '@/stores/session'
 
 export type ProblemType = 'DAMAGED' | 'FACILITY' | 'STATE_MISMATCH'
@@ -215,6 +215,154 @@ export function closeTicket(
     body,
     { role: 'GOVERNANCE_ADMIN', idempotencyKey: `close-${ticketNo}-${body.version}` },
   )
+}
+
+
+export interface RelationItem {
+  relationId: string
+  relatedTicketNo: string
+  status: string
+}
+
+export interface RelationDecisionResult {
+  relationId: string
+  status: string
+}
+
+export interface HealthEventSummary {
+  eventId: string
+  sourceModule: string
+  healthType: string
+  status: string
+  occurredAt: string
+  detectedAt: string
+}
+
+export interface HealthEventLogItem {
+  action: string
+  occurredAt: string
+  evidence: Record<string, unknown> | null
+}
+
+export interface HealthEventDetail {
+  eventId: string
+  healthType: string
+  status: string
+  logs: HealthEventLogItem[]
+}
+
+export interface StatisticsItem {
+  key: string
+  count: number
+}
+
+export interface StatisticsView {
+  snapshotAt: string
+  items: StatisticsItem[]
+}
+
+export interface ReportView {
+  reportId: string
+  status: string
+  createdAt: string
+  downloadUrl?: string
+}
+
+export function handoverTicket(
+  ticketNo: string,
+  body: { version: number; noticeVersion: string; date: string; slot: string; evidence: string },
+) {
+  return apiPost<TicketTransitionResult>(
+    `/api/v1/governance/tickets/${encodeURIComponent(ticketNo)}/handover`,
+    body,
+    { role: 'GOVERNANCE_ADMIN', idempotencyKey: `handover-${ticketNo}-${body.version}-${body.noticeVersion}` },
+  )
+}
+
+export function layoutMappingTicket(
+  ticketNo: string,
+  body: { version: number; newLayoutVersion: number; newPosId: string | null; reliable: boolean; evidence: string },
+) {
+  return apiPost<TicketTransitionResult>(
+    `/api/v1/governance/tickets/${encodeURIComponent(ticketNo)}/layout-mapping`,
+    body,
+    { role: 'GOVERNANCE_ADMIN', idempotencyKey: `layout-${ticketNo}-${body.version}-${body.newLayoutVersion}` },
+  )
+}
+
+export function listRelations(ticketNo: string) {
+  return apiGet<{ items: RelationItem[] }>(
+    `/api/v1/governance/tickets/${encodeURIComponent(ticketNo)}/relations`,
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export function decideRelation(relationId: string, body: { action: 'CONFIRM' | 'REJECT'; reason: string }) {
+  return apiPost<RelationDecisionResult>(
+    `/api/v1/governance/relations/${encodeURIComponent(relationId)}/decision`,
+    body,
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export function getStatistics(params: {
+  groupBy: 'roomId' | 'type' | 'status'
+  roomId?: string
+  from?: string
+  to?: string
+}) {
+  const query = new URLSearchParams({ groupBy: params.groupBy })
+  if (params.roomId?.trim()) query.set('roomId', params.roomId.trim())
+  if (params.from?.trim()) query.set('from', params.from.trim())
+  if (params.to?.trim()) query.set('to', params.to.trim())
+  return apiGet<StatisticsView>(`/api/v1/governance/statistics?${query.toString()}`, { role: 'GOVERNANCE_ADMIN' })
+}
+
+export function listHealthEvents(params: {
+  page: number
+  pageSize: number
+  roomId?: string
+  status?: string
+}) {
+  const query = new URLSearchParams({ page: String(params.page), pageSize: String(params.pageSize) })
+  if (params.roomId?.trim()) query.set('roomId', params.roomId.trim())
+  if (params.status) query.set('status', params.status)
+  return apiGet<PageResult<HealthEventSummary>>(
+    `/api/v1/governance/health-events?${query.toString()}`,
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export function getHealthEvent(eventId: string) {
+  return apiGet<HealthEventDetail>(
+    `/api/v1/governance/health-events/${encodeURIComponent(eventId)}`,
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export function createReport(body: { from?: string; to?: string; roomId?: string; prompt?: string }) {
+  return apiPost<ReportView>('/api/v1/governance/reports', body, { role: 'GOVERNANCE_ADMIN' })
+}
+
+export function getReport(reportId: string) {
+  return apiGet<ReportView>(
+    `/api/v1/governance/reports/${encodeURIComponent(reportId)}`,
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export async function downloadReport(downloadUrl: string): Promise<Blob> {
+  const response = await fetch(downloadUrl, {
+    headers: {
+      Accept: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'X-Demo-Role': 'GOVERNANCE_ADMIN',
+      'X-Trace-Id': createTraceId(),
+    },
+  })
+  if (!response.ok) {
+    throw new ApiError(`报告下载失败（HTTP ${response.status}）`, response.status, createTraceId(), response.status)
+  }
+  return response.blob()
 }
 
 export const PROBLEM_TYPE_OPTIONS: Array<{ value: ProblemType; label: string }> = [
