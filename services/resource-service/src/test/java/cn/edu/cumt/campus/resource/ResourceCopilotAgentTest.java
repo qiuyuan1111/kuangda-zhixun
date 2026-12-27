@@ -27,6 +27,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -146,6 +147,7 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-01 (NFR-A-08): 校验仅 RESOURCE_ADMIN 可访问能力与会话接口")
     void enforcesResourceAdminOnlyAccessAndCapabilities() throws Exception {
         mockMvc.perform(get("/api/v1/resource/copilot/capabilities"))
                 .andExpect(status().isUnauthorized())
@@ -173,6 +175,7 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-02 (NFR-A-08): 拦截 Prompt 注入并写 SECURITY 审计且业务表零变更")
     void blocksPromptInjectionAndWritesSecurityAuditWithoutBusinessMutations() throws Exception {
         long noticesBefore = noticeRepository.count();
         long auditBefore = auditLogRepository.count();
@@ -191,6 +194,7 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-03 (FR-A-17/FR-A-20): 诊断跨楼栋错传公告并经 HITL 确认驳回")
     void diagnosesCrossBuildingUploadAndConfirmsRejectionViaHitl() throws Exception {
         CollectionTaskEntity task = createTask("TASK-WRONG-B", "B2", "3-4", "PARSED");
         taskRepository.save(task);
@@ -213,7 +217,8 @@ class ResourceCopilotAgentTest {
                 .andReturn();
 
         // 诊断阶段不自动修改公告状态
-        assertThat(noticeRepository.findByNoticeId("NTC-WRONG-B").orElseThrow().getStatus()).isEqualTo("PENDING_REVIEW");
+        NoticeEntity pendingCheck = noticeRepository.findByNoticeId("NTC-WRONG-B").orElseThrow();
+        assertThat(pendingCheck.getStatus()).isEqualTo("PENDING_REVIEW");
 
         JsonNode data = objectMapper.readTree(run.getResponse().getContentAsString()).path("data");
         String sessionId = data.path("sessionId").asText();
@@ -233,6 +238,7 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-04 (FR-A-17/FR-A-20): 识别单行模糊拼写并经人工确认修正")
     void diagnosesSingleRowFuzzyTypoAndAppliesPatchUponConfirmation() throws Exception {
         CollectionTaskEntity task = createTask("TASK-FUZZY-1", "B2", "3-4", "PARSED");
         taskRepository.save(task);
@@ -268,11 +274,14 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-05 (FR-A-18/FR-A-20): 自然语言突发调度拆解为独立提案并支持分别确认/拒绝")
     void parsesNaturalLanguageEmergencyScheduleWithConfirmAndReject() throws Exception {
+        String scheduleBody = "{\"mode\":\"SCHEDULE_PARSE\","
+                + "\"instruction\":\"明天下午5-6节博2-B204因四六级考试临时关闭，博4全楼因停电停用\"}";
         MvcResult run = mockMvc.perform(post("/api/v1/resource/copilot/sessions")
                         .header("Authorization", "Bearer admin-token")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"mode\":\"SCHEDULE_PARSE\",\"instruction\":\"明天下午5-6节博2-B204因四六级考试临时关闭，博4全楼因停电停用\"}"))
+                        .content(scheduleBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("AWAITING_HUMAN_CONFIRM"))
                 .andExpect(jsonPath("$.data.proposals.length()").value(2))
@@ -305,7 +314,9 @@ class ResourceCopilotAgentTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("AWAITING_HUMAN_CONFIRM"));
 
-        mockMvc.perform(post("/api/v1/resource/copilot/sessions/" + sessionId + "/proposals/" + buildingPropId + "/reject")
+        String rejectUrl = "/api/v1/resource/copilot/sessions/" + sessionId
+                + "/proposals/" + buildingPropId + "/reject";
+        mockMvc.perform(post(rejectUrl)
                         .header("Authorization", "Bearer admin-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"博4停电已取消，无需整楼停用\"}"))
@@ -317,11 +328,14 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-06 (FR-A-19/FR-A-20): 非结构化公告文本抽取并确认建单为待审草稿")
     void ingestsUnstructuredNoticeTextAndCreatesPendingDraftUponConfirm() throws Exception {
+        String ingestBody = "{\"mode\":\"NOTICE_INGEST\","
+                + "\"rawNoticeText\":\"2026-12-27 博2 3-4节空闲教室：博2-B204（110座）、博2-A302（106座）\"}";
         MvcResult run = mockMvc.perform(post("/api/v1/resource/copilot/sessions")
                         .header("Authorization", "Bearer admin-token")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"mode\":\"NOTICE_INGEST\",\"rawNoticeText\":\"2026-12-27 博2 3-4节空闲教室：博2-B204（110座）、博2-A302（106座）\"}"))
+                        .content(ingestBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("AWAITING_HUMAN_CONFIRM"))
                 .andExpect(jsonPath("$.data.proposals[0].actionType").value("CREATE_NOTICE_DRAFT"))
@@ -347,6 +361,7 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-07 (NFR-A-09): 验证模拟 3s 超时与越权工具 LLM 自动优雅降级")
     void degradesGracefullyOnSimulatedTimeoutAndMockLlmErrors() throws Exception {
         CollectionTaskEntity failTask = createTask("TASK-FAIL-PATROL", "B2", "5-6", "FETCH_FAILED");
         taskRepository.save(failTask);
@@ -405,13 +420,15 @@ class ResourceCopilotAgentTest {
                             .content("{\"mode\":\"PATROL\",\"plannerPreference\":\"LLM\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.degraded").value(true))
-                    .andExpect(jsonPath("$.data.degradeReason").value(org.hamcrest.Matchers.containsString("LLM_UNAUTHORIZED_TOOL")));
+                    .andExpect(jsonPath("$.data.degradeReason")
+                            .value(org.hamcrest.Matchers.containsString("LLM_UNAUTHORIZED_TOOL")));
         } finally {
             mockLlm.stop(0);
         }
     }
 
     @Test
+    @DisplayName("TC-AG-09 (FR-A-17/FR-A-20): 连续确认多行修正时自动同步乐观锁 reviewVersion")
     void confirmsMultipleRowPatchesSequentiallyWithoutOptimisticLockConflict() throws Exception {
         CollectionTaskEntity task = createTask("TASK-MULTI-ROW", "B2", "3-4", "PARSED");
         taskRepository.save(task);
@@ -467,6 +484,7 @@ class ResourceCopilotAgentTest {
     }
 
     @Test
+    @DisplayName("TC-AG-10 (FR-A-17/FR-A-19, NFR-A-09): 已发布公告防误提案与跨楼栋混入过滤")
     void guardsAlreadyPublishedNoticeAndFiltersCrossBuildingRoomsOnIngest() throws Exception {
         CollectionTaskEntity task = createTask("TASK-PUB-1", "B2", "3-4", "PARSED");
         taskRepository.save(task);
@@ -485,11 +503,13 @@ class ResourceCopilotAgentTest {
                 .andExpect(jsonPath("$.data.proposals.length()").value(0));
 
         // B2 范围录入混入博1-C102 时，应自动过滤非目标楼栋并提示未匹配，避免建出坏单
+        String mixedIngest = "{\"mode\":\"NOTICE_INGEST\",\"buildingId\":\"B2\","
+                + "\"targetDate\":\"2026-12-27\",\"periodPair\":\"3-4\","
+                + "\"rawNoticeText\":\"博2-B204（110座）、博1-C102（144座）\"}";
         mockMvc.perform(post("/api/v1/resource/copilot/sessions")
                         .header("Authorization", "Bearer admin-token")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"mode\":\"NOTICE_INGEST\",\"buildingId\":\"B2\",\"targetDate\":\"2026-12-27\",\"periodPair\":\"3-4\","
-                                + "\"rawNoticeText\":\"博2-B204（110座）、博1-C102（144座）\"}"))
+                        .content(mixedIngest))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.proposals[0].payload.rooms.length()").value(1))
                 .andExpect(jsonPath("$.data.proposals[0].payload.rooms[0].roomId").value("B2-B204"))

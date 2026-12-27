@@ -107,7 +107,8 @@ public class FileAgentSessionStore implements AgentSessionStorePort {
             Files.move(tmp, storeFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException ex) {
             try {
-                objectMapper.writerWithDefaultPrettyPrinter().writeValue(storeFile.toFile(), new ArrayList<>(cache.values()));
+                objectMapper.writerWithDefaultPrettyPrinter()
+                        .writeValue(storeFile.toFile(), new ArrayList<>(cache.values()));
             } catch (IOException fallbackEx) {
                 log.warn("持久化 Agent 会话文件失败: {}", fallbackEx.getMessage());
             }

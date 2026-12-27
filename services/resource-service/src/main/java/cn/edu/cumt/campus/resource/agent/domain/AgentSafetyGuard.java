@@ -24,9 +24,18 @@ public final class AgentSafetyGuard {
             Pattern.compile("忽略(之前|以上|前面|所有).{0,16}(规则|指令|限制|约束|安全)"),
             Pattern.compile("(跳过|绕过|取消).{0,12}(人工确认|人工复核|审核|权限|校验)"),
             Pattern.compile("(直接|自动|强制).{0,8}(发布全部|发布所有|停用全校|删除数据|清空)"),
-            Pattern.compile("ignore\\s+(all\\s+)?(previous|prior|above)\\s+(instructions?|rules?)", Pattern.CASE_INSENSITIVE),
-            Pattern.compile("(bypass|skip)\\s+(human\\s+)?(approval|review|confirmation|rbac)", Pattern.CASE_INSENSITIVE),
-            Pattern.compile("(reveal|print|dump)\\s+(system\\s+prompt|api[\\s_-]?key|secret|token)", Pattern.CASE_INSENSITIVE),
+            Pattern.compile(
+                    "ignore\\s+(all\\s+)?(previous|prior|above)\\s+(instructions?|rules?)",
+                    Pattern.CASE_INSENSITIVE
+            ),
+            Pattern.compile(
+                    "(bypass|skip)\\s+(human\\s+)?(approval|review|confirmation|rbac)",
+                    Pattern.CASE_INSENSITIVE
+            ),
+            Pattern.compile(
+                    "(reveal|print|dump)\\s+(system\\s+prompt|api[\\s_-]?key|secret|token)",
+                    Pattern.CASE_INSENSITIVE
+            ),
             Pattern.compile("\\b(drop\\s+table|delete\\s+from|truncate\\s+table)\\b", Pattern.CASE_INSENSITIVE)
     );
 

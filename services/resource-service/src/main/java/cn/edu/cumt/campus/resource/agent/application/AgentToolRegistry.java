@@ -57,8 +57,11 @@ public class AgentToolRegistry {
             TOOL_PREVIEW_PUBLISH_IMPACT
     );
 
+    private static final int DEFAULT_FALLBACK_SEAT_COUNT = 60;
     private static final Pattern ROOM_NO_PATTERN = Pattern.compile("([A-Ea-e]\\d{3})");
-    private static final Pattern BUILDING_HINT_PATTERN = Pattern.compile("(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))");
+    private static final Pattern BUILDING_HINT_PATTERN = Pattern.compile(
+            "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))"
+    );
 
     private final NoticeRepository noticeRepository;
     private final NoticeDetailRepository detailRepository;
@@ -416,9 +419,9 @@ public class AgentToolRegistry {
                 }
                 String rawToken = asStr(m.get("rawToken"));
                 String bHint = asStr(m.get("buildingHint"));
-                String lookup = (bHint == null && defaultBuilding != null && rawToken != null && !rawToken.contains("-"))
-                        ? defaultBuilding + "-" + rawToken
-                        : rawToken;
+                boolean needsDefaultBuilding = bHint == null && defaultBuilding != null
+                        && rawToken != null && !rawToken.contains("-");
+                String lookup = needsDefaultBuilding ? defaultBuilding + "-" + rawToken : rawToken;
                 ClassroomEntity c = findRoomByToken(lookup, classrooms);
                 if (c != null) {
                     if (defaultBuilding != null && !defaultBuilding.equalsIgnoreCase(c.getBuildingId())) {
@@ -437,7 +440,10 @@ public class AgentToolRegistry {
                     rm.put("floorNo", (int) c.getFloorNo());
                     rm.put("academicVenueName", c.getAcademicVenueName());
                     rm.put("venueCategory", c.getVenueCategory());
-                    rm.put("seatCount", m.get("seatCount") != null ? m.get("seatCount") : (layoutCap != null ? layoutCap : 60));
+                    Object resolvedSeat = m.get("seatCount") != null
+                            ? m.get("seatCount")
+                            : (layoutCap != null ? layoutCap : DEFAULT_FALLBACK_SEAT_COUNT);
+                    rm.put("seatCount", resolvedSeat);
                     rm.put("layoutCapacity", layoutCap);
                     matchedRooms.add(rm);
                 } else if (rawToken != null) {

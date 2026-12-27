@@ -50,6 +50,14 @@ import java.util.UUID;
 public class ResourceCopilotOrchestrator {
 
     private static final ZoneOffset CAMPUS_OFFSET = ZoneOffset.ofHours(8);
+    private static final String ROLE_RESOURCE_ADMIN = "RESOURCE_ADMIN";
+    private static final String STATUS_PENDING_CONFIRM = "PENDING_CONFIRM";
+    private static final String STATUS_CONFIRMED = "CONFIRMED";
+    private static final String STATUS_REJECTED = "REJECTED";
+    private static final String DEFAULT_TERM_CODE = "2026-2027-1";
+    private static final int DEFAULT_ACADEMIC_WEEK = 16;
+    private static final int MAX_PATROL_NOTICE_PROPOSALS = 3;
+    private static final int MAX_PATROL_TOTAL_PROPOSALS = 4;
 
     private final ResourceProperties properties;
     private final DeterministicRulePlanner rulePlanner;
@@ -355,7 +363,7 @@ public class ResourceCopilotOrchestrator {
                     .findFirst()
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "建议提案不存在: " + proposalId));
 
-            if (!"PENDING_CONFIRM".equals(target.status())) {
+            if (!STATUS_PENDING_CONFIRM.equals(target.status())) {
                 throw new BizException(ErrorCode.CONFLICT, "该建议已处置（当前状态=" + target.status() + "）");
             }
 
@@ -365,7 +373,8 @@ public class ResourceCopilotOrchestrator {
             }
 
             String effectiveNote = (note != null && !note.isBlank()) ? note.trim() : "管理员经智能助手人工确认执行";
-            Map<String, Object> execResult = executeApprovedProposal(target, payload, idempotencyKey, effectiveNote, principal);
+            Map<String, Object> execResult = executeApprovedProposal(
+                    target, payload, idempotencyKey, effectiveNote, principal);
 
             // 若同会话中存在指向同一公告的其余待确认提案，在 PATCH_NOTICE_ROW 推进 reviewVersion 后同步刷新版本号，避免连续确认触发 40901
             Integer refreshedNoticeVersion = null;
@@ -384,10 +393,11 @@ public class ResourceCopilotOrchestrator {
             List<AgentModels.AgentActionProposal> updatedProposals = session.proposals().stream()
                     .map(p -> {
                         if (p.proposalId().equals(proposalId)) {
-                            return p.withDecision("CONFIRMED", principal.operatorId(), nowIso, effectiveNote, execResult);
+                            return p.withDecision(
+                                    STATUS_CONFIRMED, principal.operatorId(), nowIso, effectiveNote, execResult);
                         }
                         if (nextVer != null && targetNoticeId != null
-                                && "PENDING_CONFIRM".equals(p.status())
+                                && STATUS_PENDING_CONFIRM.equals(p.status())
                                 && "NOTICE".equals(p.targetType())
                                 && targetNoticeId.equals(p.targetId())
                                 && p.payload() != null && p.payload().containsKey("reviewVersion")) {
@@ -404,8 +414,11 @@ public class ResourceCopilotOrchestrator {
                     .toList();
 
             List<AgentModels.AgentStateTransition> transitions = new ArrayList<>(session.stateTransitions());
-            boolean allDecided = updatedProposals.stream().noneMatch(p -> "PENDING_CONFIRM".equals(p.status()));
-            AgentSessionState nextState = allDecided ? AgentSessionState.COMPLETED : AgentSessionState.AWAITING_HUMAN_CONFIRM;
+            boolean allDecided = updatedProposals.stream()
+                    .noneMatch(p -> STATUS_PENDING_CONFIRM.equals(p.status()));
+            AgentSessionState nextState = allDecided
+                    ? AgentSessionState.COMPLETED
+                    : AgentSessionState.AWAITING_HUMAN_CONFIRM;
             transitions.add(new AgentModels.AgentStateTransition(
                     session.state().name(), nextState.name(), "HUMAN_CONFIRMED", nowIso,
                     "管理员确认执行提案 " + proposalId + "（" + target.actionType() + "）"
@@ -437,7 +450,7 @@ public class ResourceCopilotOrchestrator {
                     .findFirst()
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "建议提案不存在: " + proposalId));
 
-            if (!"PENDING_CONFIRM".equals(target.status())) {
+            if (!STATUS_PENDING_CONFIRM.equals(target.status())) {
                 throw new BizException(ErrorCode.CONFLICT, "该建议已处置（当前状态=" + target.status() + "）");
             }
 
@@ -446,26 +459,32 @@ public class ResourceCopilotOrchestrator {
             String nowIso = ApiTimeFormat.format(now);
 
             List<AgentModels.AgentActionProposal> updatedProposals = session.proposals().stream()
-                    .map(p -> p.proposalId().equals(proposalId))
-                    .anyMatch(Boolean::booleanValue)
-                    ? session.proposals().stream()
                     .map(p -> p.proposalId().equals(proposalId)
-                            ? p.withDecision("REJECTED", principal.operatorId(), nowIso, effectiveReason, Map.of("applied", false))
+                            ? p.withDecision(
+                                    STATUS_REJECTED, principal.operatorId(), nowIso,
+                                    effectiveReason, Map.of("applied", false))
                             : p)
-                    .toList()
-                    : session.proposals();
+                    .toList();
 
             List<AgentModels.AgentStateTransition> transitions = new ArrayList<>(session.stateTransitions());
-            boolean allDecided = updatedProposals.stream().noneMatch(p -> "PENDING_CONFIRM".equals(p.status()));
-            AgentSessionState nextState = allDecided ? AgentSessionState.COMPLETED : AgentSessionState.AWAITING_HUMAN_CONFIRM;
+            boolean allDecided = updatedProposals.stream()
+                    .noneMatch(p -> STATUS_PENDING_CONFIRM.equals(p.status()));
+            AgentSessionState nextState = allDecided
+                    ? AgentSessionState.COMPLETED
+                    : AgentSessionState.AWAITING_HUMAN_CONFIRM;
             transitions.add(new AgentModels.AgentStateTransition(
                     session.state().name(), nextState.name(), "HUMAN_REJECTED", nowIso,
                     "管理员拒绝提案 " + proposalId + "：" + effectiveReason
             ));
 
+            Map<String, Object> auditPayload = Map.of(
+                    "proposalId", proposalId,
+                    "actionType", target.actionType(),
+                    "reason", effectiveReason
+            );
             writeAudit("NOTICE_REVIEW", "AGENT_PROPOSAL_REJECTED", "SCOPE", sessionId,
                     "NOTICE".equals(target.targetType()) ? target.targetId() : null, null,
-                    0, principal, Map.of("proposalId", proposalId, "actionType", target.actionType(), "reason", effectiveReason));
+                    0, principal, auditPayload);
 
             AgentModels.AgentSessionRecord updated = new AgentModels.AgentSessionRecord(
                     session.sessionId(), session.mode(), session.operatorId(), session.instruction(),
@@ -491,12 +510,15 @@ public class ResourceCopilotOrchestrator {
                 String noticeId = String.valueOf(payload.get("noticeId"));
                 String rowId = String.valueOf(payload.get("rowId"));
                 int reviewVersion = ((Number) payload.get("reviewVersion")).intValue();
-                String matchedRoomId = payload.get("matchedRoomId") == null ? null : payload.get("matchedRoomId").toString();
-                String draftVenueName = payload.get("draftVenueName") == null ? null : payload.get("draftVenueName").toString();
+                String matchedRoomId = payload.get("matchedRoomId") == null
+                        ? null : payload.get("matchedRoomId").toString();
+                String draftVenueName = payload.get("draftVenueName") == null
+                        ? null : payload.get("draftVenueName").toString();
+                NoticeReviewUseCase.PatchRowRequest patchReq = new NoticeReviewUseCase.PatchRowRequest(
+                        reviewVersion, note, draftVenueName, matchedRoomId, null);
                 NoticeReviewUseCase.PatchRowResponse resp = noticeReviewUseCase.patchNoticeRow(
-                        noticeId, rowId,
-                        new NoticeReviewUseCase.PatchRowRequest(reviewVersion, note, draftVenueName, matchedRoomId, null),
-                        idempotencyKey, principal.operatorId(), "RESOURCE_ADMIN", principal.traceId());
+                        noticeId, rowId, patchReq,
+                        idempotencyKey, principal.operatorId(), ROLE_RESOURCE_ADMIN, principal.traceId());
                 yield objectMapper.convertValue(resp, Map.class);
             }
             case "CONFIRM_NOTICE", "REJECT_NOTICE" -> {
@@ -554,9 +576,10 @@ public class ResourceCopilotOrchestrator {
                         sampleRows
                 );
                 Optional<AcademicCalendarEntity> cal = calendarRepository.findByCalendarDate(targetDate);
-                String termCode = cal.map(AcademicCalendarEntity::getTermCode).orElse("2026-2027-1");
-                int academicWeek = cal.map(AcademicCalendarEntity::getAcademicWeek).orElse(16);
-                int weekday = cal.map(AcademicCalendarEntity::getWeekday).orElse(targetDate.getDayOfWeek().getValue());
+                String termCode = cal.map(AcademicCalendarEntity::getTermCode).orElse(DEFAULT_TERM_CODE);
+                int academicWeek = cal.map(AcademicCalendarEntity::getAcademicWeek).orElse(DEFAULT_ACADEMIC_WEEK);
+                int weekday = cal.map(AcademicCalendarEntity::getWeekday)
+                        .orElse(targetDate.getDayOfWeek().getValue());
                 CollectionScope scope = new CollectionScope(
                         termCode,
                         building.getCampus(),
@@ -636,7 +659,8 @@ public class ResourceCopilotOrchestrator {
         }
 
         if (errorRowCount > 0) {
-            List<Map<String, Object>> errDiags = (List<Map<String, Object>>) diag.getOrDefault("errorDiagnostics", List.of());
+            List<Map<String, Object>> errDiags = (List<Map<String, Object>>) diag
+                    .getOrDefault("errorDiagnostics", List.of());
             int matchable = 0;
             for (Map<String, Object> row : errDiags) {
                 Object sugRoom = row.get("suggestedRoomId");
@@ -699,7 +723,8 @@ public class ResourceCopilotOrchestrator {
                                           List<AgentModels.AgentActionProposal> proposals,
                                           StringBuilder summary) {
         Map<String, Object> cat = outputs.getOrDefault(AgentToolRegistry.TOOL_RESOLVE_CLASSROOM_CATALOG, Map.of());
-        List<Map<String, Object>> buildings = (List<Map<String, Object>>) cat.getOrDefault("matchedBuildings", List.of());
+        List<Map<String, Object>> buildings = (List<Map<String, Object>>) cat
+                .getOrDefault("matchedBuildings", List.of());
         List<Map<String, Object>> rooms = (List<Map<String, Object>>) cat.getOrDefault("matchedRooms", List.of());
         List<String> unmatched = (List<String>) cat.getOrDefault("unmatchedTokens", List.of());
 
@@ -768,7 +793,8 @@ public class ResourceCopilotOrchestrator {
                                               Map<String, Map<String, Object>> outputs,
                                               List<AgentModels.AgentActionProposal> proposals,
                                               StringBuilder summary) {
-        List<Map<String, Object>> matchedRooms = (List<Map<String, Object>>) draft.getOrDefault("matchedRooms", List.of());
+        List<Map<String, Object>> matchedRooms = (List<Map<String, Object>>) draft
+                .getOrDefault("matchedRooms", List.of());
         List<String> unmatched = (List<String>) draft.getOrDefault("unmatchedTokens", List.of());
         String buildingId = String.valueOf(draft.get("buildingId"));
         String targetDate = String.valueOf(draft.get("targetDate"));
@@ -826,11 +852,12 @@ public class ResourceCopilotOrchestrator {
         int withErrorCount = queue.get("withErrorCount") instanceof Number n ? n.intValue() : 0;
         int failedTasks = health.get("failedTaskCount") instanceof Number n ? n.intValue() : 0;
 
-        String risk = (overdueCount > 0 || withErrorCount > 0 || failedTasks > 0) ? "HIGH" : (pendingTotal > 0 ? "MEDIUM" : "LOW");
+        boolean hasHighRisk = overdueCount > 0 || withErrorCount > 0 || failedTasks > 0;
+        String risk = hasHighRisk ? "HIGH" : (pendingTotal > 0 ? "MEDIUM" : "LOW");
 
         List<Map<String, Object>> pendingItems = (List<Map<String, Object>>) queue.getOrDefault("items", List.of());
         for (Map<String, Object> item : pendingItems) {
-            if (proposals.size() >= 3) {
+            if (proposals.size() >= MAX_PATROL_NOTICE_PROPOSALS) {
                 break;
             }
             String noticeId = String.valueOf(item.get("noticeId"));
@@ -841,9 +868,11 @@ public class ResourceCopilotOrchestrator {
                 p.put("noticeId", noticeId);
                 p.put("reviewVersion", rev);
                 p.put("comparedNoticeVersion", item.get("comparedNoticeVersion"));
+                String confirmTitle = String.format("确认发布待审公告 %s（%s %s %s节）",
+                        noticeId, item.get("date"), item.get("buildingId"), item.get("periodPair"));
                 proposals.add(newProposal(
                         "CONFIRM_NOTICE",
-                        String.format("确认发布待审公告 %s（%s %s %s节）", noticeId, item.get("date"), item.get("buildingId"), item.get("periodPair")),
+                        confirmTitle,
                         "NOTICE", noticeId, Boolean.TRUE.equals(item.get("overdue")) ? "HIGH" : "LOW", 0.93,
                         Boolean.TRUE.equals(item.get("overdue"))
                                 ? "该公告已超过 60 分钟核验截止时间且无异常行，建议尽快复核确认发布。"
@@ -861,17 +890,25 @@ public class ResourceCopilotOrchestrator {
             }
         }
 
-        List<Map<String, Object>> failedList = (List<Map<String, Object>>) health.getOrDefault("failedTasks", List.of());
-        if (!failedList.isEmpty() && proposals.size() < 4) {
+        List<Map<String, Object>> failedList = (List<Map<String, Object>>) health
+                .getOrDefault("failedTasks", List.of());
+        if (!failedList.isEmpty() && proposals.size() < MAX_PATROL_TOTAL_PROPOSALS) {
             Map<String, Object> firstFail = failedList.get(0);
             String tid = String.valueOf(firstFail.get("taskId"));
+            String recollectTitle = String.format("登记失败采集任务 %s（%s %s节）人工补传跟进",
+                    tid, firstFail.get("buildingId"), firstFail.get("periodPair"));
+            Map<String, Object> recollectPayload = Map.of(
+                    "taskId", tid,
+                    "stage", firstFail.get("stage"),
+                    "fallbackStrategy", firstFail.get("fallbackStrategy")
+            );
             proposals.add(newProposal(
                     "RECOLLECT_HINT",
-                    String.format("登记失败采集任务 %s（%s %s节）人工补传跟进", tid, firstFail.get("buildingId"), firstFail.get("periodPair")),
+                    recollectTitle,
                     "TASK", tid, "HIGH", 0.90,
                     "任务当前阶段=" + firstFail.get("stage") + "，兜底策略=" + firstFail.get("fallbackStrategy")
                             + "，建议前往「教务采集」或「公告核验」人工补传。",
-                    Map.of("taskId", tid, "stage", firstFail.get("stage"), "fallbackStrategy", firstFail.get("fallbackStrategy"))
+                    recollectPayload
             ));
         }
 

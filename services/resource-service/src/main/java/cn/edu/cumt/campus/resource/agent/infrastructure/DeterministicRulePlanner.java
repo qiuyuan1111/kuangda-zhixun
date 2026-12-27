@@ -5,6 +5,7 @@ import cn.edu.cumt.campus.resource.agent.domain.AgentPlannerPort;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -22,11 +23,15 @@ import java.util.regex.Pattern;
 @Component("deterministicRulePlanner")
 public class DeterministicRulePlanner implements AgentPlannerPort {
 
+    private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final Pattern DATE_PATTERN = Pattern.compile("(20\\d{2}-\\d{2}-\\d{2})");
     private static final Pattern PERIOD_PAIR_PATTERN = Pattern.compile("(1-2|3-4|5-6|7-8|9-10|11-12)");
-    private static final Pattern BUILDING_PATTERN = Pattern.compile("(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))");
+    private static final Pattern BUILDING_PATTERN = Pattern.compile(
+            "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))"
+    );
     private static final Pattern ROOM_TOKEN_PATTERN = Pattern.compile(
-            "(?:(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))\\s*[-—_]?\\s*)?([A-Ea-e]\\d{3})(?:\\s*[(（]?\\s*(\\d{2,3})\\s*座?[)）]?)?"
+            "(?:(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))\\s*[-—_]?\\s*)?"
+                    + "([A-Ea-e]\\d{3})(?:\\s*[(（]?\\s*(\\d{2,3})\\s*座?[)）]?)?"
     );
 
     @Override
@@ -179,9 +184,9 @@ public class DeterministicRulePlanner implements AgentPlannerPort {
             if (dm.find()) {
                 date = LocalDate.parse(dm.group(1));
             } else if (combined.contains("明天")) {
-                date = LocalDate.now().plusDays(1);
+                date = LocalDate.now(CAMPUS_ZONE).plusDays(1);
             } else {
-                date = LocalDate.now();
+                date = LocalDate.now(CAMPUS_ZONE);
             }
         }
 

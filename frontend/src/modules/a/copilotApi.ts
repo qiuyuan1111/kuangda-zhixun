@@ -133,7 +133,8 @@ export function listCopilotSessions(
 }
 
 export function getCopilotSession(sessionId: string): Promise<ApiResult<AgentSessionRecord>> {
-  return apiGet<AgentSessionRecord>(`/api/v1/resource/copilot/sessions/${encodeURIComponent(sessionId)}`)
+  const encodedId = encodeURIComponent(sessionId)
+  return apiGet<AgentSessionRecord>(`/api/v1/resource/copilot/sessions/${encodedId}`)
 }
 
 export function confirmCopilotProposal(
@@ -142,8 +143,10 @@ export function confirmCopilotProposal(
   note?: string,
   overrides?: Record<string, unknown>,
 ): Promise<ApiResult<AgentSessionRecord>> {
+  const encodedSession = encodeURIComponent(sessionId)
+  const encodedProposal = encodeURIComponent(proposalId)
   return apiRequest<AgentSessionRecord>(
-    `/api/v1/resource/copilot/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/confirm`,
+    `/api/v1/resource/copilot/sessions/${encodedSession}/proposals/${encodedProposal}/confirm`,
     {
       method: 'POST',
       headers: { 'Idempotency-Key': createIdempotencyKey('copilot-confirm') },
@@ -157,8 +160,10 @@ export function rejectCopilotProposal(
   proposalId: string,
   reason?: string,
 ): Promise<ApiResult<AgentSessionRecord>> {
+  const encodedSession = encodeURIComponent(sessionId)
+  const encodedProposal = encodeURIComponent(proposalId)
   return apiRequest<AgentSessionRecord>(
-    `/api/v1/resource/copilot/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/reject`,
+    `/api/v1/resource/copilot/sessions/${encodedSession}/proposals/${encodedProposal}/reject`,
     {
       method: 'POST',
       body: { reason: reason?.trim() || undefined },

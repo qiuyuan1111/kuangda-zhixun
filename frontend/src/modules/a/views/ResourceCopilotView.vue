@@ -65,7 +65,10 @@ const form = reactive({
 const buildingOptions = computed(() => {
   const teaching = teachingBuildings.value.filter((b) => b.buildingType === 'TEACHING')
   if (teaching.length > 0) {
-    return teaching.map((b) => ({ value: b.buildingId, label: `${b.buildingId} · ${b.buildingName}` }))
+    return teaching.map((b) => ({
+      value: b.buildingId,
+      label: `${b.buildingId} · ${b.buildingName}`,
+    }))
   }
   return ['B1', 'B2', 'B3', 'B4', 'B5'].map((b) => ({ value: b, label: b }))
 })
@@ -74,7 +77,8 @@ const hasRuntimeLlmKey = computed(() => Boolean(llmForm.apiKey.trim() && llmForm
 
 function formatErr(err: unknown): string {
   if (err instanceof ApiError) {
-    return `[${err.code}] ${err.message}`
+    const traceSuffix = err.traceId ? `（traceId: ${err.traceId}）` : ''
+    return `[${err.code}] ${err.message}${traceSuffix}`
   }
   return err instanceof Error ? err.message : '操作失败'
 }
@@ -169,7 +173,8 @@ async function handleRun() {
         targetDate: form.mode === 'NOTICE_INGEST' ? form.targetDate || undefined : undefined,
         buildingId: form.mode === 'NOTICE_INGEST' ? form.buildingId || undefined : undefined,
         periodPair: form.mode === 'NOTICE_INGEST' ? form.periodPair || undefined : undefined,
-        rawNoticeText: form.mode === 'NOTICE_INGEST' ? form.rawNoticeText.trim() || undefined : undefined,
+        rawNoticeText:
+          form.mode === 'NOTICE_INGEST' ? form.rawNoticeText.trim() || undefined : undefined,
         imageBase64: form.mode === 'NOTICE_INGEST' ? form.imageBase64 || undefined : undefined,
         imageMimeType: form.mode === 'NOTICE_INGEST' ? form.imageMimeType || undefined : undefined,
         plannerPreference: form.plannerPreference,
@@ -202,7 +207,11 @@ async function handleConfirm(proposal: AgentActionProposal) {
       },
     )
     actionBusyId.value = proposal.proposalId
-    const res = await confirmCopilotProposal(currentSession.value.sessionId, proposal.proposalId, note)
+    const res = await confirmCopilotProposal(
+      currentSession.value.sessionId,
+      proposal.proposalId,
+      note,
+    )
     currentSession.value = res.data
     ElMessage.success('已按人工确认执行生效并写入审计日志')
     await bootstrap()
@@ -228,7 +237,11 @@ async function handleReject(proposal: AgentActionProposal) {
       },
     )
     actionBusyId.value = proposal.proposalId
-    const res = await rejectCopilotProposal(currentSession.value.sessionId, proposal.proposalId, reason)
+    const res = await rejectCopilotProposal(
+      currentSession.value.sessionId,
+      proposal.proposalId,
+      reason,
+    )
     currentSession.value = res.data
     ElMessage.info('已记录人工拒绝决定，业务数据零变更')
     const listRes = await listCopilotSessions(15).catch(() => null)
@@ -303,12 +316,19 @@ onMounted(() => {
 
         <label v-if="form.mode === 'DIAGNOSE_NOTICE'" class="field">
           <span class="field-label">目标待审公告（可选，留空自动选异常最多项）</span>
-          <el-select v-model="form.noticeId" clearable filterable placeholder="选择待审公告" style="width: 100%">
+          <el-select
+            v-model="form.noticeId"
+            clearable
+            filterable
+            placeholder="选择待审公告"
+            style="width: 100%"
+          >
             <el-option
               v-for="n in pendingNotices"
               :key="n.noticeId"
               :value="n.noticeId"
-              :label="`${n.date} ${n.buildingId} ${n.periodPair}节 · 异常 ${n.unresolvedErrorCount} · ${n.noticeId}`"
+              :label="`${n.date} ${n.buildingId} ${n.periodPair}节 · 异常 ${n.unresolvedErrorCount}`
+                + ` · ${n.noticeId}`"
             />
           </el-select>
         </label>
@@ -334,13 +354,23 @@ onMounted(() => {
             <label class="field grow">
               <span class="field-label">教学楼</span>
               <el-select v-model="form.buildingId" style="width: 100%">
-                <el-option v-for="b in buildingOptions" :key="b.value" :value="b.value" :label="b.label" />
+                <el-option
+                  v-for="b in buildingOptions"
+                  :key="b.value"
+                  :value="b.value"
+                  :label="b.label"
+                />
               </el-select>
             </label>
             <label class="field grow">
               <span class="field-label">双节段</span>
               <el-select v-model="form.periodPair" style="width: 100%">
-                <el-option v-for="p in ['1-2', '3-4', '5-6', '7-8', '9-10', '11-12']" :key="p" :value="p" :label="`${p}节`" />
+                <el-option
+                  v-for="p in ['1-2', '3-4', '5-6', '7-8', '9-10', '11-12']"
+                  :key="p"
+                  :value="p"
+                  :label="`${p}节`"
+                />
               </el-select>
             </label>
           </div>
@@ -358,8 +388,19 @@ onMounted(() => {
           <div class="field">
             <span class="field-label">上传公众号公告截图（PNG/JPG/WEBP ≤ 5MB，可选）</span>
             <div class="row">
-              <input ref="fileInputRef" type="file" accept="image/png,image/jpeg,image/webp" @change="handleImageSelect" />
-              <el-button v-if="form.imageFileName" size="small" text type="danger" @click="clearImage">
+              <input
+                ref="fileInputRef"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                @change="handleImageSelect"
+              />
+              <el-button
+                v-if="form.imageFileName"
+                size="small"
+                text
+                type="danger"
+                @click="clearImage"
+              >
                 移除 {{ form.imageFileName }}
               </el-button>
             </div>
@@ -398,7 +439,9 @@ onMounted(() => {
           >
             <div class="split">
               <strong>{{ item.sessionId }}</strong>
-              <el-tag size="small" :type="riskTagType(item.riskLevel)">{{ formatFsmState(item.state) }}</el-tag>
+              <el-tag size="small" :type="riskTagType(item.riskLevel)">
+                {{ formatFsmState(item.state) }}
+              </el-tag>
             </div>
             <p class="muted small clamp">{{ item.diagnosisSummary }}</p>
           </button>
@@ -420,11 +463,14 @@ onMounted(() => {
                 <p class="muted small">
                   规划引擎：{{ currentSession.plannerUsed }}
                   <span v-if="currentSession.modelName">（{{ currentSession.modelName }}）</span>
-                  · 提示版本：{{ currentSession.promptVersion }} · 总耗时 {{ currentSession.totalDurationMs }}ms
+                  · 提示版本：{{ currentSession.promptVersion }}
+                  · 总耗时 {{ currentSession.totalDurationMs }}ms
                 </p>
               </div>
               <div class="row">
-                <el-tag :type="riskTagType(currentSession.riskLevel)">风险：{{ currentSession.riskLevel }}</el-tag>
+                <el-tag :type="riskTagType(currentSession.riskLevel)">
+                  风险：{{ currentSession.riskLevel }}
+                </el-tag>
                 <el-tag type="info">状态：{{ formatFsmState(currentSession.state) }}</el-tag>
                 <el-tag v-if="currentSession.degraded" type="warning">已触发平滑降级</el-tag>
               </div>
@@ -438,7 +484,10 @@ onMounted(() => {
                 v-for="(tr, idx) in currentSession.stateTransitions"
                 :key="`${tr.toState}-${idx}`"
                 class="fsm-node"
-                :class="{ danger: tr.toState === 'REJECTED', warn: tr.toState === 'DEGRADED_FALLBACK' }"
+                :class="{
+                  danger: tr.toState === 'REJECTED',
+                  warn: tr.toState === 'DEGRADED_FALLBACK',
+                }"
               >
                 {{ formatFsmState(tr.toState) }}
               </span>
@@ -450,8 +499,12 @@ onMounted(() => {
             <div class="split">
               <h2>待人工确认建议（{{ currentSession.proposals.length }}）</h2>
               <div class="row">
-                <el-button size="small" text @click="router.push('/admin/resource/notices')">前往公告核验</el-button>
-                <el-button size="small" text @click="router.push('/admin/resource/rooms')">前往教室管理</el-button>
+                <el-button size="small" text @click="router.push('/admin/resource/notices')">
+                  前往公告核验
+                </el-button>
+                <el-button size="small" text @click="router.push('/admin/resource/rooms')">
+                  前往教室管理
+                </el-button>
               </div>
             </div>
 
@@ -468,17 +521,32 @@ onMounted(() => {
                 <div>
                   <h3>{{ prop.title }}</h3>
                   <p class="muted small">
-                    {{ formatActionType(prop.actionType) }} · 目标 {{ prop.targetType }}:{{ prop.targetId }}
+                    {{ formatActionType(prop.actionType) }}
+                    · 目标 {{ prop.targetType }}:{{ prop.targetId }}
                     · 置信度 {{ Math.round(prop.confidence * 100) }}%
                   </p>
                 </div>
                 <div class="row">
-                  <el-tag size="small" :type="riskTagType(prop.riskLevel)">风险 {{ prop.riskLevel }}</el-tag>
+                  <el-tag size="small" :type="riskTagType(prop.riskLevel)">
+                    风险 {{ prop.riskLevel }}
+                  </el-tag>
                   <el-tag
                     size="small"
-                    :type="prop.status === 'CONFIRMED' ? 'success' : prop.status === 'REJECTED' ? 'info' : 'warning'"
+                    :type="
+                      prop.status === 'CONFIRMED'
+                        ? 'success'
+                        : prop.status === 'REJECTED'
+                          ? 'info'
+                          : 'warning'
+                    "
                   >
-                    {{ prop.status === 'CONFIRMED' ? '已人工确认执行' : prop.status === 'REJECTED' ? '已人工拒绝' : '待人工确认' }}
+                    {{
+                      prop.status === 'CONFIRMED'
+                        ? '已人工确认执行'
+                        : prop.status === 'REJECTED'
+                          ? '已人工拒绝'
+                          : '待人工确认'
+                    }}
                   </el-tag>
                 </div>
               </div>
@@ -512,7 +580,10 @@ onMounted(() => {
                 <div class="decision-meta muted small">
                   处置人：{{ prop.decidedBy }} · 时间：{{ prop.decidedAt }} · 备注：{{ prop.decisionNote }}
                 </div>
-                <details v-if="prop.executionResult && Object.keys(prop.executionResult).length > 0" class="payload-details">
+                <details
+                  v-if="prop.executionResult && Object.keys(prop.executionResult).length > 0"
+                  class="payload-details"
+                >
                   <summary class="muted small">查看执行回执（JSON）</summary>
                   <pre class="code-box">{{ JSON.stringify(prop.executionResult, null, 2) }}</pre>
                 </details>
