@@ -13954,7 +13954,7 @@ components:
           - MET
           - NOT_MET
           - UNKNOWN
-          description: 仅比较 recommendableFree 与 minFree：达到下限为 MET；仅当全部座位可判定且 determine 值不足时为 NOT_MET；minFree 未传、recommendableFree 为 null 或部分待核无法断定不足时为 UNKNOWN。
+          description: 仅比较 recommendableFree 与 minFree：达到下限为 MET；仅当全部座位可判定且可推荐空座不足时为 NOT_MET；minFree 未传、recommendableFree 为 null 或部分待核无法断定不足时为 UNKNOWN。
     D_AgentPoint:
       type: object
       additionalProperties: false
