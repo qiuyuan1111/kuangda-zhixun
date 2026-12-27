@@ -129,10 +129,10 @@
 
 按方案 A（C 为统一业务 Agent，A/B/D/E 提供只读业务工具），模块 A 新增独立只读工具接口，供统一 Agent 通过 `SERVICE_C` 服务令牌或 `RESOURCE_ADMIN` 令牌调用（不改既有 IF-A / A-API 冻结接口语义，契约见 `contracts/openapi/module-a.yaml` 与 `campus-openapi.yaml`）：
 
-- `GET /api/v1/resource/agent-tools/notices`（A-API-25）：公告只读分页查询，默认仅返回 `status=PUBLISHED`，支持 `date` / `from` / `to` / `slot` / `periodPair` / `buildingId` / `roomId` / `venueCategory` / `status` / `page` / `pageSize`。
-- `GET /api/v1/resource/agent-tools/notices/{noticeId}`（A-API-26）：公告只读详情与结构化 `abnormalSummary`（错误类型、异常行、影响时段、容量差方向/差值与版本差异摘要），供 C 模板直接引用。
-- `GET /api/v1/resource/agent-tools/rooms/{roomId}/layout-summary`（A-API-27）：教室已发布布局脱敏摘要，返回 `roomId`、`layoutVersion`、`grid`、`totalSeats`、`aisleCols` 与分区统计，**严禁返回 `posId` 或座位级标识**（对齐 `BR-A-004` / `TN-A-005`）。
-- `GET /api/v1/resource/agent-tools/collection-tasks`（A-API-28）：采集任务只读查询（运维/管理视角，不含个人信息或 `uploadIdempotencyKey`）。
+- `GET /api/v1/resource/agent-tools/notices`（A-API-25）：公告只读分页查询，默认仅返回 `status=PUBLISHED`（`SERVICE_C` 仅限 `PUBLISHED`，传其他状态返 `40301` 且不暴露内部 `review_remark`），支持 `date` / `from` / `to` / `slot` / `periodPair` / `buildingId` / `roomId` / `venueCategory` / `status` / `page` / `pageSize`。
+- `GET /api/v1/resource/agent-tools/notices/{noticeId}`（A-API-26）：公告只读详情与结构化 `abnormalSummary`（`SERVICE_C` 仅限读取 `PUBLISHED` 公告详情且不暴露内部 `review_remark`），供 C 模板直接引用。
+- `GET /api/v1/resource/agent-tools/rooms/{roomId}/layout-summary`（A-API-27）：教室已发布布局脱敏摘要，返回 `roomId`、`layoutVersion`、`grid`、`totalSeats`、`aisleCols` 与中性分区统计（`W/M/R` 仅几何方位），**严禁返回 `posId` 或座位级标识**（对齐 `BR-A-004` / `TN-A-005`）。
+- `GET /api/v1/resource/agent-tools/collection-tasks`（A-API-28）：采集任务只读查询（运维/管理视角，字段 `stage`/`targetDate` 与冻结 `A-API-19` 对齐，无 `nextRunAt`、个人信息或 `uploadIdempotencyKey`）。
 
 权限与约束：仅 `SERVICE_C` 与 `RESOURCE_ADMIN` 可访问；其他身份返回 `403/40301`，未认证返回 `401/40101`；严格只读零写入；既有 `IF-A-03` 与 `IF-A-10a` 权限保持不变。
 
