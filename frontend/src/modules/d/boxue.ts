@@ -1,5 +1,6 @@
 import { searchRooms, type RoomItem } from '@/modules/c/api'
 import { isRecommendable } from '@/modules/c/rules'
+import { clock } from '@/studio/context'
 
 // A 的楼栋编号。百分比相对南湖校区博学楼示意图，非测绘坐标。
 export const buildings = [
@@ -13,6 +14,17 @@ export const buildings = [
 export function roomVacancies(room: RoomItem): number | null {
   const count = room.recommendableFree
   return isRecommendable(room) && count !== null && Number.isInteger(count) && count >= 0 ? count : null
+}
+
+export function roomCardInfo(room: RoomItem, capacity?: number) {
+  const free = roomVacancies(room)
+  const status = free !== null ? '可自习' : room.stale === 'EXPIRED' ? '已过期' : '待确认'
+  // 版本切换时列表与布局可能暂时不一致，不能把超出容量的比例画成满格。
+  const total = typeof capacity === 'number' && Number.isSafeInteger(capacity) && capacity > 0 && capacity >= (free ?? 0)
+    ? capacity : null
+  const ratio = total !== null && free !== null ? free / total : null
+  const updated = clock(room.latestCaptureTime)
+  return { free, status, total, ratio, updated: updated === '暂无' ? null : updated }
 }
 
 export async function buildingRooms(building: string, date: string, slot: string, signal: AbortSignal) {

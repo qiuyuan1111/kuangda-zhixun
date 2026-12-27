@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RoomItem } from '@/modules/c/api'
 import { searchRooms } from '@/modules/c/api'
-import { buildingRooms, buildings, roomVacancies } from './boxue'
+import { buildingRooms, buildings, roomCardInfo, roomVacancies } from './boxue'
 import routes from './router'
 
 vi.mock('@/modules/c/api', () => ({ searchRooms: vi.fn() }))
@@ -37,6 +37,32 @@ describe('博学楼导览', () => {
     expect(roomVacancies({ ...room, recommendableFree: null })).toBeNull()
     expect(roomVacancies({ ...room, stale: 'EXPIRED' })).toBeNull()
     expect(roomVacancies({ ...room, eligibility: 'UNAVAILABLE' })).toBeNull()
+  })
+
+  it('卡片按实际容量计算空座比例，采集时间按北京时间显示', () => {
+    expect(roomCardInfo({ ...room, latestCaptureTime: '2026-12-27T04:05:06Z' }, 12)).toEqual({
+      status: '可自习', free: 3, total: 12, ratio: 0.25, updated: '12:05:06',
+    })
+    expect(roomCardInfo({ ...room, recommendableFree: 0 }, 12)).toMatchObject({
+      status: '可自习', free: 0, total: 12, ratio: 0,
+    })
+  })
+
+  it('已过期、待确认都保留容量和已有时间，空座未知不伪装成 0%', () => {
+    const expired = { ...room, stale: 'EXPIRED' as const, latestCaptureTime: '2026-12-27T15:45:02+08:00' }
+    expect(roomCardInfo(expired, 80)).toEqual({
+      status: '已过期', free: null, total: 80, ratio: null, updated: '15:45:02',
+    })
+    expect(roomCardInfo({ ...room, stale: 'UNKNOWN' }, 80)).toEqual({
+      status: '待确认', free: null, total: 80, ratio: null, updated: null,
+    })
+    expect(roomCardInfo({ ...room, recommendableFree: null }, 80).status).toBe('待确认')
+  })
+
+  it('总座位数缺失或与空座数冲突时，保留有效空座数且不绘制比例', () => {
+    for (const capacity of [undefined, 0, 2, 3.5, NaN, Infinity]) {
+      expect(roomCardInfo(room, capacity)).toMatchObject({ total: null, ratio: null, free: 3 })
+    }
   })
 
   it('按楼栋请求完整分页，保留公告来源缺失标识', async () => {

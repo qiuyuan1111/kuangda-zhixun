@@ -11,15 +11,15 @@ export interface SeatPoint {
 
 export interface DisplayStateMeta {
   label: string
-  icon: string
+  icon: 'check' | 'person' | 'bag' | 'question'
   color: string
 }
 
 export const DISPLAY_STATE_META: Record<DisplayState, DisplayStateMeta> = {
-  FREE: { label: '空闲', icon: '空', color: '#096047' },
-  OCCUPIED: { label: '有人就座', icon: '人', color: '#365c91' },
-  RESERVED_BY_ITEM: { label: '物品占座', icon: '物', color: '#844c08' },
-  UNCONFIRMED: { label: '暂未确认', icon: '?', color: '#506070' },
+  FREE: { label: '空闲', icon: 'check', color: '#096047' },
+  OCCUPIED: { label: '有人就座', icon: 'person', color: '#365c91' },
+  RESERVED_BY_ITEM: { label: '物品占座', icon: 'bag', color: '#844c08' },
+  UNCONFIRMED: { label: '暂未确认', icon: 'question', color: '#506070' },
 }
 
 export const DISPLAY_STATE_ORDER: DisplayState[] = [

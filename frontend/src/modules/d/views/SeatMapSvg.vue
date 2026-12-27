@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Glyph from '@/studio/Glyph.vue'
+import SeatIcon from './SeatIcon.vue'
 import {
   DISPLAY_STATE_META, DISPLAY_STATE_ORDER, layoutSeats, seatPresentation, seatSummary,
   TARGET_SIZE, type DisplayState, type SeatPoint,
@@ -123,7 +124,9 @@ async function setZoom(value: number) {
         :style="{ '--tone': DISPLAY_STATE_META[state].color }" :aria-pressed="focus === state"
         :title="'突出显示' + DISPLAY_STATE_META[state].label"
         @click="focus = focus === state ? null : state">
-        <span aria-hidden="true">{{ DISPLAY_STATE_META[state].icon }}</span>
+        <svg viewBox="-10 -10 20 20" aria-hidden="true">
+          <SeatIcon :icon="DISPLAY_STATE_META[state].icon"/>
+        </svg>
         {{ DISPLAY_STATE_META[state].label }} <b>{{ summary.counts[state] }}</b>
       </button>
     </div>
@@ -176,7 +179,7 @@ async function setZoom(value: number) {
             <rect class="ring" x="-20" y="-20" width="40" height="40" rx="10" />
             <rect x="-15" y="-15" width="30" height="30" rx="7" stroke="currentColor" stroke-width="1.5" fill="var(--fill)"/>
             <path d="M-10 11H10" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-            <text text-anchor="middle" y="4" font-size="15" font-weight="700" fill="currentColor">{{ mark.icon }}</text>
+            <SeatIcon :icon="mark.icon" transform="scale(1.12)"/>
             <g v-if="!replay && (mark.seat.restricted || mark.unknownRestriction)" transform="translate(13 -13)">
               <circle r="8.5" fill="#273c38" stroke="white" stroke-width="1.5"/>
               <text v-if="mark.unknownRestriction" text-anchor="middle" y="4" fill="white" font-size="12" font-weight="bold">!</text>
@@ -198,7 +201,7 @@ async function setZoom(value: number) {
 .legend {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 12px 0}
 .legend button {display: flex; padding: 5px 8px; align-items: center; gap: 6px; background: #f5f8f7; border-radius: 9px; font-size: 13px; white-space: nowrap}
 .legend button[aria-pressed="true"] {box-shadow: inset 0 0 0 2px var(--tone)}
-.legend span {color: var(--tone); border: 1.5px solid; border-radius: 5px; width: 21px; line-height: 19px; font-weight: 700}
+.legend svg {color: var(--tone); border: 1.5px solid; border-radius: 5px; width: 21px; height: 21px; flex-shrink: 0}
 .legend b {margin-left: auto; font-size: 16px}
 .restrictions, .restrictions span {display: flex; align-items: center; gap: 5px}
 .restrictions {flex-wrap: wrap; margin-bottom: 12px; font-size: 14px; gap: 5px 16px}

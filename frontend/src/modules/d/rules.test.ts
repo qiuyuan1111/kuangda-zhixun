@@ -99,7 +99,9 @@ describe('D 模块前端规则', () => {
     expect(seatSummary(locked)).toEqual({ counts, locked: 4, pending: 0, available: 0 })
     expect(seatSummary(pending)).toEqual({ counts, locked: 0, pending: 4, available: null })
     expect(seatSummary(seats)).toEqual({ counts, locked: 1, pending: 1, available: 1 })
-    expect(locked.map(s => seatPresentation(s).icon)).toEqual(['空', '人', '物', '?'])
+    for (const points of [seats, locked, pending]) {
+      expect(points.map(s => seatPresentation(s).icon)).toEqual(['check', 'person', 'bag', 'question'])
+    }
     expect(locked.every(s => seatPresentation(s).accessibleLabel.includes('暂停推荐'))).toBe(true)
     expect(seatSummary([{ ...seats[3]!, restricted: false }]).available).toBeNull()
     expect(seatSummary([]).available).toBeNull()

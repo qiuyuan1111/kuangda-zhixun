@@ -6,8 +6,9 @@ import { describeSearchError, seatMapPath } from '@/modules/c/rules'
 import { buildingName, classroom, slots, slotText } from '@/studio/context'
 import Glyph from '@/studio/Glyph.vue'
 import { buildingRooms, buildings, roomVacancies } from '../boxue'
-import { floorText, locationText, todayInCampus } from '../rules'
+import { floorText, todayInCampus } from '../rules'
 import BoxueMap from './BoxueMap.vue'
+import BoxueRoomCard from './BoxueRoomCard.vue'
 import './seatmap.css'
 
 const route = useRoute()
@@ -147,18 +148,8 @@ onBeforeUnmount(() => {
             {{ onlyFree && rooms.length ? '暂无已确认有空座的教室。' : partial ? '暂无可确认的开放信息。' : '此节次暂无开放教室，可切换楼栋或节次。' }}
           </div>
           <ul v-else class="rooms">
-            <li v-for="room of visible" :key="room.roomId">
-              <button :disabled="loading || roomVacancies(room) === null" @click="open(room)">
-                <span>
-                  <b>{{ locationText(room.roomNo) }}</b>
-                  <small>{{ floorText(room.floor) }} · {{ locationText(room.noticeSlot) }}</small>
-                </span>
-                <span v-if="roomVacancies(room) === null" class="unknown">
-                  {{ room.stale === 'EXPIRED' ? '已过期' : '空座数未知' }}
-                </span>
-                <span v-else class="vacancy"><b>{{ roomVacancies(room) }}</b> 可推荐空座</span>
-                <Glyph v-if="roomVacancies(room) !== null" name="ArrowRight" :size="16"/>
-              </button>
+            <li v-for="room of visible" :key="date + '/' + slot + '/' + room.roomId">
+              <BoxueRoomCard :room="room" :date="date" :slot="slot" :disabled="loading" @open="open(room)"/>
             </li>
           </ul>
         </template>
@@ -173,7 +164,7 @@ onBeforeUnmount(() => {
 .guide {display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(365px, 1fr); align-items: start; gap: 20px}
 .map, .results {min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px}
 .results {scroll-margin-top: 10px; gap: 12px}
-.filters, .floors, .toggle, .toggle span, .rooms button, .vacancy {display: flex; align-items: center}
+.filters, .floors, .toggle, .toggle span {display: flex; align-items: center}
 .filters {justify-content: space-between; flex-wrap: wrap; gap: 5px}
 .floors {flex-wrap: wrap; gap: 4px}
 .floors button, .toggle {background: transparent; padding: 5px 10px; color: var(--muted); font-size: 14px; border-radius: 9px}
@@ -181,15 +172,8 @@ onBeforeUnmount(() => {
 .toggle {gap: 7px; padding: 4px}
 .toggle span {justify-content: center; width: 17px; height: 17px; border-radius: 5px; border: 1px solid #6b8278}
 .toggle[aria-pressed="true"] span {background: var(--accent); color: white; border-color: var(--accent)}
-.rooms {margin: 0; padding: 0; list-style: none; max-height: min(57vh, 500px); overflow-y: auto}
-.rooms li {border-top: 1px solid var(--line)}
-.rooms button {width: 100%; text-align: left; background: transparent; padding: 14px 8px; gap: 12px; outline-offset: -3px}
-.rooms button:not(:disabled):hover {background: #f1f8f5}
-.rooms button:disabled {opacity: 1; cursor: default}
-.rooms b {font-weight: 650; font-size: 20px}
-.rooms small {display: block; color: var(--muted); font-size: 13px}
-.vacancy, .unknown {margin-left: auto; gap: 7px; font-size: 14px; color: var(--muted)}
-.vacancy b {font-size: 22px; color: var(--accent)}
+.rooms {margin: 0; padding: 0; list-style: none; max-height: min(66vh, 554px); overflow-y: auto}
+.rooms li + li {margin-top: 12px}
 @media (max-width: 900px) {
   .guide {grid-template-columns: minmax(0, 1fr); gap: 14px}
   .map, .results {gap: 11px}
@@ -200,7 +184,5 @@ onBeforeUnmount(() => {
   .criteria input, .criteria select {width: 100%; padding: 8px 5px; font-size: 14px}
   .criteria button {padding: 0}
   .criteria button span {display: none}
-  .rooms button {padding-inline: 3px; gap: 6px}
-  .vacancy {font-size: 13px; gap: 4px}
 }
 </style>
