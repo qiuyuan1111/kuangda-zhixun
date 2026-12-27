@@ -16,6 +16,28 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 COMPOSE = ROOT / "deploy" / "compose" / "docker-compose.yml"
+
+
+def load_dotenv(path: Path) -> None:
+    """Load simple KEY=VALUE pairs from the repo .env without overriding shell values."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[7:].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv(ROOT / ".env")
 URL = "http://127.0.0.1:5396/"
 REMOTE = ROOT / "services" / "monitor-service" / "remote"
 MYSQL_PORT = int(os.environ.get("LOCAL_MYSQL_PORT", "13306"))

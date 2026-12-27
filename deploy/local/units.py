@@ -65,6 +65,9 @@ class Component:
   b=s.brokers
   app,pw=s.accounts[mod]['app'];migration,mig=s.accounts[mod]['migration']
   env={k:v for k,v in os.environ.items() if k.upper() in {'WINDIR','SYSTEMROOT','TEMP','TMP','PATH','USERPROFILE','APPDATA','LOCALAPPDATA','COMSPEC','SYSTEMDRIVE','PROGRAMDATA'}}
+  env.update({k:v for k,v in os.environ.items() if k.upper().startswith('ASR_')})
+  if os.environ.get('LLM_API_KEY','').strip():
+   env.update({k:v for k,v in os.environ.items() if k.upper().startswith(('AGENT_','LLM_'))})
   env.update(SERVER_ADDRESS='127.0.0.1',SERVER_PORT=str(38380+num),SERVER_TOMCAT_THREADS_MAX='28',SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE='8',
    SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE='1',MYSQL_HOST='127.0.0.1',MYSQL_PORT=str(s.portdb),
    RESOURCE_BASE_URL=HOST+'38381',MONITOR_BASE_URL=HOST+'38382',GOVERNANCE_BASE_URL=HOST+'38385',
