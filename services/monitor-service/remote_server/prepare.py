@@ -16,12 +16,10 @@ base = Path("/srv/seat-b")
 release = base / "ab-4c6fb1431bd3ec"
 bindings_path = here.parent / "remote" / "bindings.json"
 monitor_path = here.parent / "monitor"
-version = (
-    "vision-"
-    + hashlib.sha256(
-        (here / "worker" / "ecs_vision.py").read_bytes() + bindings_path.read_bytes()
-    ).hexdigest()[:16]
-)
+# Keep the Linux release identical when the source comes from a Windows checkout.
+worker_bytes = (here / "worker" / "ecs_vision.py").read_bytes().replace(b"\r\n", b"\n")
+bindings_bytes = bindings_path.read_bytes().replace(b"\r\n", b"\n")
+version = "vision-" + hashlib.sha256(worker_bytes + bindings_bytes).hexdigest()[:16]
 out = base / version
 
 
@@ -68,11 +66,7 @@ def main():
     for name in ("replay.py", "vision.py", "streaming.py", "appearance.py"):
         check((monitor_path / name).is_file(), "Missing monitor/" + name)
     check(
-        "vision-"
-        + hashlib.sha256((app / "ecs_vision.py").read_bytes() + bindings_path.read_bytes()).hexdigest()[
-            :16
-        ]
-        == out.name,
+        f"WorkingDirectory={out}" in (here / "campus-ten.service").read_text().splitlines(),
         "Verify worker release",
     )
     try:
@@ -102,8 +96,8 @@ def main():
     for name in names:
         shutil.copyfile(assets / name, base / name)
     shutil.copyfile(here / "source-bindings.json", base / "bindings.json")
-    shutil.copyfile(app / "ecs_vision.py", out / "ecs_vision.py")
-    shutil.copyfile(bindings_path, out / "bindings.json")
+    (out / "ecs_vision.py").write_bytes(worker_bytes)
+    (out / "bindings.json").write_bytes(bindings_bytes)
     for name in ["requirements.txt", "requirements-replay.txt"]:
         shutil.copyfile(app / name, release / name)
     shutil.copytree(
