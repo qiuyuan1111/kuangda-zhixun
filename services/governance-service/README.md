@@ -212,4 +212,3 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 ## 结题缺口补齐 Agent（EGCA，tools/gap_agent）
 
 模块 E 的结题验收辅助工具（Python 3.12，不参与 `mvn test`）：解析课程结业报告要求 docx、扫描工作区文档/仓库/证据，生成缺口台账与 Playbook 草稿，执行章节/引用/防造假/契约一致性自检，并受 L0-L3 人工门禁约束。详见 `tools/gap_agent/README.md`；验证方式：在 `tools/gap_agent/` 下执行 `python -m pytest tests -q`。
-=======
