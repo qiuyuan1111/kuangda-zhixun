@@ -371,6 +371,13 @@ class SeedConflictVerificationTest(unittest.TestCase):
         ]
         self.assertEqual(["B3"], building_ids)
 
+    def test_only_room_buildings_without_rooms_is_rejected(self) -> None:
+        code, _, err, posts = self._run("rooms_scope", extra_args=("--only-room-buildings",))
+        self.assertEqual(2, code)
+        self.assertIn("--only-room-buildings", err)
+        self.assertIn("--rooms", err)
+        self.assertEqual([], posts)
+
 
 class RealLayoutCalibrationTest(unittest.TestCase):
     dataset: dict[str, Any]

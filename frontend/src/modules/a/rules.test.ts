@@ -159,4 +159,51 @@ describe('A resource room rules', () => {
     ).toBe(true)
     expect(new Set(seats.map((s) => s.posId)).size).toBe(6)
   })
+
+  it('clears prevPosId when grid dimensions or aisle columns change', () => {
+    const fullPrevSeats = [
+      { posId: 'P-B2B204-V1-0101', row: 1, col: 1, x: 0.06, y: 0.1, prevPosId: null },
+      { posId: 'P-B2B204-V1-0103', row: 1, col: 3, x: 0.6467, y: 0.1, prevPosId: null },
+      { posId: 'P-B2B204-V1-0104', row: 1, col: 4, x: 0.94, y: 0.1, prevPosId: null },
+      { posId: 'P-B2B204-V1-0201', row: 2, col: 1, x: 0.06, y: 0.92, prevPosId: null },
+      { posId: 'P-B2B204-V1-0203', row: 2, col: 3, x: 0.6467, y: 0.92, prevPosId: null },
+      { posId: 'P-B2B204-V1-0204', row: 2, col: 4, x: 0.94, y: 0.92, prevPosId: null },
+    ]
+
+    const sameStructure = buildGridSeatPositions({
+      roomId: 'B2-B204',
+      gridRows: 2,
+      gridCols: 4,
+      nextVersion: 2,
+      aisleCols: [2],
+      prevSeats: fullPrevSeats,
+      prevGridRows: 2,
+      prevGridCols: 4,
+    })
+    expect(sameStructure.every((s) => s.prevPosId !== null)).toBe(true)
+
+    const rowChanged = buildGridSeatPositions({
+      roomId: 'B2-B204',
+      gridRows: 3,
+      gridCols: 4,
+      nextVersion: 2,
+      aisleCols: [2],
+      prevSeats: fullPrevSeats,
+      prevGridRows: 2,
+      prevGridCols: 4,
+    })
+    expect(rowChanged.every((s) => s.prevPosId === null)).toBe(true)
+
+    const aisleChanged = buildGridSeatPositions({
+      roomId: 'B2-B204',
+      gridRows: 2,
+      gridCols: 4,
+      nextVersion: 2,
+      aisleCols: [3],
+      prevSeats: fullPrevSeats,
+      prevGridRows: 2,
+      prevGridCols: 4,
+    })
+    expect(aisleChanged.every((s) => s.prevPosId === null)).toBe(true)
+  })
 })
