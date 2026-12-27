@@ -1,6 +1,7 @@
 package cn.edu.cumt.seatmap.application;
 
 import cn.edu.cumt.seatmap.application.SeatMapQuery.Denial;
+import cn.edu.cumt.seatmap.domain.ProjectionNotReadyException;
 import cn.edu.cumt.seatmap.domain.PublishedLayout;
 import cn.edu.cumt.seatmap.domain.RoomEligibility;
 import cn.edu.cumt.seatmap.domain.RoomSlot;
@@ -154,8 +155,11 @@ public final class AgentSeatTools {
             Map<String, SeatObservation> states;
             try {
                 states = projection.readExisting(layout);
-            } catch (DataIntegrityViolationException conflict) {
+            } catch (ProjectionNotReadyException notReady) {
                 return new Failure(Denial.LAYOUT_CONFLICT, FailureReason.PROJECTION_NOT_READY,
+                        layout.version());
+            } catch (DataIntegrityViolationException conflict) {
+                return new Failure(Denial.LAYOUT_CONFLICT, FailureReason.LAYOUT_CONFLICT,
                         layout.version());
             }
             Instant now = clock.instant();

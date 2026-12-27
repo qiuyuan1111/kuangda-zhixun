@@ -276,6 +276,32 @@ class AgentToolIntegrationTest {
     }
 
     @Test
+    void projectionBehindIsNotReadyWhileVersionAndGeometryMismatchAreLayoutConflict() throws Exception {
+        // T101: 投影版本落后（layout_head=1，当前已发布版本=2） -> PROJECTION_NOT_READY
+        db.setup.update("""
+                INSERT INTO layout_projection (room_id, layout_version, capacity, published_at)
+                SELECT room_id, 1, capacity, published_at FROM layout_projection
+                WHERE room_id = 'B2-T101' AND layout_version = 2
+                """);
+        db.setup.update("UPDATE layout_head SET layout_version = 1 WHERE room_id = 'B2-T101'");
+        denied(call(ROOT + "B2-T101/availability" + WHEN), 40901, FailureReason.PROJECTION_NOT_READY, 2L);
+        // T102: layout_head 指向更高版本 -> 版本不一致 -> LAYOUT_CONFLICT
+        db.setup.update("""
+                INSERT INTO layout_projection (room_id, layout_version, capacity, published_at)
+                SELECT room_id, 3, capacity, published_at FROM layout_projection
+                WHERE room_id = 'B2-T102' AND layout_version = 2
+                """);
+        db.setup.update("UPDATE layout_head SET layout_version = 3 WHERE room_id = 'B2-T102'");
+        denied(call(ROOT + "B2-T102/context" + WHEN), 40901, FailureReason.LAYOUT_CONFLICT, 2L);
+        // T103: 容量不一致 -> LAYOUT_CONFLICT
+        db.setup.update("UPDATE layout_projection SET capacity = 5 WHERE room_id = 'B2-T103' AND layout_version = 2");
+        denied(call(ROOT + "B2-T103/availability" + WHEN), 40901, FailureReason.LAYOUT_CONFLICT, 2L);
+        // T104: 坐标/位置几何不一致 -> LAYOUT_CONFLICT
+        db.setup.update("UPDATE layout_position SET x = 99 WHERE room_id = 'B2-T104' AND layout_version = 2 AND pos_id = 'internal-0'");
+        denied(call(ROOT + "B2-T104/seat-map" + WHEN), 40901, FailureReason.LAYOUT_CONFLICT, 2L);
+    }
+
+    @Test
     void projectionNotReadyWinsAfterVersionMatch() throws Exception {
         denied(call(ROOT + "B3-A103/availability" + WHEN + "&expectedLayoutVersion=2"), 40901,
                 FailureReason.PROJECTION_NOT_READY, 2L);

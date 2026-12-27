@@ -33,7 +33,7 @@ public final class AgentFixture implements AgentSeatTools.Catalog {
     public static final LocalDate DATE = LocalDate.parse("2026-12-27");
     public static final String ROOT = "/api/v1/seatmap/agent-tools/rooms/";
     public static final List<String> ROOMS = List.of("B2-B204", "B2-C201", "B2-A302", "B4-C104",
-            "B1-A301", "B3-A103", "B3-B102", "B5-B105");
+            "B1-A301", "B3-A103", "B3-B102", "B5-B105", "B2-T101", "B2-T102", "B2-T103", "B2-T104");
     public final AtomicInteger permits = new AtomicInteger();
     public final AtomicInteger catalogs = new AtomicInteger();
     public final JdbcTemplate reader;
