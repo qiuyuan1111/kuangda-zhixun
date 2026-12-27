@@ -136,6 +136,47 @@ public class TicketWorkflowService {
             String traceId
     ) {
         requireAdmin(authorization);
+        return queryTickets(page, pageSize, roomId, status, type, traceId,
+                "ticket_list", "/api/v1/governance/tickets");
+    }
+
+    /**
+     * Agent 只读工单列表工具（E-API-22）：仅 SERVICE_C 与 GOVERNANCE_ADMIN 可调用。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param page 页码（从 1 开始，默认 1）
+     * @param pageSize 每页条数（默认 20，最大 100）
+     * @param roomId 教室标识过滤条件
+     * @param status 状态过滤条件
+     * @param type 问题类型过滤条件
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 工单分页结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
+    public AdminTicketPage listTicketsForAgent(
+            String authorization,
+            Integer page,
+            Integer pageSize,
+            String roomId,
+            String status,
+            String type,
+            String traceId
+    ) {
+        requireAgentToolAccess(authorization);
+        return queryTickets(page, pageSize, roomId, status, type, traceId,
+                "agent_ticket_list", "/api/v1/governance/agent-tools/tickets");
+    }
+
+    private AdminTicketPage queryTickets(
+            Integer page,
+            Integer pageSize,
+            String roomId,
+            String status,
+            String type,
+            String traceId,
+            String event,
+            String route
+    ) {
         int normalizedPage = page == null ? 1 : page;
         int normalizedPageSize = pageSize == null ? 20 : pageSize;
         if (normalizedPage < 1 || normalizedPageSize < 1 || normalizedPageSize > MAX_PAGE_SIZE) {
@@ -151,8 +192,7 @@ public class TicketWorkflowService {
                 ? null : requireText(roomId, MAX_IDENTIFIER_LENGTH);
         AdminTicketPage result = repository.searchTickets(
                 roomFilter, status, type, normalizedPage, normalizedPageSize);
-        log.info("event=ticket_list route=/api/v1/governance/tickets traceId={} "
-                + "status=200 code=0 outcome=SUCCESS", traceId);
+        log.info("event={} route={} traceId={} status=200 code=0 outcome=SUCCESS", event, route, traceId);
         return result;
     }
 
@@ -166,6 +206,24 @@ public class TicketWorkflowService {
      */
     public TicketDetailView getTicket(String authorization, String ticketNo, String traceId) {
         requireAdmin(authorization);
+        return getTicketInternal(ticketNo);
+    }
+
+    /**
+     * Agent 只读工单详情工具（E-API-23）：仅 SERVICE_C 与 GOVERNANCE_ADMIN 可调用。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param ticketNo 工单号
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 工单详情
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
+    public TicketDetailView getTicketForAgent(String authorization, String ticketNo, String traceId) {
+        requireAgentToolAccess(authorization);
+        return getTicketInternal(ticketNo);
+    }
+
+    private TicketDetailView getTicketInternal(String ticketNo) {
         requireText(ticketNo, MAX_IDENTIFIER_LENGTH);
         AdminTicket ticket = requireTicket(ticketNo);
         return new TicketDetailView(
@@ -919,6 +977,16 @@ public class TicketWorkflowService {
     private StudentPrincipal requireAdmin(String authorization) {
         StudentPrincipal principal = authenticator.authenticate(authorization);
         if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(principal.role())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        return principal;
+    }
+
+    private StudentPrincipal requireAgentToolAccess(String authorization) {
+        StudentPrincipal principal = authenticator.authenticate(authorization);
+        String role = principal.role();
+        if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(role)
+                && !GovernanceConstants.ROLE_SERVICE_C.equals(role)) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         return principal;

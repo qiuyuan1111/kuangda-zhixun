@@ -1,5 +1,6 @@
 package cn.edu.cumt.campus.governance.application;
 
+import cn.edu.cumt.campus.governance.domain.AgentReportScopeView;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.GeneratedReport;
@@ -298,6 +299,32 @@ public class ReportService {
         return new ReportDownload(task.reportId() + REPORT_FILE_EXTENSION, content);
     }
 
+    /**
+     * Agent 只读报告范围解析工具（E-API-26）：仅 SERVICE_C 与 GOVERNANCE_ADMIN 可调用，不创建任务或导出文件。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param fromText 起始时间文本
+     * @param toText 结束时间文本
+     * @param roomIdText 教室标识文本
+     * @param promptText 自然语言报告范围描述
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 规范化报告范围只读视图
+     * @throws ApiException 参数非法或鉴权失败时抛出
+     */
+    public AgentReportScopeView parseScopeForAgent(
+            String authorization,
+            String fromText,
+            String toText,
+            String roomIdText,
+            String promptText,
+            String traceId
+    ) {
+        requireAgentToolAccess(authorization);
+        ReportScope scope = parseScope(fromText, toText, roomIdText, promptText);
+        log.info("event=agent_report_scope_parse traceId={} outcome=SUCCESS", traceId);
+        return AgentReportScopeView.from(scope);
+    }
+
     private ReportScope parseScope(String fromText, String toText, String roomIdText, String promptText) {
         Instant from = parseOptionalInstant(fromText, MAX_IDENTIFIER_LENGTH);
         Instant to = parseOptionalInstant(toText, MAX_IDENTIFIER_LENGTH);
@@ -411,6 +438,16 @@ public class ReportService {
     private StudentPrincipal requireAdmin(String authorization) {
         StudentPrincipal principal = authenticator.authenticate(authorization);
         if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(principal.role())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        return principal;
+    }
+
+    private StudentPrincipal requireAgentToolAccess(String authorization) {
+        StudentPrincipal principal = authenticator.authenticate(authorization);
+        String role = principal.role();
+        if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(role)
+                && !GovernanceConstants.ROLE_SERVICE_C.equals(role)) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         return principal;
