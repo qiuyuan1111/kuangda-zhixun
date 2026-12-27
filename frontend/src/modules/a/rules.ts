@@ -143,7 +143,9 @@ export function parseAisleCols(raw: string, gridCols: number): number[] {
 
 /**
  * 按讲台朝上俯视基准坐标系（x ∈ [0.06, 0.94], y ∈ [0.10, 0.92]，精确到 4 位小数）
- * 生成合法的无编号网格座位点位，自动跳过过道列并按 row:col 继承前版 posId。
+ * 生成合法的无编号网格座位点位，自动跳过过道列。
+ * 仅当网格尺寸与过道列结构与上一版一致时按 row:col 继承 prevPosId；结构变化时统一置 null，
+ * 避免行列或过道位移导致不同物理座位错误串联。
  */
 export function buildGridSeatPositions(input: {
   roomId: string
@@ -152,8 +154,10 @@ export function buildGridSeatPositions(input: {
   nextVersion: number
   aisleCols?: number[]
   prevSeats?: SeatPositionItem[]
+  prevGridRows?: number
+  prevGridCols?: number
 }): SeatPositionItem[] {
-  const { roomId, gridRows, gridCols, nextVersion } = input
+  const { roomId, gridRows, gridCols, nextVersion, prevGridRows, prevGridCols } = input
   if (!Number.isInteger(gridRows) || gridRows < 1 || gridRows > 60) {
     throw new Error('逻辑排数必须在 1..60 之间')
   }
@@ -161,9 +165,32 @@ export function buildGridSeatPositions(input: {
     throw new Error('逻辑列数必须在 1..60 之间')
   }
   const aisleSet = new Set(input.aisleCols ?? [])
+  const prevSeats = input.prevSeats ?? []
+  let canInheritPrev = prevSeats.length > 0
+  if (canInheritPrev && prevGridRows !== undefined && prevGridRows !== gridRows) {
+    canInheritPrev = false
+  }
+  if (canInheritPrev && prevGridCols !== undefined && prevGridCols !== gridCols) {
+    canInheritPrev = false
+  }
+  if (canInheritPrev && prevGridRows !== undefined && prevGridCols !== undefined) {
+    const prevOccupiedCols = new Set(prevSeats.map((s) => s.col))
+    const prevAisleSet = new Set<number>()
+    for (let c = 1; c <= prevGridCols; c++) {
+      if (!prevOccupiedCols.has(c)) prevAisleSet.add(c)
+    }
+    if (
+      prevAisleSet.size !== aisleSet.size ||
+      Array.from(prevAisleSet).some((c) => !aisleSet.has(c))
+    ) {
+      canInheritPrev = false
+    }
+  }
   const prevMap = new Map<string, string>()
-  for (const seat of input.prevSeats ?? []) {
-    prevMap.set(`${seat.row}:${seat.col}`, seat.posId)
+  if (canInheritPrev) {
+    for (const seat of prevSeats) {
+      prevMap.set(`${seat.row}:${seat.col}`, seat.posId)
+    }
   }
   const normalizedRoom = roomId.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
   const seats: SeatPositionItem[] = []
@@ -182,7 +209,7 @@ export function buildGridSeatPositions(input: {
         col,
         x,
         y,
-        prevPosId: prevMap.get(`${row}:${col}`) ?? null,
+        prevPosId: canInheritPrev ? (prevMap.get(`${row}:${col}`) ?? null) : null,
       })
     }
   }

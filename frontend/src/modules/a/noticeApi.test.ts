@@ -57,6 +57,40 @@ describe('noticeApi', () => {
     expect(headers.get('Content-Type')).toBeNull()
   })
 
+  it('uploadNoticeSource 在 WECHAT_IMAGE 模式下忽略 annotatedFile', async () => {
+    const fetcher = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          message: 'ok',
+          traceId: 't-up-wx',
+          data: { noticeId: 'NTC-WX', status: 'PENDING_REVIEW' },
+        }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetcher)
+
+    await uploadNoticeSource({
+      file: new File(['img'], 'wechat.png', { type: 'image/png' }),
+      annotatedFile: new File(['xlsx'], 'stale.xlsx'),
+      sourceType: 'WECHAT_IMAGE',
+      date: '2026-12-24',
+      capturedAt: '2026-12-24T10:00:00+08:00',
+      scope: {
+        term: '2026-2027-1',
+        campus: '南湖校区',
+        week: 16,
+        weekday: 4,
+        buildingId: 'B2',
+        venueCategory: '公用多媒体',
+        periods: [3, 4],
+      },
+    })
+
+    const form = fetcher.mock.calls[0]![1].body as FormData
+    expect(form.get('annotatedFile')).toBeNull()
+  })
+
   it('patchNoticeRow 仅发送契约允许字段', async () => {
     const fetcher = vi.fn().mockResolvedValue(
       new Response(
@@ -121,17 +155,20 @@ describe('noticeApi', () => {
       action: 'CONFIRM',
       reviewVersion: 1,
       comparedNoticeVersion: null,
+      baseVersion: '  NTC-BASE-1 ',
     })
     expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toEqual({
       action: 'CONFIRM',
       reviewVersion: 1,
       comparedNoticeVersion: null,
+      baseVersion: 'NTC-BASE-1',
     })
 
     await verifyNotice('NTC-1', {
       action: 'REJECT',
       reviewVersion: 1,
       comparedNoticeVersion: 'SHOULD-OMIT',
+      baseVersion: 'SHOULD-OMIT',
       remark: '数据不全',
     })
     expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toEqual({

@@ -353,6 +353,9 @@ public class SearchProperties {
         private String baseUrl = "";
         private String transcribePath = "/v1/asr/transcribe";
         private String apiKey = "";
+        /** 讯飞开放平台语音听写（ASR）需要的 APPID / APISecret；provider=http 时不使用。 */
+        private String appId = "";
+        private String apiSecret = "";
         private String language = "zh-CN";
         private int maxDurationMs = 10_000;
         private int maxAudioBytes = 1_048_576;
@@ -392,6 +395,22 @@ public class SearchProperties {
 
         public void setApiKey(String apiKey) {
             this.apiKey = apiKey;
+        }
+
+        public String getAppId() {
+            return appId;
+        }
+
+        public void setAppId(String appId) {
+            this.appId = appId;
+        }
+
+        public String getApiSecret() {
+            return apiSecret;
+        }
+
+        public void setApiSecret(String apiSecret) {
+            this.apiSecret = apiSecret;
         }
 
         public String getLanguage() {
@@ -460,7 +479,7 @@ public class SearchProperties {
     }
 
     public static class Agent {
-        /** NFR-C-012 可替换意图解析器提供者：deterministic（默认）| llm 等外部适配器。 */
+        /** NFR-C-012 可替换意图解析器提供者：deterministic（默认）| deepseek（OpenAI 兼容 Chat Completions）。 */
         private String provider = "deterministic";
         private String model = "";
         private String modelVersion = "";
