@@ -411,6 +411,100 @@ class ResourceCopilotAgentTest {
         }
     }
 
+    @Test
+    void confirmsMultipleRowPatchesSequentiallyWithoutOptimisticLockConflict() throws Exception {
+        CollectionTaskEntity task = createTask("TASK-MULTI-ROW", "B2", "3-4", "PARSED");
+        taskRepository.save(task);
+        NoticeEntity notice = createPendingNotice("NTC-MULTI-ROW", task.getTaskId(), "B2", "3-4", 2,
+                Instant.now().plus(40, ChronoUnit.MINUTES));
+        noticeRepository.save(notice);
+        detailRepository.saveAll(List.of(
+                createErrorDetail("R-M1", "NTC-MULTI-ROW", 1, "博二 B204"),
+                createErrorDetail("R-M2", "NTC-MULTI-ROW", 2, "博二 A302")
+        ));
+
+        MvcResult run = mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"DIAGNOSE_NOTICE\",\"noticeId\":\"NTC-MULTI-ROW\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.proposals.length()").value(2))
+                .andReturn();
+
+        JsonNode data = objectMapper.readTree(run.getResponse().getContentAsString()).path("data");
+        String sessionId = data.path("sessionId").asText();
+        String prop1 = data.path("proposals").get(0).path("proposalId").asText();
+        String prop2 = data.path("proposals").get(1).path("proposalId").asText();
+
+        // 缺少 Idempotency-Key 应规范返回 40001
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions/" + sessionId + "/proposals/" + prop1 + "/confirm")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"note\":\"缺幂等键\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        // 连续确认两条修正提案，第二条应自动同步 reviewVersion=2，不报 40901
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions/" + sessionId + "/proposals/" + prop1 + "/confirm")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "IDEM-MULTI-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"note\":\"确认第1行\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("AWAITING_HUMAN_CONFIRM"));
+
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions/" + sessionId + "/proposals/" + prop2 + "/confirm")
+                        .header("Authorization", "Bearer admin-token")
+                        .header("Idempotency-Key", "IDEM-MULTI-2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"note\":\"确认第2行\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("COMPLETED"));
+
+        NoticeEntity updated = noticeRepository.findByNoticeId("NTC-MULTI-ROW").orElseThrow();
+        assertThat(updated.getUnresolvedErrorCount()).isEqualTo(0);
+        assertThat(updated.getReviewVersion()).isEqualTo(3);
+    }
+
+    @Test
+    void guardsAlreadyPublishedNoticeAndFiltersCrossBuildingRoomsOnIngest() throws Exception {
+        CollectionTaskEntity task = createTask("TASK-PUB-1", "B2", "3-4", "PARSED");
+        taskRepository.save(task);
+        NoticeEntity pub = createPendingNotice("NTC-ALREADY-PUB", task.getTaskId(), "B2", "3-4", 0,
+                Instant.now().plus(30, ChronoUnit.MINUTES));
+        pub.setStatus("PUBLISHED");
+        noticeRepository.save(pub);
+
+        // 诊断已发布公告应只读核查、不生成误导提案
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"DIAGNOSE_NOTICE\",\"noticeId\":\"NTC-ALREADY-PUB\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("COMPLETED"))
+                .andExpect(jsonPath("$.data.proposals.length()").value(0));
+
+        // B2 范围录入混入博1-C102 时，应自动过滤非目标楼栋并提示未匹配，避免建出坏单
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"NOTICE_INGEST\",\"buildingId\":\"B2\",\"targetDate\":\"2026-12-27\",\"periodPair\":\"3-4\","
+                                + "\"rawNoticeText\":\"博2-B204（110座）、博1-C102（144座）\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.proposals[0].payload.rooms.length()").value(1))
+                .andExpect(jsonPath("$.data.proposals[0].payload.rooms[0].roomId").value("B2-B204"))
+                .andExpect(jsonPath("$.data.extractedNoticeDraft.unmatchedTokens.length()").value(1));
+
+        // 模拟超时且无提案时，终态应精确落到 DEGRADED_FALLBACK
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"PATROL\",\"simulateTimeout\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.degraded").value(true))
+                .andExpect(jsonPath("$.data.state").value("DEGRADED_FALLBACK"));
+    }
+
     private static BuildingEntity createBuilding(String id, String name, String code) {
         BuildingEntity b = new BuildingEntity();
         b.setBuildingId(id);

@@ -117,7 +117,7 @@ public class ResourceCopilotController {
     public ApiResponse<AgentModels.AgentSessionRecord> confirmProposal(
             @PathVariable("sessionId") String sessionId,
             @PathVariable("proposalId") String proposalId,
-            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody(required = false) ConfirmProposalRequest body) {
         AuthContext.Principal p = AuthContext.get();
         String note = body != null ? body.note() : null;

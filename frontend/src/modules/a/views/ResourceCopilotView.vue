@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '@/api/client'
+import { listBuildings, todayInCampus, type BuildingItem } from '../api'
 import { listNotices, type NoticeListItem } from '../noticeApi'
 import {
   confirmCopilotProposal,
@@ -34,8 +35,10 @@ const errorText = ref('')
 
 const capabilities = ref<CopilotCapabilities | null>(null)
 const pendingNotices = ref<NoticeListItem[]>([])
+const teachingBuildings = ref<BuildingItem[]>([])
 const sessions = ref<AgentSessionRecord[]>([])
 const currentSession = ref<AgentSessionRecord | null>(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const llmDialogVisible = ref(false)
 const llmForm = reactive({
@@ -48,7 +51,7 @@ const form = reactive({
   mode: 'PATROL' as CopilotMode,
   instruction: COPILOT_DEMO_PRESETS[0].instruction,
   noticeId: '',
-  targetDate: new Date().toISOString().slice(0, 10),
+  targetDate: todayInCampus(),
   buildingId: 'B2',
   periodPair: '3-4',
   rawNoticeText: '',
@@ -57,6 +60,14 @@ const form = reactive({
   imageFileName: '',
   plannerPreference: 'AUTO' as PlannerPreference,
   simulateTimeout: false,
+})
+
+const buildingOptions = computed(() => {
+  const teaching = teachingBuildings.value.filter((b) => b.buildingType === 'TEACHING')
+  if (teaching.length > 0) {
+    return teaching.map((b) => ({ value: b.buildingId, label: `${b.buildingId} · ${b.buildingName}` }))
+  }
+  return ['B1', 'B2', 'B3', 'B4', 'B5'].map((b) => ({ value: b, label: b }))
 })
 
 const hasRuntimeLlmKey = computed(() => Boolean(llmForm.apiKey.trim() && llmForm.baseUrl.trim()))
@@ -72,10 +83,11 @@ async function bootstrap() {
   loadingCaps.value = true
   errorText.value = ''
   try {
-    const [capRes, sesRes, noticeRes] = await Promise.all([
+    const [capRes, sesRes, noticeRes, bldgRes] = await Promise.all([
       fetchCopilotCapabilities(),
       listCopilotSessions(15),
       listNotices({ status: 'PENDING_REVIEW', page: 1, pageSize: 30 }).catch(() => null),
+      listBuildings(true).catch(() => null),
     ])
     capabilities.value = capRes.data
     sessions.value = sesRes.data.items
@@ -87,6 +99,9 @@ async function bootstrap() {
       if (!form.noticeId && pendingNotices.value.length > 0) {
         form.noticeId = pendingNotices.value[0].noticeId
       }
+    }
+    if (bldgRes) {
+      teachingBuildings.value = bldgRes.data.items
     }
   } catch (err) {
     errorText.value = formatErr(err)
@@ -129,6 +144,9 @@ function clearImage() {
   form.imageBase64 = ''
   form.imageMimeType = ''
   form.imageFileName = ''
+  if (fileInputRef.value) {
+    fileInputRef.value.value = ''
+  }
 }
 
 function clearLlmConfig() {
@@ -213,6 +231,10 @@ async function handleReject(proposal: AgentActionProposal) {
     const res = await rejectCopilotProposal(currentSession.value.sessionId, proposal.proposalId, reason)
     currentSession.value = res.data
     ElMessage.info('已记录人工拒绝决定，业务数据零变更')
+    const listRes = await listCopilotSessions(15).catch(() => null)
+    if (listRes) {
+      sessions.value = listRes.data.items
+    }
   } catch (err) {
     if (err !== 'cancel' && err !== 'close') {
       ElMessage.error(formatErr(err))
@@ -312,13 +334,13 @@ onMounted(() => {
             <label class="field grow">
               <span class="field-label">教学楼</span>
               <el-select v-model="form.buildingId" style="width: 100%">
-                <el-option v-for="b in ['B1', 'B2', 'B3', 'B4', 'B5']" :key="b" :value="b" :label="b" />
+                <el-option v-for="b in buildingOptions" :key="b.value" :value="b.value" :label="b.label" />
               </el-select>
             </label>
             <label class="field grow">
               <span class="field-label">双节段</span>
               <el-select v-model="form.periodPair" style="width: 100%">
-                <el-option v-for="p in ['1-2', '3-4', '5-6', '7-8', '9-10']" :key="p" :value="p" :label="`${p}节`" />
+                <el-option v-for="p in ['1-2', '3-4', '5-6', '7-8', '9-10', '11-12']" :key="p" :value="p" :label="`${p}节`" />
               </el-select>
             </label>
           </div>
@@ -336,11 +358,17 @@ onMounted(() => {
           <div class="field">
             <span class="field-label">上传公众号公告截图（PNG/JPG/WEBP ≤ 5MB，可选）</span>
             <div class="row">
-              <input type="file" accept="image/png,image/jpeg,image/webp" @change="handleImageSelect" />
+              <input ref="fileInputRef" type="file" accept="image/png,image/jpeg,image/webp" @change="handleImageSelect" />
               <el-button v-if="form.imageFileName" size="small" text type="danger" @click="clearImage">
                 移除 {{ form.imageFileName }}
               </el-button>
             </div>
+            <img
+              v-if="form.imageBase64"
+              :src="form.imageBase64"
+              :alt="form.imageFileName || '公众号公告预览图'"
+              class="upload-preview"
+            />
           </div>
         </template>
 
@@ -480,8 +508,14 @@ onMounted(() => {
                 </el-button>
               </div>
 
-              <div v-else class="decision-meta muted small">
-                处置人：{{ prop.decidedBy }} · 时间：{{ prop.decidedAt }} · 备注：{{ prop.decisionNote }}
+              <div v-else class="stack decision-box">
+                <div class="decision-meta muted small">
+                  处置人：{{ prop.decidedBy }} · 时间：{{ prop.decidedAt }} · 备注：{{ prop.decisionNote }}
+                </div>
+                <details v-if="prop.executionResult && Object.keys(prop.executionResult).length > 0" class="payload-details">
+                  <summary class="muted small">查看执行回执（JSON）</summary>
+                  <pre class="code-box">{{ JSON.stringify(prop.executionResult, null, 2) }}</pre>
+                </details>
               </div>
             </article>
           </section>
@@ -628,6 +662,14 @@ onMounted(() => {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.upload-preview {
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--c-surface);
 }
 @media (max-width: 960px) {
   .copilot-grid {

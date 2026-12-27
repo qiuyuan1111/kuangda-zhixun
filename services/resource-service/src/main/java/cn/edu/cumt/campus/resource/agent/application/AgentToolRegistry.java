@@ -421,6 +421,11 @@ public class AgentToolRegistry {
                         : rawToken;
                 ClassroomEntity c = findRoomByToken(lookup, classrooms);
                 if (c != null) {
+                    if (defaultBuilding != null && !defaultBuilding.equalsIgnoreCase(c.getBuildingId())) {
+                        unmatchedTokens.add((rawToken != null ? rawToken : c.getRoomId())
+                                + "（归属" + c.getBuildingId() + "，非目标楼栋" + defaultBuilding + "）");
+                        continue;
+                    }
                     Integer layoutCap = seatLayoutRepository
                             .findFirstByRoomIdAndStatusOrderByLayoutVersionDesc(c.getRoomId(), "PUBLISHED")
                             .map(SeatLayoutEntity::getCapacity)

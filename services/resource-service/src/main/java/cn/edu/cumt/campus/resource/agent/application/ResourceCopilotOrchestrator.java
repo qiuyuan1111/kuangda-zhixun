@@ -16,8 +16,10 @@ import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.domain.model.CollectionScope;
 import cn.edu.cumt.campus.resource.infrastructure.config.ResourceProperties;
 import cn.edu.cumt.campus.resource.infrastructure.excel.AcademicExcelProcessor;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.AcademicCalendarEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
+import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.AcademicCalendarRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.BuildingRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.NoticeRepository;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.repository.ResourceAuditLogRepository;
@@ -58,10 +60,12 @@ public class ResourceCopilotOrchestrator {
     private final NoticeUploadUseCase noticeUploadUseCase;
     private final ResourceManagementUseCase resourceManagementUseCase;
     private final AcademicExcelProcessor excelProcessor;
+    private final AcademicCalendarRepository calendarRepository;
     private final BuildingRepository buildingRepository;
     private final NoticeRepository noticeRepository;
     private final ResourceAuditLogRepository auditLogRepository;
     private final ObjectMapper objectMapper;
+    private final Object proposalLock = new Object();
 
     public ResourceCopilotOrchestrator(ResourceProperties properties,
                                        DeterministicRulePlanner rulePlanner,
@@ -72,6 +76,7 @@ public class ResourceCopilotOrchestrator {
                                        NoticeUploadUseCase noticeUploadUseCase,
                                        ResourceManagementUseCase resourceManagementUseCase,
                                        AcademicExcelProcessor excelProcessor,
+                                       AcademicCalendarRepository calendarRepository,
                                        BuildingRepository buildingRepository,
                                        NoticeRepository noticeRepository,
                                        ResourceAuditLogRepository auditLogRepository,
@@ -85,6 +90,7 @@ public class ResourceCopilotOrchestrator {
         this.noticeUploadUseCase = noticeUploadUseCase;
         this.resourceManagementUseCase = resourceManagementUseCase;
         this.excelProcessor = excelProcessor;
+        this.calendarRepository = calendarRepository;
         this.buildingRepository = buildingRepository;
         this.noticeRepository = noticeRepository;
         this.auditLogRepository = auditLogRepository;
@@ -95,6 +101,7 @@ public class ResourceCopilotOrchestrator {
     public Map<String, Object> getCapabilities() {
         requireAdmin();
         Map<String, Object> caps = new LinkedHashMap<>();
+        caps.put("enabled", properties.getAgent().isEnabled());
         caps.put("agentName", "矿大资源公告核验与调度助手（ResourceCopilot Agent）");
         caps.put("module", "A");
         caps.put("promptVersion", properties.getAgent().getPromptVersion());
@@ -116,6 +123,7 @@ public class ResourceCopilotOrchestrator {
      */
     public AgentModels.AgentSessionRecord runSession(AgentModels.AgentRunCommand cmd) {
         AuthContext.Principal principal = requireAdmin();
+        requireAgentEnabled();
         long startNs = System.nanoTime();
         Instant now = Instant.now();
         String sessionId = "AG-" + UUID.randomUUID().toString().substring(0, 12).toUpperCase(Locale.ROOT);
@@ -240,7 +248,7 @@ public class ResourceCopilotOrchestrator {
                 "顺序执行 " + plan.plannedTools().size() + " 项白名单只读工具");
 
         Map<String, Map<String, Object>> toolOutputs = new LinkedHashMap<>();
-        Map<String, Object> sharedArgs = buildSharedToolArgs(cmd, plan);
+        Map<String, Object> sharedArgs = buildSharedToolArgs(cmd, plan, planCtx);
         int maxSteps = Math.max(1, properties.getAgent().getMaxSteps());
         int executed = 0;
 
@@ -278,7 +286,7 @@ public class ResourceCopilotOrchestrator {
                 riskLevel = buildScheduleProposals(toolOutputs, proposals, summary);
             }
             case "NOTICE_INGEST" -> {
-                extractedDraft = extractDraftResult(plan, toolOutputs);
+                extractedDraft = extractDraftResult(cmd, plan, planCtx, toolOutputs);
                 riskLevel = buildNoticeIngestProposals(extractedDraft, toolOutputs, proposals, summary);
             }
             default -> {
@@ -293,6 +301,9 @@ public class ResourceCopilotOrchestrator {
         if (!proposals.isEmpty()) {
             state = transit(transitions, state, AgentSessionState.AWAITING_HUMAN_CONFIRM, "PROPOSALS_GENERATED",
                     "已生成 " + proposals.size() + " 项待人工确认建议（Agent 不自动写库）");
+        } else if (degraded) {
+            state = transit(transitions, state, AgentSessionState.DEGRADED_FALLBACK, "COMPLETED_WITH_DEGRADATION",
+                    "本次只读诊断已在降级模式下完成，无需人工变更操作");
         } else {
             state = transit(transitions, state, AgentSessionState.COMPLETED, "NO_WRITE_ACTION_NEEDED",
                     "本次只读诊断已完成，无需人工变更操作");
@@ -332,54 +343,85 @@ public class ResourceCopilotOrchestrator {
                                                           String note,
                                                           Map<String, Object> overrides) {
         AuthContext.Principal principal = requireAdmin();
+        requireAgentEnabled();
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "人工确认执行必须携带 Idempotency-Key");
         }
 
-        AgentModels.AgentSessionRecord session = getSession(sessionId);
-        AgentModels.AgentActionProposal target = session.proposals().stream()
-                .filter(p -> p.proposalId().equals(proposalId))
-                .findFirst()
-                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "建议提案不存在: " + proposalId));
+        synchronized (proposalLock) {
+            AgentModels.AgentSessionRecord session = getSession(sessionId);
+            AgentModels.AgentActionProposal target = session.proposals().stream()
+                    .filter(p -> p.proposalId().equals(proposalId))
+                    .findFirst()
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "建议提案不存在: " + proposalId));
 
-        if (!"PENDING_CONFIRM".equals(target.status())) {
-            throw new BizException(ErrorCode.CONFLICT, "该建议已处置（当前状态=" + target.status() + "）");
+            if (!"PENDING_CONFIRM".equals(target.status())) {
+                throw new BizException(ErrorCode.CONFLICT, "该建议已处置（当前状态=" + target.status() + "）");
+            }
+
+            Map<String, Object> payload = new LinkedHashMap<>(target.payload());
+            if (overrides != null) {
+                payload.putAll(overrides);
+            }
+
+            String effectiveNote = (note != null && !note.isBlank()) ? note.trim() : "管理员经智能助手人工确认执行";
+            Map<String, Object> execResult = executeApprovedProposal(target, payload, idempotencyKey, effectiveNote, principal);
+
+            // 若同会话中存在指向同一公告的其余待确认提案，在 PATCH_NOTICE_ROW 推进 reviewVersion 后同步刷新版本号，避免连续确认触发 40901
+            Integer refreshedNoticeVersion = null;
+            String refreshedNoticeId = null;
+            if ("PATCH_NOTICE_ROW".equals(target.actionType())
+                    && execResult != null
+                    && execResult.get("reviewVersion") instanceof Number num) {
+                refreshedNoticeVersion = num.intValue();
+                refreshedNoticeId = payload.get("noticeId") == null ? null : String.valueOf(payload.get("noticeId"));
+            }
+            final Integer nextVer = refreshedNoticeVersion;
+            final String targetNoticeId = refreshedNoticeId;
+
+            Instant now = Instant.now();
+            String nowIso = ApiTimeFormat.format(now);
+            List<AgentModels.AgentActionProposal> updatedProposals = session.proposals().stream()
+                    .map(p -> {
+                        if (p.proposalId().equals(proposalId)) {
+                            return p.withDecision("CONFIRMED", principal.operatorId(), nowIso, effectiveNote, execResult);
+                        }
+                        if (nextVer != null && targetNoticeId != null
+                                && "PENDING_CONFIRM".equals(p.status())
+                                && "NOTICE".equals(p.targetType())
+                                && targetNoticeId.equals(p.targetId())
+                                && p.payload() != null && p.payload().containsKey("reviewVersion")) {
+                            Map<String, Object> syncedPayload = new LinkedHashMap<>(p.payload());
+                            syncedPayload.put("reviewVersion", nextVer);
+                            return new AgentModels.AgentActionProposal(
+                                    p.proposalId(), p.actionType(), p.title(), p.targetType(), p.targetId(),
+                                    p.riskLevel(), p.confidence(), p.rationale(), syncedPayload,
+                                    p.status(), p.decidedBy(), p.decidedAt(), p.decisionNote(), p.executionResult()
+                            );
+                        }
+                        return p;
+                    })
+                    .toList();
+
+            List<AgentModels.AgentStateTransition> transitions = new ArrayList<>(session.stateTransitions());
+            boolean allDecided = updatedProposals.stream().noneMatch(p -> "PENDING_CONFIRM".equals(p.status()));
+            AgentSessionState nextState = allDecided ? AgentSessionState.COMPLETED : AgentSessionState.AWAITING_HUMAN_CONFIRM;
+            transitions.add(new AgentModels.AgentStateTransition(
+                    session.state().name(), nextState.name(), "HUMAN_CONFIRMED", nowIso,
+                    "管理员确认执行提案 " + proposalId + "（" + target.actionType() + "）"
+            ));
+
+            AgentModels.AgentSessionRecord updated = new AgentModels.AgentSessionRecord(
+                    session.sessionId(), session.mode(), session.operatorId(), session.instruction(),
+                    nextState, session.plannerMode(), session.plannerUsed(), session.modelName(),
+                    session.promptVersion(), session.degraded(), session.degradeReason(),
+                    session.riskLevel(), session.diagnosisSummary(), session.extractedNoticeDraft(),
+                    transitions, session.stepTraces(), updatedProposals,
+                    session.createdAt(), nowIso, session.totalDurationMs()
+            );
+            sessionStore.save(updated);
+            return updated;
         }
-
-        Map<String, Object> payload = new LinkedHashMap<>(target.payload());
-        if (overrides != null) {
-            payload.putAll(overrides);
-        }
-
-        String effectiveNote = (note != null && !note.isBlank()) ? note.trim() : "管理员经智能助手人工确认执行";
-        Map<String, Object> execResult = executeApprovedProposal(target, payload, idempotencyKey, effectiveNote, principal);
-
-        Instant now = Instant.now();
-        String nowIso = ApiTimeFormat.format(now);
-        List<AgentModels.AgentActionProposal> updatedProposals = session.proposals().stream()
-                .map(p -> p.proposalId().equals(proposalId)
-                        ? p.withDecision("CONFIRMED", principal.operatorId(), nowIso, effectiveNote, execResult)
-                        : p)
-                .toList();
-
-        List<AgentModels.AgentStateTransition> transitions = new ArrayList<>(session.stateTransitions());
-        boolean allDecided = updatedProposals.stream().noneMatch(p -> "PENDING_CONFIRM".equals(p.status()));
-        AgentSessionState nextState = allDecided ? AgentSessionState.COMPLETED : AgentSessionState.AWAITING_HUMAN_CONFIRM;
-        transitions.add(new AgentModels.AgentStateTransition(
-                session.state().name(), nextState.name(), "HUMAN_CONFIRMED", nowIso,
-                "管理员确认执行提案 " + proposalId + "（" + target.actionType() + "）"
-        ));
-
-        AgentModels.AgentSessionRecord updated = new AgentModels.AgentSessionRecord(
-                session.sessionId(), session.mode(), session.operatorId(), session.instruction(),
-                nextState, session.plannerMode(), session.plannerUsed(), session.modelName(),
-                session.promptVersion(), session.degraded(), session.degradeReason(),
-                session.riskLevel(), session.diagnosisSummary(), session.extractedNoticeDraft(),
-                transitions, session.stepTraces(), updatedProposals,
-                session.createdAt(), nowIso, session.totalDurationMs()
-        );
-        sessionStore.save(updated);
-        return updated;
     }
 
     /**
@@ -387,48 +429,55 @@ public class ResourceCopilotOrchestrator {
      */
     public AgentModels.AgentSessionRecord rejectProposal(String sessionId, String proposalId, String reason) {
         AuthContext.Principal principal = requireAdmin();
-        AgentModels.AgentSessionRecord session = getSession(sessionId);
-        AgentModels.AgentActionProposal target = session.proposals().stream()
-                .filter(p -> p.proposalId().equals(proposalId))
-                .findFirst()
-                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "建议提案不存在: " + proposalId));
+        requireAgentEnabled();
+        synchronized (proposalLock) {
+            AgentModels.AgentSessionRecord session = getSession(sessionId);
+            AgentModels.AgentActionProposal target = session.proposals().stream()
+                    .filter(p -> p.proposalId().equals(proposalId))
+                    .findFirst()
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "建议提案不存在: " + proposalId));
 
-        if (!"PENDING_CONFIRM".equals(target.status())) {
-            throw new BizException(ErrorCode.CONFLICT, "该建议已处置（当前状态=" + target.status() + "）");
+            if (!"PENDING_CONFIRM".equals(target.status())) {
+                throw new BizException(ErrorCode.CONFLICT, "该建议已处置（当前状态=" + target.status() + "）");
+            }
+
+            String effectiveReason = (reason != null && !reason.isBlank()) ? reason.trim() : "管理员人工拒绝采纳建议";
+            Instant now = Instant.now();
+            String nowIso = ApiTimeFormat.format(now);
+
+            List<AgentModels.AgentActionProposal> updatedProposals = session.proposals().stream()
+                    .map(p -> p.proposalId().equals(proposalId))
+                    .anyMatch(Boolean::booleanValue)
+                    ? session.proposals().stream()
+                    .map(p -> p.proposalId().equals(proposalId)
+                            ? p.withDecision("REJECTED", principal.operatorId(), nowIso, effectiveReason, Map.of("applied", false))
+                            : p)
+                    .toList()
+                    : session.proposals();
+
+            List<AgentModels.AgentStateTransition> transitions = new ArrayList<>(session.stateTransitions());
+            boolean allDecided = updatedProposals.stream().noneMatch(p -> "PENDING_CONFIRM".equals(p.status()));
+            AgentSessionState nextState = allDecided ? AgentSessionState.COMPLETED : AgentSessionState.AWAITING_HUMAN_CONFIRM;
+            transitions.add(new AgentModels.AgentStateTransition(
+                    session.state().name(), nextState.name(), "HUMAN_REJECTED", nowIso,
+                    "管理员拒绝提案 " + proposalId + "：" + effectiveReason
+            ));
+
+            writeAudit("NOTICE_REVIEW", "AGENT_PROPOSAL_REJECTED", "SCOPE", sessionId,
+                    "NOTICE".equals(target.targetType()) ? target.targetId() : null, null,
+                    0, principal, Map.of("proposalId", proposalId, "actionType", target.actionType(), "reason", effectiveReason));
+
+            AgentModels.AgentSessionRecord updated = new AgentModels.AgentSessionRecord(
+                    session.sessionId(), session.mode(), session.operatorId(), session.instruction(),
+                    nextState, session.plannerMode(), session.plannerUsed(), session.modelName(),
+                    session.promptVersion(), session.degraded(), session.degradeReason(),
+                    session.riskLevel(), session.diagnosisSummary(), session.extractedNoticeDraft(),
+                    transitions, session.stepTraces(), updatedProposals,
+                    session.createdAt(), nowIso, session.totalDurationMs()
+            );
+            sessionStore.save(updated);
+            return updated;
         }
-
-        String effectiveReason = (reason != null && !reason.isBlank()) ? reason.trim() : "管理员人工拒绝采纳建议";
-        Instant now = Instant.now();
-        String nowIso = ApiTimeFormat.format(now);
-
-        List<AgentModels.AgentActionProposal> updatedProposals = session.proposals().stream()
-                .map(p -> p.proposalId().equals(proposalId)
-                        ? p.withDecision("REJECTED", principal.operatorId(), nowIso, effectiveReason, Map.of("applied", false))
-                        : p)
-                .toList();
-
-        List<AgentModels.AgentStateTransition> transitions = new ArrayList<>(session.stateTransitions());
-        boolean allDecided = updatedProposals.stream().noneMatch(p -> "PENDING_CONFIRM".equals(p.status()));
-        AgentSessionState nextState = allDecided ? AgentSessionState.COMPLETED : AgentSessionState.AWAITING_HUMAN_CONFIRM;
-        transitions.add(new AgentModels.AgentStateTransition(
-                session.state().name(), nextState.name(), "HUMAN_REJECTED", nowIso,
-                "管理员拒绝提案 " + proposalId + "：" + effectiveReason
-        ));
-
-        writeAudit("NOTICE_REVIEW", "AGENT_PROPOSAL_REJECTED", "SCOPE", sessionId,
-                "NOTICE".equals(target.targetType()) ? target.targetId() : null, null,
-                0, principal, Map.of("proposalId", proposalId, "actionType", target.actionType(), "reason", effectiveReason));
-
-        AgentModels.AgentSessionRecord updated = new AgentModels.AgentSessionRecord(
-                session.sessionId(), session.mode(), session.operatorId(), session.instruction(),
-                nextState, session.plannerMode(), session.plannerUsed(), session.modelName(),
-                session.promptVersion(), session.degraded(), session.degradeReason(),
-                session.riskLevel(), session.diagnosisSummary(), session.extractedNoticeDraft(),
-                transitions, session.stepTraces(), updatedProposals,
-                session.createdAt(), nowIso, session.totalDurationMs()
-        );
-        sessionStore.save(updated);
-        return updated;
     }
 
     @SuppressWarnings("unchecked")
@@ -504,11 +553,15 @@ public class ResourceCopilotOrchestrator {
                         venueCategory,
                         sampleRows
                 );
+                Optional<AcademicCalendarEntity> cal = calendarRepository.findByCalendarDate(targetDate);
+                String termCode = cal.map(AcademicCalendarEntity::getTermCode).orElse("2026-2027-1");
+                int academicWeek = cal.map(AcademicCalendarEntity::getAcademicWeek).orElse(16);
+                int weekday = cal.map(AcademicCalendarEntity::getWeekday).orElse(targetDate.getDayOfWeek().getValue());
                 CollectionScope scope = new CollectionScope(
-                        "2026-2027-1",
+                        termCode,
                         building.getCampus(),
-                        16,
-                        targetDate.getDayOfWeek().getValue(),
+                        academicWeek,
+                        weekday,
                         buildingId,
                         venueCategory,
                         CollectionScope.parsePeriodPair(periodPair)
@@ -554,7 +607,13 @@ public class ResourceCopilotOrchestrator {
             return "LOW";
         }
         String noticeId = String.valueOf(diag.get("noticeId"));
+        String noticeStatus = String.valueOf(diag.get("status"));
         String buildingId = String.valueOf(diag.get("buildingId"));
+        if (!"PENDING_REVIEW".equals(noticeStatus)) {
+            summary.append(String.format("只读核查完成：公告 %s（范围 %s）当前状态为 %s，非待审状态，不生成重复审批或修正提案。",
+                    noticeId, buildingId, noticeStatus));
+            return "LOW";
+        }
         int reviewVersion = ((Number) diag.get("reviewVersion")).intValue();
         Object comparedVer = diag.get("comparedNoticeVersion");
         int errorRowCount = ((Number) diag.get("errorRowCount")).intValue();
@@ -827,11 +886,31 @@ public class ResourceCopilotOrchestrator {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> extractDraftResult(AgentModels.PlannerPlan plan,
+    private Map<String, Object> extractDraftResult(AgentModels.AgentRunCommand cmd,
+                                                   AgentModels.PlannerPlan plan,
+                                                   AgentModels.AgentPlanContext planCtx,
                                                    Map<String, Map<String, Object>> outputs) {
         Map<String, Object> base = new LinkedHashMap<>();
-        if (plan.structuredHints() != null && plan.structuredHints().get("extractedNotice") instanceof Map<?, ?> m) {
-            m.forEach((k, v) -> base.put(String.valueOf(k), v));
+        Map<String, Object> fallback = rulePlanner.extractNoticeDraftFromText(planCtx);
+        base.putAll(fallback);
+
+        Map<String, Object> hintNotice = resolveExtractedNoticeHints(plan.structuredHints());
+        if (hintNotice != null) {
+            for (String key : List.of("targetDate", "buildingId", "periodPair", "venueCategory", "extractedRooms")) {
+                Object val = hintNotice.get(key);
+                if (val != null && !(val instanceof String s && s.isBlank())) {
+                    base.put(key, val);
+                }
+            }
+        }
+        if (cmd.targetDate() != null) {
+            base.put("targetDate", cmd.targetDate().toString());
+        }
+        if (cmd.buildingId() != null && !cmd.buildingId().isBlank()) {
+            base.put("buildingId", cmd.buildingId().trim());
+        }
+        if (cmd.periodPair() != null && !cmd.periodPair().isBlank()) {
+            base.put("periodPair", cmd.periodPair().trim());
         }
         Map<String, Object> cat = outputs.getOrDefault(AgentToolRegistry.TOOL_RESOLVE_CLASSROOM_CATALOG, Map.of());
         base.put("matchedRooms", cat.getOrDefault("matchedRooms", List.of()));
@@ -840,7 +919,9 @@ public class ResourceCopilotOrchestrator {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> buildSharedToolArgs(AgentModels.AgentRunCommand cmd, AgentModels.PlannerPlan plan) {
+    private Map<String, Object> buildSharedToolArgs(AgentModels.AgentRunCommand cmd,
+                                                    AgentModels.PlannerPlan plan,
+                                                    AgentModels.AgentPlanContext planCtx) {
         Map<String, Object> args = new LinkedHashMap<>();
         if (cmd.noticeId() != null && !cmd.noticeId().isBlank()) {
             args.put("noticeId", cmd.noticeId().trim());
@@ -858,14 +939,15 @@ public class ResourceCopilotOrchestrator {
             if (plan.structuredHints().containsKey("scheduleActions")) {
                 args.put("scheduleActions", plan.structuredHints().get("scheduleActions"));
             }
-            if (plan.structuredHints().get("extractedNotice") instanceof Map<?, ?> m) {
-                if (m.get("buildingId") != null) {
+            Map<String, Object> m = resolveExtractedNoticeHints(plan.structuredHints());
+            if (m != null) {
+                if (m.get("buildingId") != null && !String.valueOf(m.get("buildingId")).isBlank()) {
                     args.put("buildingId", m.get("buildingId"));
                 }
-                if (m.get("targetDate") != null) {
+                if (m.get("targetDate") != null && !String.valueOf(m.get("targetDate")).isBlank()) {
                     args.put("targetDate", m.get("targetDate"));
                 }
-                if (m.get("periodPair") != null) {
+                if (m.get("periodPair") != null && !String.valueOf(m.get("periodPair")).isBlank()) {
                     args.put("periodPair", m.get("periodPair"));
                 }
                 if (m.get("extractedRooms") != null) {
@@ -873,7 +955,34 @@ public class ResourceCopilotOrchestrator {
                 }
             }
         }
+        // 当 LLM 仅完成工具规划未返回结构化抽取字段时，自动用本地规则抽取器兜底补齐，防止空结果
+        if ("SCHEDULE_PARSE".equals(plan.resolvedMode()) && !args.containsKey("scheduleActions")) {
+            args.put("scheduleActions", rulePlanner.extractScheduleActions(planCtx.instruction()));
+        }
+        if ("NOTICE_INGEST".equals(plan.resolvedMode()) && !args.containsKey("extractedRooms")) {
+            Map<String, Object> ruleDraft = rulePlanner.extractNoticeDraftFromText(planCtx);
+            args.putIfAbsent("buildingId", ruleDraft.get("buildingId"));
+            args.putIfAbsent("targetDate", ruleDraft.get("targetDate"));
+            args.putIfAbsent("periodPair", ruleDraft.get("periodPair"));
+            args.put("extractedRooms", ruleDraft.get("extractedRooms"));
+        }
         return args;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> resolveExtractedNoticeHints(Map<String, Object> hints) {
+        if (hints == null || hints.isEmpty()) {
+            return null;
+        }
+        if (hints.get("extractedNotice") instanceof Map<?, ?> nested) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            nested.forEach((k, v) -> out.put(String.valueOf(k), v));
+            return out;
+        }
+        if (hints.containsKey("extractedRooms") || hints.containsKey("buildingId") || hints.containsKey("targetDate")) {
+            return hints;
+        }
+        return null;
     }
 
     private void enrichSharedArgs(Map<String, Object> sharedArgs, String toolName, Map<String, Object> output) {
@@ -936,6 +1045,12 @@ public class ResourceCopilotOrchestrator {
             auditLogRepository.save(logEntity);
         } catch (Exception ex) {
             throw new IllegalStateException("写入 Agent 审计日志失败", ex);
+        }
+    }
+
+    private void requireAgentEnabled() {
+        if (properties.getAgent() != null && !properties.getAgent().isEnabled()) {
+            throw new BizException(ErrorCode.FORBIDDEN, "模块 A 智能核验助手已通过配置禁用");
         }
     }
 

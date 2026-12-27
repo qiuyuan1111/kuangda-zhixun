@@ -154,4 +154,4 @@
   - `POST /api/v1/resource/copilot/sessions/{sessionId}/proposals/{proposalId}/reject`
   - 前端路由：`/admin/resource/agent`（`frontend/src/modules/a/views/ResourceCopilotView.vue`）
 - **配置项（均可选，无外部密钥也可全功能运行）**：`RESOURCE_AGENT_ENABLED`（默认 `true`）、`RESOURCE_AGENT_DEFAULT_PLANNER`（默认 `AUTO`）、`RESOURCE_AGENT_WORK_DIR`（默认 `./data/agent`，落盘 `sessions.json`，零 Flyway 迁移侵入）、`RESOURCE_AGENT_LLM_BASE_URL`、`RESOURCE_AGENT_LLM_API_KEY`、`RESOURCE_AGENT_LLM_MODEL`（默认 `gpt-4o-mini`）、`RESOURCE_AGENT_TIMEOUT_MS`（默认 `3000`）、`RESOURCE_AGENT_MAX_STEPS`（默认 `4`）、`RESOURCE_AGENT_PROMPT_VERSION`（默认 `RESOURCE-COPILOT-V1.0`）。
-- **测试覆盖**：`ResourceCopilotAgentTest`（7 组集成/安全/HITL/模拟超时降级用例）与前端 `copilotRules.test.ts`、`copilotApi.test.ts`。
+- **测试覆盖**：`ResourceCopilotAgentTest`（9 组集成/安全/HITL/连续行修正/跨楼栋过滤/模拟超时降级用例）与前端 `copilotRules.test.ts`、`copilotApi.test.ts`。
