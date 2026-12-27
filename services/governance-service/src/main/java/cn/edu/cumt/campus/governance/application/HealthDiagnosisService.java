@@ -166,6 +166,44 @@ public class HealthDiagnosisService {
             String traceId
     ) {
         requireAdmin(authorization);
+        return queryEvents(page, pageSize, roomId, status, traceId,
+                "health_event_list", "/api/v1/governance/health-events");
+    }
+
+    /**
+     * Agent 只读健康事件列表工具（E-API-24）：仅 SERVICE_C 与 GOVERNANCE_ADMIN 可调用。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param page 页码（从 1 开始，默认 1）
+     * @param pageSize 每页条数（默认 20，最大 100）
+     * @param roomId 教室标识过滤条件
+     * @param status 状态过滤条件
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 健康事件分页结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
+    public HealthEventPage listEventsForAgent(
+            String authorization,
+            Integer page,
+            Integer pageSize,
+            String roomId,
+            String status,
+            String traceId
+    ) {
+        requireAgentToolAccess(authorization);
+        return queryEvents(page, pageSize, roomId, status, traceId,
+                "agent_health_event_list", "/api/v1/governance/agent-tools/health-events");
+    }
+
+    private HealthEventPage queryEvents(
+            Integer page,
+            Integer pageSize,
+            String roomId,
+            String status,
+            String traceId,
+            String event,
+            String route
+    ) {
         int normalizedPage = page == null ? DEFAULT_PAGE : page;
         int normalizedPageSize = pageSize == null ? DEFAULT_PAGE_SIZE : pageSize;
         if (normalizedPage < 1 || normalizedPageSize < 1 || normalizedPageSize > MAX_PAGE_SIZE) {
@@ -177,8 +215,7 @@ public class HealthDiagnosisService {
         String roomFilter = roomId == null || roomId.isBlank()
                 ? null : requireText(roomId, MAX_IDENTIFIER_LENGTH);
         HealthEventPage result = repository.search(roomFilter, status, normalizedPage, normalizedPageSize);
-        log.info("event=health_event_list route=/api/v1/governance/health-events traceId={} "
-                + "status=200 code=0 outcome=SUCCESS", traceId);
+        log.info("event={} route={} traceId={} status=200 code=0 outcome=SUCCESS", event, route, traceId);
         return result;
     }
 
@@ -192,6 +229,24 @@ public class HealthDiagnosisService {
      */
     public HealthEventDetailView getEvent(String authorization, String eventId, String traceId) {
         requireAdmin(authorization);
+        return getEventInternal(eventId);
+    }
+
+    /**
+     * Agent 只读健康事件详情工具（E-API-25）：仅 SERVICE_C 与 GOVERNANCE_ADMIN 可调用。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param eventId 健康事件标识
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 健康事件详情
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
+    public HealthEventDetailView getEventForAgent(String authorization, String eventId, String traceId) {
+        requireAgentToolAccess(authorization);
+        return getEventInternal(eventId);
+    }
+
+    private HealthEventDetailView getEventInternal(String eventId) {
         requireText(eventId, MAX_IDENTIFIER_LENGTH);
         HealthEvent event = repository.findById(eventId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
@@ -350,6 +405,16 @@ public class HealthDiagnosisService {
     private StudentPrincipal requireAdmin(String authorization) {
         StudentPrincipal principal = authenticator.authenticate(authorization);
         if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(principal.role())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        return principal;
+    }
+
+    private StudentPrincipal requireAgentToolAccess(String authorization) {
+        StudentPrincipal principal = authenticator.authenticate(authorization);
+        String role = principal.role();
+        if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(role)
+                && !GovernanceConstants.ROLE_SERVICE_C.equals(role)) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         return principal;
