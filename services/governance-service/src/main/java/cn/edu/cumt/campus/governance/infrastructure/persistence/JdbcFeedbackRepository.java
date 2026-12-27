@@ -11,6 +11,7 @@ import cn.edu.cumt.campus.governance.domain.TicketAudit;
 import cn.edu.cumt.campus.governance.domain.TicketStatus;
 import cn.edu.cumt.campus.governance.domain.port.FeedbackRepository;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +29,11 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDENTIFIER_LENGTH;
+
+/**
+ * 基于 JdbcTemplate 的反馈、幂等与审计持久化实现。
+ */
 @Repository
 public class JdbcFeedbackRepository implements FeedbackRepository {
 
@@ -53,12 +59,26 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
     private final ObjectMapper objectMapper;
     private final ObjectMapper strictMapper;
 
+    /**
+     * 创建 {@link JdbcFeedbackRepository} 实例并注入所需依赖。
+     *
+     * @param jdbcTemplate 入参 {@code jdbcTemplate}
+     * @param objectMapper 入参 {@code objectMapper}
+     */
     public JdbcFeedbackRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.strictMapper = strictMapper();
     }
 
+    /**
+     * 按调用方、操作与幂等键查询幂等记录。
+     *
+     * @param callerId 调用方用户标识
+     * @param operation 幂等操作标识
+     * @param idempotencyKey Idempotency-Key 幂等键
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<IdempotencyRecord> findIdempotency(String callerId, String operation, String idempotencyKey) {
         String sql = """
@@ -78,8 +98,16 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
         }, callerId, operation, idempotencyKey).stream().findFirst();
     }
 
+    /**
+     * 在同一事务内保存幂等记录、工单与创建审计。
+     *
+     * @param record 幂等记录
+     * @param ticket 工单领域记录
+     * @param audit 工单审计记录
+     */
     @Override
-    public void save(IdempotencyRecord record, FeedbackTicket ticket, TicketAudit audit) {        String responseJson = serializeResponse(record.response());
+    public void save(IdempotencyRecord record, FeedbackTicket ticket, TicketAudit audit) {
+        String responseJson = serializeResponse(record.response());
         LocalDateTime createdAt = toUtcDateTime(ticket.createdAt());
         jdbcTemplate.update(INSERT_IDEMPOTENCY, ps -> {
             ps.setString(1, record.callerId());
@@ -128,6 +156,15 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
         });
     }
 
+    /**
+     * 分页查询指定学生的反馈工单列表。
+     *
+     * @param studentId 入参 {@code studentId}
+     * @param status 状态过滤条件
+     * @param page 页码（从 1 开始，默认 1）
+     * @param pageSize 每页条数（默认 20，最大 100）
+     * @return 处理结果或查询结果
+     */
     @Override
     public MyFeedbackPage findMine(String studentId, TicketStatus status, int page, int pageSize) {
         String statusClause = status == null ? "" : " AND ticket_status = ?";
@@ -183,7 +220,7 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
         node.put("createdAt", result.createdAt());
         try {
             return objectMapper.writeValueAsString(node);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -198,8 +235,8 @@ public class JdbcFeedbackRepository implements FeedbackRepository {
             String ticketNo = root.get("ticketNo").isTextual() ? root.get("ticketNo").asText() : null;
             String status = root.get("status").isTextual() ? root.get("status").asText() : null;
             String createdAt = root.get("createdAt").isTextual() ? root.get("createdAt").asText() : null;
-            if (ticketNo == null || ticketNo.isEmpty() || ticketNo.length() > 64
-                    || !"PENDING".equals(status) || createdAt == null) {
+            if (ticketNo == null || ticketNo.isEmpty() || ticketNo.length() > MAX_IDENTIFIER_LENGTH
+                    || !TicketStatus.PENDING.name().equals(status) || createdAt == null) {
                 throw new ApiException(ErrorCode.INTERNAL_ERROR);
             }
             Instant.parse(createdAt);

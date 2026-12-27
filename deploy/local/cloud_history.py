@@ -71,6 +71,8 @@ def _check(s,client,stop,archive):
     assert one['sample_no']==n and one['media_ms']//30000==n
     at=one['capture_time'].replace(tzinfo=UTC).isoformat(timespec='milliseconds')
     current=call(prefix+'history',params={'at':at})['items']
+    # A single ECS capture may legitimately be both SIMULATED and REPLAY.
+    current=[item for item in current if item['source']=='REPLAY' and item['sessionId']==str(one['session_id'])]
     assert len(current)==1
     frame=current[0]
     assert frame['source']=='REPLAY' and frame['sessionId']==str(one['session_id']) and frame['modelVersion']==binding['modelVersion']

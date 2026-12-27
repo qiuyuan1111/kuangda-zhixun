@@ -9,6 +9,7 @@ import httpx
 
 from ..domain import Fault, Task
 from ..readback import Layout, ReadError, instant
+from ..singleflight import SingleFlight
 
 
 def _eligibility_instant(value: str) -> datetime:
@@ -27,6 +28,7 @@ def _eligibility_instant(value: str) -> datetime:
 class ResourceClient:
     def __init__(self, http: httpx.Client):
         self.http = http
+        self._reads = SingleFlight()
 
     def _get(self, path, trace, deadline, **params):
         budget = deadline - monotonic()
@@ -83,8 +85,13 @@ class ResourceClient:
         deadline = monotonic() + 2
         date = now.date().isoformat()
         try:
-            data = self._get(
-                f"/{quote(room, safe='')}/eligibility", trace, deadline, date=date, slot=slot
+            scope = (room, date, slot)
+            data = self._reads.read(
+                ("eligibility", *scope),
+                lambda: self._get(
+                    f"/{quote(room, safe='')}/eligibility", trace, deadline, date=date, slot=slot
+                ),
+                timeout=deadline - monotonic(),
             )
             if (data["roomId"], data["date"], data["slot"]) != (room, date, slot):
                 raise Fault(50301)
@@ -98,7 +105,11 @@ class ResourceClient:
             end = _eligibility_instant(data["validTo"])
             if not start <= now < end:
                 raise Fault(40302)
-            return self._layout(room, trace, deadline)
+            return self._reads.read(
+                ("layout", *scope),
+                lambda: self._layout(room, trace, deadline),
+                timeout=deadline - monotonic(),
+            )
         except (ReadError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Fault(50301) from exc
 

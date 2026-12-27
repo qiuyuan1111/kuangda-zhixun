@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.governance.nfr;
 
+import cn.edu.cumt.campus.governance.support.TestThreadPools;
+
 import cn.edu.cumt.campus.governance.application.FeedbackService;
 import cn.edu.cumt.campus.governance.application.FeedbackSubmissionCommand;
 import cn.edu.cumt.campus.governance.domain.FeedbackContext;
@@ -11,6 +13,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -31,7 +35,6 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -41,22 +44,35 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
+/**
+ * NfrE007ReliabilityTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("TN-E-007 重复提交幂等与数据零丢失零脏重复（数据对账）")
 class NfrE007ReliabilityTest {
 
-    @Autowired
-    private FeedbackService feedbackService;
+    private static final Logger log = LoggerFactory.getLogger(NfrE007ReliabilityTest.class);
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final FeedbackService feedbackService;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @MockBean
     private EligibilityVerifier eligibilityVerifier;
+
+    @Autowired
+    NfrE007ReliabilityTest(
+            FeedbackService feedbackService,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.feedbackService = feedbackService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -95,7 +111,7 @@ class NfrE007ReliabilityTest {
                 "SELECT COUNT(*) FROM feedback_ticket", Integer.class));
 
         int threads = 8;
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        ExecutorService pool = TestThreadPools.fixed("nfr7-concurrency", threads);
         CountDownLatch ready = new CountDownLatch(threads);
         CountDownLatch go = new CountDownLatch(1);
         List<Callable<String>> tasks = new ArrayList<>();
@@ -156,7 +172,8 @@ class NfrE007ReliabilityTest {
 
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("testId", "TN-E-007");
-        report.put("scope", "in-process idempotency and reconciliation; restart drill recorded in tn-e-007-restart.json");
+        report.put("scope", "in-process idempotency and reconciliation; restart drill recorded in " +
+                "tn-e-007-restart.json");
         report.put("duplicateSameKeyAttempts", 6);
         report.put("concurrentSameKeyRequests", threads);
         report.put("concurrentSameKeyDistinctTickets", concurrentTicketNos.size());
@@ -176,7 +193,7 @@ class NfrE007ReliabilityTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-007.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-007 tickets=" + totalTickets + " distinct=" + distinctTickets
-                + " concurrentSameKey=" + concurrentTicketNos + " lost=0 dirty=0");
+        log.info("TN-E-007 tickets={} distinct={} concurrentSameKey={} lost=0 dirty=0",
+                totalTickets, distinctTickets, concurrentTicketNos);
     }
 }

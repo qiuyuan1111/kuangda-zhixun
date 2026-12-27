@@ -42,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -52,6 +51,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TC-E-001 反馈提交自动化验收测试。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -66,21 +68,33 @@ class TcE001AcceptanceTest {
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440102";
     private static final String TRACE_3 = "550e8400-e29b-41d4-a716-446655440103";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
-    @Autowired
-    private MutableClock testClock;
+    private final MutableClock testClock;
 
     @MockBean
     private EligibilityVerifier eligibilityVerifier;
 
+    @Autowired
+    TcE001AcceptanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            MutableClock testClock
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.testClock = testClock;
+    }
+
+    /**
+     * 测试时钟配置：向测试上下文提供可推进的主时钟 Bean。
+     */
     @TestConfiguration
     static class ClockConfig {
 
@@ -210,7 +224,10 @@ class TcE001AcceptanceTest {
             assertTrue(ticketNo.length() <= 64);
 
             Map<String, Object> ticket = jdbcTemplate.queryForMap(
-                    "SELECT * FROM feedback_ticket WHERE ticket_no = ?", ticketNo);
+                    "SELECT ticket_no, student_id, room_id, layout_version, pos_id, problem_type, description, " +
+                            "ticket_status, observed_at, source, handler_id, affects_use, conclusion, close_reason, " +
+                            "verified_at, closed_at, created_at, updated_at, version, trace_id FROM feedback_ticket " +
+                            "WHERE ticket_no = ?", ticketNo);
             assertEquals("stu-001", ticket.get("student_id"));
             assertEquals("B2-A302", ticket.get("room_id"));
             assertEquals(1L, ((Number) ticket.get("layout_version")).longValue());
@@ -238,7 +255,9 @@ class TcE001AcceptanceTest {
             assertNull(ticket.get("closed_at"));
 
             Map<String, Object> audit = jdbcTemplate.queryForMap(
-                    "SELECT * FROM ticket_audit_log WHERE ticket_no = ?", ticketNo);
+                    "SELECT audit_id, ticket_no, operator_id, action, before_status, after_status, before_snapshot, " +
+                            "after_snapshot, conclusion, occurred_at, trace_id FROM ticket_audit_log WHERE " +
+                            "ticket_no = ?", ticketNo);
             assertEquals("stu-001", audit.get("operator_id"));
             assertEquals("CREATE", audit.get("action"));
             assertNull(audit.get("before_status"));
@@ -248,7 +267,9 @@ class TcE001AcceptanceTest {
             assertEquals(trace, audit.get("trace_id"));
 
             Map<String, Object> idempotency = jdbcTemplate.queryForMap(
-                    "SELECT * FROM idempotency_record WHERE caller_id = ? AND operation = ? AND idempotency_key = ?",
+                    "SELECT id, caller_id, operation, idempotency_key, request_hash, response_data, created_at, " +
+                            "expires_at FROM idempotency_record WHERE caller_id = ? AND operation = ? AND " +
+                            "idempotency_key = ?",
                     "stu-001", "POST:feedbacks", key);
             assertTrue(idempotency.get("request_hash").toString().matches("^[0-9a-f]{64}$"));
             assertEquals(ticketNo,

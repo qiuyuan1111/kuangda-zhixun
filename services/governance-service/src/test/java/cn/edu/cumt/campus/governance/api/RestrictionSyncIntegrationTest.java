@@ -1,5 +1,7 @@
 package cn.edu.cumt.campus.governance.api;
 
+import cn.edu.cumt.campus.governance.support.TestThreadPools;
+
 import cn.edu.cumt.campus.governance.application.TicketWorkflowService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,7 +27,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +38,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * RestrictionSyncIntegrationTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -53,17 +57,26 @@ class RestrictionSyncIntegrationTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440801";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440802";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final TicketWorkflowService ticketWorkflowService;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    private TicketWorkflowService ticketWorkflowService;
+    RestrictionSyncIntegrationTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            TicketWorkflowService ticketWorkflowService
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.ticketWorkflowService = ticketWorkflowService;
+    }
 
     @BeforeEach
     void resetState() {
@@ -327,7 +340,7 @@ class RestrictionSyncIntegrationTest {
         String conditionId = jdbcTemplate.queryForObject(
                 "SELECT condition_id FROM seat_restriction_case WHERE ticket_no = ?", String.class, ticket);
 
-        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ExecutorService pool = TestThreadPools.fixed("restriction-sync", 2);
         CountDownLatch start = new CountDownLatch(1);
         try {
             Future<?> repairFuture = pool.submit(() -> {

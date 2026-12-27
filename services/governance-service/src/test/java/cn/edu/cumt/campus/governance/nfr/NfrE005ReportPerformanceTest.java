@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -30,11 +32,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * NfrE005ReportPerformanceTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("TN-E-005 1000 条工单与健康事件报告导出 ≤10 秒验收")
 class NfrE005ReportPerformanceTest {
+
+    private static final Logger log = LoggerFactory.getLogger(NfrE005ReportPerformanceTest.class);
 
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final String REPORTS = "/api/v1/governance/reports";
@@ -42,14 +49,22 @@ class NfrE005ReportPerformanceTest {
     private static final long MAX_REPORT_MS = 10_000L;
     private static final int ROUNDS = 5;
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    NfrE005ReportPerformanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -180,13 +195,14 @@ class NfrE005ReportPerformanceTest {
         report.put("p95Ms", p95);
         report.put("maxMs", max);
         report.put("passed", max <= MAX_REPORT_MS);
-        report.put("environment", "Windows local host; Spring Boot test context; H2 in-memory (MODE=MySQL); JDK 21; fixed storage target/test-reports");
+        report.put("environment", "Windows local host; Spring Boot test context; H2 in-memory (MODE=MySQL); JDK 21; " +
+                "fixed storage target/test-reports");
         report.put("details", rounds);
         report.put("generatedAt", Instant.now().toString());
         Path dir = Path.of(System.getProperty("nfr.evidence.dir", "target/nfr-evidence"));
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-005.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-005 avgMs=" + avg + " p95Ms=" + p95 + " maxMs=" + max + " durations=" + durations);
+        log.info("TN-E-005 avgMs={} p95Ms={} maxMs={} durations={}", avg, p95, max, durations);
     }
 }
