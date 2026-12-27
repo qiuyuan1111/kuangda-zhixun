@@ -1,8 +1,7 @@
 package cn.edu.cumt.seatmap.agent;
 
 import cn.edu.cumt.seatmap.SeatMapAuthProperties;
-import cn.edu.cumt.seatmap.application.DetailPage.Room;
-import cn.edu.cumt.seatmap.application.DetailSnapshotReader.Resources;
+import cn.edu.cumt.seatmap.application.AgentSeatTools;
 import cn.edu.cumt.seatmap.domain.PublishedLayout;
 import cn.edu.cumt.seatmap.domain.PublishedLayout.Position;
 import cn.edu.cumt.seatmap.domain.RoomEligibility;
@@ -28,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 /** 仅在测试和本地演示内使用。模拟 A 的资格及布局，D 走真实 JDBC 读取和身份过滤器。 */
-public final class AgentFixture {
+public final class AgentFixture implements AgentSeatTools.Catalog {
     public static final Instant NOW = Instant.parse("2026-12-27T02:10:00Z");
     public static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
     public static final LocalDate DATE = LocalDate.parse("2026-12-27");
@@ -112,19 +111,36 @@ public final class AgentFixture {
     public Optional<RoomEligibility> eligibility(RoomSlot query, UUID traceId) {
         permits.incrementAndGet();
         if (!DATE.equals(query.date()) || !List.of("S3", "S4", "3-4").contains(query.slot())
-                || !ROOMS.contains(query.roomId()) || "B4-C104".equals(query.roomId())) {
+                || !ROOMS.contains(query.roomId())) {
             return Optional.empty();
+        }
+        if ("B4-C104".equals(query.roomId())) {
+            return Optional.of(new RoomEligibility(query.roomId(), DATE, query.slot(), "3-4", "UNAVAILABLE",
+                    "CLOSED", "notice-demo", "rule-demo", OffsetDateTime.parse("2026-12-27T10:00:00+08:00"),
+                    OffsetDateTime.parse("2026-12-27T12:00:00+08:00")));
         }
         return Optional.of(new RoomEligibility(query.roomId(), DATE, query.slot(), "3-4", "AVAILABLE", null,
                 "notice-demo", "rule-demo", OffsetDateTime.parse("2026-12-27T10:00:00+08:00"),
                 OffsetDateTime.parse("2026-12-27T12:00:00+08:00")));
     }
 
-    public Resources catalog(RoomEligibility grant, UUID traceId) {
+    public AgentSeatTools.Resources lookupForAgent(RoomEligibility grant, UUID traceId) {
         catalogs.incrementAndGet();
         String roomId = grant.roomId();
-        var room = new Room(roomId.substring(0, 2), Character.digit(roomId.charAt(4), 10), roomId.substring(3));
-        return new Resources(room, false, roomId.equals("B3-B102") ? Optional.empty() : Optional.of(layout(roomId)));
+        String buildingId = roomId.substring(0, 2);
+        int floor = Character.digit(roomId.charAt(4), 10);
+        String roomNo = roomId.substring(3);
+        String buildingName = switch (buildingId) {
+            case "B1" -> "博学楼1号楼";
+            case "B2" -> "博学楼2号楼";
+            case "B3" -> "博学楼3号楼";
+            case "B4" -> "博学楼4号楼";
+            case "B5" -> "博学楼5号楼";
+            default -> buildingId;
+        };
+        var room = new AgentSeatTools.RoomInfo(buildingId, buildingName, floor, roomNo);
+        return new AgentSeatTools.Resources(room, false,
+                roomId.equals("B3-B102") ? Optional.empty() : Optional.of(layout(roomId)));
     }
 
     public static SeatMapBearerAuthFilter auth(String token) {

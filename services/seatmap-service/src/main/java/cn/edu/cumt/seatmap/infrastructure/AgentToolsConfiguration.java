@@ -2,7 +2,6 @@ package cn.edu.cumt.seatmap.infrastructure;
 
 import cn.edu.cumt.seatmap.api.AgentToolController;
 import cn.edu.cumt.seatmap.application.AgentSeatTools;
-import cn.edu.cumt.seatmap.application.DetailSnapshotReader;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -28,7 +27,7 @@ public class AgentToolsConfiguration {
     }
 
     @Bean
-    AgentSeatTools agentSeatTools(SeatMapQuery.EligibilityPort eligibility, DetailSnapshotReader.Catalog catalog,
+    AgentSeatTools agentSeatTools(SeatMapQuery.EligibilityPort eligibility, ResourceCatalog catalog,
                                   JdbcLayoutProjection projection, Clock clock) {
         return new AgentSeatTools(eligibility, catalog, projection::readExisting, clock);
     }

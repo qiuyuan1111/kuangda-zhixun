@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.Set;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -53,7 +54,8 @@ class AgentToolWiringTest {
     void actualServiceExposesOnlyProtectedToolsWhenEnabled() throws Exception {
         for (String tool : Set.of("availability", "context", "seat-map")) {
             mvc.perform(get(AgentFixture.ROOT + "B2-B204/" + tool + "?date=2026-12-27&slot=S3"))
-                    .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value(40101));
+                    .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value(40101))
+                    .andExpect(header().string("X-Reason-Code", "UNAUTHENTICATED"));
         }
     }
 
