@@ -105,7 +105,8 @@ public class AgentToolQueryUseCase {
                                            String status,
                                            int page,
                                            int pageSize) {
-        requireAllowedCaller();
+        AuthContext.Principal principal = requireAllowedCaller();
+        boolean isAdmin = principal.hasRole("RESOURCE_ADMIN");
         validatePaging(page, pageSize);
         if (from != null && to != null && from.isAfter(to)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "from 不能晚于 to");
@@ -117,6 +118,10 @@ public class AgentToolQueryUseCase {
         }
         if (!ALLOWED_NOTICE_STATUSES.contains(normalizedStatus)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的公告状态筛选: " + status);
+        }
+        if (!isAdmin && !"PUBLISHED".equals(normalizedStatus)) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "SERVICE_C 仅允许查询已发布公告（status=PUBLISHED）");
         }
 
         String filterBuilding = normalizeOptional(buildingId, 16, "buildingId");
@@ -151,7 +156,7 @@ public class AgentToolQueryUseCase {
             if (filterRoom != null && !matchesRoom(notice, rows, filterRoom, filterClassroom)) {
                 continue;
             }
-            itemsAll.add(toNoticeSummaryItem(notice, rows, pairToSlots));
+            itemsAll.add(toNoticeSummaryItem(notice, rows, pairToSlots, isAdmin));
         }
 
         return paginate(itemsAll, page, pageSize);
@@ -162,14 +167,18 @@ public class AgentToolQueryUseCase {
      */
     @Transactional(readOnly = true)
     public Map<String, Object> getNoticeDetail(String noticeId) {
-        requireAllowedCaller();
+        AuthContext.Principal principal = requireAllowedCaller();
+        boolean isAdmin = principal.hasRole("RESOURCE_ADMIN");
         String normalizedId = normalizeRequired(noticeId, 36, "noticeId");
         NoticeEntity notice = noticeRepository.findByNoticeId(normalizedId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "公告清单不存在: " + normalizedId));
+        if (!isAdmin && !"PUBLISHED".equals(notice.getStatus())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "SERVICE_C 仅允许查看已发布公告详情");
+        }
         List<NoticeDetailEntity> rows = detailRepository.findByNoticeIdOrderByRowNoAsc(notice.getNoticeId());
         Map<String, List<String>> pairToSlots = buildPairToSlots(parseSlotMapping());
 
-        Map<String, Object> result = toNoticeSummaryItem(notice, rows, pairToSlots);
+        Map<String, Object> result = toNoticeSummaryItem(notice, rows, pairToSlots, isAdmin);
         result.put("abnormalSummary", buildAbnormalSummary(notice, rows, pairToSlots));
         return result;
     }
@@ -264,7 +273,8 @@ public class AgentToolQueryUseCase {
 
     private Map<String, Object> toNoticeSummaryItem(NoticeEntity notice,
                                                     List<NoticeDetailEntity> rows,
-                                                    Map<String, List<String>> pairToSlots) {
+                                                    Map<String, List<String>> pairToSlots,
+                                                    boolean isAdmin) {
         List<String> roomIds = rows.stream()
                 .filter(AgentToolQueryUseCase::isEffectiveRow)
                 .map(NoticeDetailEntity::getMatchedRoomId)
@@ -282,12 +292,20 @@ public class AgentToolQueryUseCase {
         String periodPair = notice.getPeriodPair();
         List<String> slots = resolveSlots(periodPair, pairToSlots);
         boolean isPublishedLike = "PUBLISHED".equals(notice.getStatus()) || "ARCHIVED".equals(notice.getStatus());
+        String reason;
+        if (isAdmin) {
+            reason = (notice.getReviewRemark() != null && !notice.getReviewRemark().isBlank())
+                    ? notice.getReviewRemark()
+                    : (notice.isZeroEmptyList() ? "本时段无开放空教室（0间空表）" : null);
+        } else {
+            reason = notice.isZeroEmptyList() ? "本时段无开放空教室（0间空表）" : null;
+        }
 
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("noticeId", notice.getNoticeId());
         item.put("noticeType", notice.getSourceType());
         item.put("title", buildNoticeTitle(notice));
-        item.put("reason", notice.getReviewRemark());
+        item.put("reason", reason);
         item.put("date", notice.getTargetDate().toString());
         item.put("validFrom", formatInstant(notice.getValidFrom()));
         item.put("validTo", formatInstant(notice.getValidTo()));
@@ -333,6 +351,9 @@ public class AgentToolQueryUseCase {
                 String displayRoomId = row.getMatchedRoomId() != null && !row.getMatchedRoomId().isBlank()
                         ? row.getMatchedRoomId()
                         : (row.getRawVenueName() != null ? row.getRawVenueName() : "");
+                if (displayRoomId.length() > 64) {
+                    displayRoomId = displayRoomId.substring(0, 64);
+                }
 
                 Map<String, Object> diffItem = new LinkedHashMap<>();
                 diffItem.put("roomId", displayRoomId);
@@ -381,17 +402,16 @@ public class AgentToolQueryUseCase {
         item.put("sourceType", sourceType);
         item.put("triggerMode", task.getTriggerMode());
         item.put("roundId", task.getRoundId());
-        item.put("date", task.getTargetDate().toString());
+        item.put("targetDate", task.getTargetDate().toString());
         item.put("buildingId", task.getBuildingId());
         item.put("venueCategory", task.getVenueCategory());
         item.put("periodPair", task.getPeriodPair());
-        item.put("status", task.getStage());
+        item.put("stage", task.getStage());
         item.put("fallbackStrategy", task.getFallbackStrategy());
         item.put("fetchAttemptCount", task.getFetchAttemptCount());
         item.put("uploadAttemptCount", task.getUploadAttemptCount());
         item.put("scheduledAt", formatInstant(task.getScheduledAt()));
         item.put("lastRunAt", formatInstant(lastRunAt));
-        item.put("nextRunAt", null);
         item.put("lastSuccessAt", succeeded ? formatInstant(task.getUploadFinishedAt()) : null);
         item.put("lastErrorCode", task.getLastErrorCode());
         return item;
@@ -458,9 +478,9 @@ public class AgentToolQueryUseCase {
         }
         if (bandCount == 3) {
             return switch (index) {
-                case 0 -> new String[]{"W", "左区（墙/走廊侧）"};
+                case 0 -> new String[]{"W", "左区"};
                 case 1 -> new String[]{"M", "中区"};
-                default -> new String[]{"R", "右区（窗侧）"};
+                default -> new String[]{"R", "右区"};
             };
         }
         return new String[]{"Z" + (index + 1), "分区" + (index + 1)};
@@ -611,11 +631,12 @@ public class AgentToolQueryUseCase {
         return resp;
     }
 
-    private static void requireAllowedCaller() {
+    private static AuthContext.Principal requireAllowedCaller() {
         AuthContext.Principal principal = AuthContext.get();
         if (principal == null || !principal.hasAnyRole(ALLOWED_ROLES)) {
             throw new BizException(ErrorCode.FORBIDDEN, "仅 SERVICE_C 与 RESOURCE_ADMIN 可调用 Agent 只读工具接口");
         }
+        return principal;
     }
 
     private static void validatePaging(int page, int pageSize) {
