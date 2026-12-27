@@ -38,7 +38,8 @@ public class DeterministicIntentParser implements IntentParserPort {
     private static final Pattern SLOT_RANGE = Pattern.compile("(\\d{1,2})\\s*[-~至到]\\s*(\\d{1,2})\\s*节");
     private static final Pattern SLOT_VAGUE = Pattern.compile("上午|下午|晚上|早上|中午|傍晚|夜里");
     private static final Pattern UNKNOWN_BUILDING = Pattern.compile(
-            "教(?:学楼)?\\s*[0-9一二三四五六七八九十]+|[0-9一二三四五六七八九十]+教(?![学])");
+            "教(?:学楼)?\\s*[0-9一二三四五六七八九十]+|[0-9一二三四五六七八九十]+教(?![学])"
+                    + "|博\\s*[0-9一二三四五六七八九十]+(?![学])");
     private static final Pattern MIN_FREE_AT_LEAST = Pattern.compile(
             "(?:至少|不少于|不小于|最少|最低|超过|多于)\\s*(\\d+|[一二两三四五六七八九十]+)\\s*个?\\s*(?:可推荐)?(?:空座|空位|座位|位置)?");
     private static final Pattern MIN_FREE_COUNT = Pattern.compile(
@@ -51,7 +52,7 @@ public class DeterministicIntentParser implements IntentParserPort {
             "空一点|空一些|人少一点|人少一些|人少|宽敞|不要太满|几个空座|几个座位|十几个|几十个|一些空座");
     private static final Pattern TIME_PATTERN = Pattern.compile(
             "(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*点\\s*(半|\\d{1,2})?\\s*分?)");
-    private static final Pattern ARRIVE_CUE = Pattern.compile("前|之前|以前|到|到达|赶到|抵达|期望到达");
+    private static final Pattern ARRIVE_CUE = Pattern.compile("前|之前|以前|到|到达|赶到|抵达|期望到达|去|前往|过去");
     private static final Pattern ARRIVE_VAGUE = Pattern.compile("一会儿|待会|等会|不久|马上");
     private static final Pattern SAME_BUILDING = Pattern.compile(
             "只(?:在|要|考虑)?本楼|仅在?本楼|不跨楼|不要跨楼|限本楼|同楼|本楼内|不出本楼|只要这栋楼|别跨楼");
@@ -71,11 +72,14 @@ public class DeterministicIntentParser implements IntentParserPort {
 
         LocalDate date = parseDate(text, context.today(), ambiguous, invalid);
         String slot = parseSlot(text, ambiguous, invalid);
-        String building = parseBuilding(text, context.buildings(), ambiguous, invalid);
-        Integer minFree = parseMinFree(text, ambiguous, invalid);
-
         List<BuildingBrief> buildings = context.buildings() == null ? List.of() : context.buildings();
         String startPlace = parseStartPlace(text, buildings, ambiguous);
+        // 目标楼只从“去除起点短语后的剩余文本”里解析：避免把起点当目的地，
+        // 也避免起点与目的地为同一栋楼时被跳过，或带起点的未知目标（如“去博六”）被静默丢弃。
+        String destinationText = stripStartPhrases(text, buildings);
+        String building = parseBuilding(destinationText, buildings, ambiguous, invalid);
+        Integer minFree = parseMinFree(text, ambiguous, invalid);
+
         OffsetDateTime arriveAt = parseArriveAt(text, date, context, ambiguous, invalid);
         Boolean sameBuildingOnly = SAME_BUILDING.matcher(text).find() ? Boolean.TRUE : null;
         Integer walkLimit = parseWalkLimit(text, ambiguous, invalid);
@@ -176,15 +180,16 @@ public class DeterministicIntentParser implements IntentParserPort {
         }
     }
 
-    private String parseBuilding(String text, List<BuildingBrief> buildings,
+    private String parseBuilding(String destinationText, List<BuildingBrief> buildings,
                                  Set<SlotName> ambiguous, Set<SlotName> invalid) {
         Set<String> matched = new LinkedHashSet<>();
         if (buildings != null) {
             for (BuildingBrief b : buildings) {
-                if (b == null || b.buildingId() == null || b.buildingId().isBlank()) {
+                if (b == null || b.buildingId() == null || b.buildingId().isBlank()
+                        || !BuildingAliasResolver.isTeaching(b)) {
                     continue;
                 }
-                if (matchesBuildingText(text, b)) {
+                if (BuildingAliasResolver.matchesText(destinationText, b)) {
                     matched.add(b.buildingId());
                 }
             }
@@ -196,42 +201,36 @@ public class DeterministicIntentParser implements IntentParserPort {
         if (matched.size() == 1) {
             return matched.iterator().next();
         }
-        String withoutSlots = SLOT_TOKEN.matcher(text).replaceAll(" ");
+        String withoutSlots = SLOT_TOKEN.matcher(destinationText).replaceAll(" ");
         if (UNKNOWN_BUILDING.matcher(withoutSlots).find()) {
             invalid.add(SlotName.BUILDING);
         }
         return null;
     }
 
-    private boolean matchesBuildingText(String text, BuildingBrief b) {
-        String id = b.buildingId().trim();
-        Pattern idPattern = Pattern.compile("(?i)(?<![A-Za-z0-9])" + Pattern.quote(id) + "(?![A-Za-z0-9])");
-        if (idPattern.matcher(text).find()) {
-            return true;
+    /**
+     * 去除“从X(出发) / 我在X / X出发”等起点短语，只保留可能描述目的地的文本。
+     */
+    private String stripStartPhrases(String text, List<BuildingBrief> buildings) {
+        if (text == null || text.isEmpty() || buildings == null) {
+            return text == null ? "" : text;
         }
-        String name = b.buildingName() == null ? "" : b.buildingName().trim();
-        if (name.isEmpty()) {
-            return false;
-        }
-        for (String token : nameTokens(name)) {
-            if (text.contains(token)) {
-                return true;
+        String remaining = text;
+        for (BuildingBrief b : buildings) {
+            if (b == null || b.buildingId() == null || b.buildingId().isBlank()) {
+                continue;
+            }
+            for (String token : BuildingAliasResolver.tokens(b)) {
+                String quoted = Pattern.quote(token);
+                remaining = Pattern.compile(
+                        "(?:从|起点(?:是|为)?|出发地(?:是|为)?|我在|现在在|位于)\\s*['\"]?\\s*"
+                                + quoted + "(?:\\s*(?:出发|过去|走|前往))?", Pattern.CASE_INSENSITIVE)
+                        .matcher(remaining).replaceAll(" ");
+                remaining = Pattern.compile(quoted + "\\s*(?:出发|过去|走|前往)", Pattern.CASE_INSENSITIVE)
+                        .matcher(remaining).replaceAll(" ");
             }
         }
-        return false;
-    }
-
-    private Set<String> nameTokens(String name) {
-        Set<String> tokens = new LinkedHashSet<>();
-        tokens.add(name);
-        String t = name.replace("号楼", "").replace("号教学楼", "");
-        tokens.add(t);
-        String s = t.replace("学生公寓", "").replace("公寓", "").replace("食堂", "").replace("楼", "");
-        tokens.add(s);
-        String s2 = s.replaceAll("\\d+", "");
-        tokens.add(s2);
-        tokens.removeIf(x -> x == null || x.length() < 2);
-        return tokens;
+        return remaining;
     }
 
     private Integer parseMinFree(String text, Set<SlotName> ambiguous, Set<SlotName> invalid) {
@@ -305,15 +304,22 @@ public class DeterministicIntentParser implements IntentParserPort {
             if (b == null || b.buildingId() == null || b.buildingId().isBlank()) {
                 continue;
             }
-            for (String token : candidateTokens(b)) {
+            boolean matchedByCue = false;
+            for (String token : BuildingAliasResolver.tokens(b)) {
                 Pattern fromPattern = Pattern.compile(
                         "(?:从|起点(?:是|为)?|出发地(?:是|为)?|我在|现在在|位于)\\s*['\"]?\\s*"
                                 + Pattern.quote(token), Pattern.CASE_INSENSITIVE);
                 Pattern leavePattern = Pattern.compile(
                         Pattern.quote(token) + "\\s*(?:出发|过去|走|前往)", Pattern.CASE_INSENSITIVE);
                 if (fromPattern.matcher(text).find() || leavePattern.matcher(text).find()) {
-                    starts.add(b.buildingId());
+                    matchedByCue = true;
+                    break;
                 }
+            }
+            // 宿舍只做“某苑”级统称：学生写“梅一/梅二/梅苑/在梅附近”都按梅苑学生公寓起点，
+            // 不拆成独立楼栋；泛称“宿舍”不在 tokens 中，仍需澄清。
+            if (matchedByCue || (BuildingAliasResolver.isDorm(b) && BuildingAliasResolver.matchesText(text, b))) {
+                starts.add(b.buildingId());
             }
         }
         if (starts.size() > 1) {
@@ -321,16 +327,6 @@ public class DeterministicIntentParser implements IntentParserPort {
             return null;
         }
         return starts.isEmpty() ? null : starts.iterator().next();
-    }
-
-    private Set<String> candidateTokens(BuildingBrief b) {
-        Set<String> tokens = new LinkedHashSet<>();
-        tokens.add(b.buildingId().trim());
-        String name = b.buildingName() == null ? "" : b.buildingName().trim();
-        if (!name.isEmpty()) {
-            tokens.addAll(nameTokens(name));
-        }
-        return tokens;
     }
 
     private OffsetDateTime parseArriveAt(String text, LocalDate date, AgentParseContext context,
