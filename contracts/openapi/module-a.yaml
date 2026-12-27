@@ -3935,6 +3935,940 @@ paths:
       x-allowed-principals:
       - RESOURCE_ADMIN
       x-review-status: 已批准并冻结（V0.2）
+  /api/v1/resource/agent-tools/notices:
+    get:
+      operationId: A_API_25_agentToolListNotices
+      tags:
+      - Agent 只读工具接口（方案 A）
+      summary: A-API-25 Agent 只读工具：公告查询
+      description: 仅允许 SERVICE_C 与 RESOURCE_ADMIN 调用，严格只读零写入。默认仅返回 status=PUBLISHED 的已发布公告，支持按日期/范围、节次/双节段、楼栋、教室、场地类别与状态过滤。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: date
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: slot
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 16
+      - name: periodPair
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 16
+      - name: buildingId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 16
+      - name: roomId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+      - name: venueCategory
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - PUBLISHED
+          - PENDING_REVIEW
+          - REJECTED
+          - ARCHIVED
+          - ALL
+          default: PUBLISHED
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - $ref: '#/components/parameters/XTraceId'
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            noticeId:
+                              type: string
+                              maxLength: 36
+                            noticeType:
+                              type: string
+                              enum:
+                              - ACADEMIC_EXCEL
+                              - WECHAT_IMAGE
+                            title:
+                              type: string
+                              maxLength: 160
+                            reason:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 512
+                            date:
+                              type: string
+                              format: date
+                            validFrom:
+                              type: string
+                              format: date-time
+                            validTo:
+                              type: string
+                              format: date-time
+                            scope:
+                              type: object
+                              properties:
+                                campus:
+                                  type: string
+                                  maxLength: 32
+                                buildingId:
+                                  type: string
+                                  maxLength: 16
+                                venueCategory:
+                                  type: string
+                                  maxLength: 32
+                                roomIds:
+                                  type: array
+                                  items:
+                                    type: string
+                                    maxLength: 64
+                              required:
+                              - campus
+                              - buildingId
+                              - venueCategory
+                              - roomIds
+                              additionalProperties: false
+                            periodPairs:
+                              type: array
+                              items:
+                                type: string
+                                maxLength: 16
+                            slots:
+                              type: array
+                              items:
+                                type: string
+                                maxLength: 16
+                            status:
+                              type: string
+                              enum:
+                              - PENDING_REVIEW
+                              - PUBLISHED
+                              - REJECTED
+                              - ARCHIVED
+                            noticeVersion:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 36
+                            isZeroEmptyList:
+                              type: boolean
+                            publishedAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            updatedAt:
+                              type: string
+                              format: date-time
+                          required:
+                          - noticeId
+                          - noticeType
+                          - title
+                          - reason
+                          - date
+                          - validFrom
+                          - validTo
+                          - scope
+                          - periodPairs
+                          - slots
+                          - status
+                          - noticeVersion
+                          - isZeroEmptyList
+                          - publishedAt
+                          - updatedAt
+                          additionalProperties: false
+                      page:
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/parameters/XTraceId'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-25
+      x-db-tables:
+      - notice
+      - notice_detail
+      - classroom
+      - opening_rule
+      x-allowed-principals:
+      - SERVICE_C
+      - RESOURCE_ADMIN
+      x-review-status: 待评审（方案 A 新增）
+  /api/v1/resource/agent-tools/notices/{noticeId}:
+    get:
+      operationId: A_API_26_agentToolGetNoticeDetail
+      tags:
+      - Agent 只读工具接口（方案 A）
+      summary: A-API-26 Agent 只读工具：公告详情与结构化异常摘要
+      description: 仅允许 SERVICE_C 与 RESOURCE_ADMIN 调用，严格只读零写入。返回公告详情及结构化 abnormalSummary（异常类型、影响时段、容量差方向与数值），供 C 模板直接引用，不自行推算。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: noticeId
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 36
+      - $ref: '#/components/parameters/XTraceId'
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      noticeId:
+                        type: string
+                        maxLength: 36
+                      noticeType:
+                        type: string
+                        enum:
+                        - ACADEMIC_EXCEL
+                        - WECHAT_IMAGE
+                      title:
+                        type: string
+                        maxLength: 160
+                      reason:
+                        type:
+                        - string
+                        - 'null'
+                        maxLength: 512
+                      date:
+                        type: string
+                        format: date
+                      validFrom:
+                        type: string
+                        format: date-time
+                      validTo:
+                        type: string
+                        format: date-time
+                      scope:
+                        type: object
+                        properties:
+                          campus:
+                            type: string
+                            maxLength: 32
+                          buildingId:
+                            type: string
+                            maxLength: 16
+                          venueCategory:
+                            type: string
+                            maxLength: 32
+                          roomIds:
+                            type: array
+                            items:
+                              type: string
+                              maxLength: 64
+                        required:
+                        - campus
+                        - buildingId
+                        - venueCategory
+                        - roomIds
+                        additionalProperties: false
+                      periodPairs:
+                        type: array
+                        items:
+                          type: string
+                          maxLength: 16
+                      slots:
+                        type: array
+                        items:
+                          type: string
+                          maxLength: 16
+                      status:
+                        type: string
+                        enum:
+                        - PENDING_REVIEW
+                        - PUBLISHED
+                        - REJECTED
+                        - ARCHIVED
+                      noticeVersion:
+                        type:
+                        - string
+                        - 'null'
+                        maxLength: 36
+                      isZeroEmptyList:
+                        type: boolean
+                      publishedAt:
+                        type:
+                        - string
+                        - 'null'
+                        format: date-time
+                      updatedAt:
+                        type: string
+                        format: date-time
+                      abnormalSummary:
+                        type: object
+                        properties:
+                          hasAbnormal:
+                            type: boolean
+                          unresolvedErrorCount:
+                            type: integer
+                            minimum: 0
+                          errorTypes:
+                            type: array
+                            items:
+                              type: string
+                              maxLength: 32
+                          errorItems:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                rowNo:
+                                  type: integer
+                                  minimum: 1
+                                rawVenueName:
+                                  type:
+                                  - string
+                                  - 'null'
+                                  maxLength: 128
+                                errorField:
+                                  type:
+                                  - string
+                                  - 'null'
+                                  maxLength: 32
+                                errorReason:
+                                  type:
+                                  - string
+                                  - 'null'
+                                  maxLength: 255
+                              required:
+                              - rowNo
+                              - rawVenueName
+                              - errorField
+                              - errorReason
+                              additionalProperties: false
+                          affectedDate:
+                            type: string
+                            format: date
+                          affectedPeriodPair:
+                            type: string
+                            maxLength: 16
+                          affectedSlots:
+                            type: array
+                            items:
+                              type: string
+                              maxLength: 16
+                          capacityDiffCount:
+                            type: integer
+                            minimum: 0
+                          capacityDiffItems:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                roomId:
+                                  type: string
+                                  maxLength: 64
+                                academicSeatCount:
+                                  type:
+                                  - integer
+                                  - 'null'
+                                  minimum: 0
+                                layoutCapacity:
+                                  type:
+                                  - integer
+                                  - 'null'
+                                  minimum: 0
+                                delta:
+                                  type: integer
+                                direction:
+                                  type: string
+                                  enum:
+                                  - ACADEMIC_HIGHER
+                                  - LAYOUT_HIGHER
+                                  - EQUAL
+                              required:
+                              - roomId
+                              - academicSeatCount
+                              - layoutCapacity
+                              - delta
+                              - direction
+                              additionalProperties: false
+                          diffSummary:
+                            anyOf:
+                            - type: object
+                              properties:
+                                added:
+                                  type: integer
+                                  minimum: 0
+                                removed:
+                                  type: integer
+                                  minimum: 0
+                                seatCountChanged:
+                                  type: integer
+                                  minimum: 0
+                                becameZero:
+                                  type: boolean
+                              required:
+                              - added
+                              - removed
+                              - seatCountChanged
+                              - becameZero
+                              additionalProperties: false
+                            - type: 'null'
+                          totalRowCount:
+                            type: integer
+                            minimum: 0
+                          validRowCount:
+                            type: integer
+                            minimum: 0
+                          isZeroEmptyList:
+                            type: boolean
+                        required:
+                        - hasAbnormal
+                        - unresolvedErrorCount
+                        - errorTypes
+                        - errorItems
+                        - affectedDate
+                        - affectedPeriodPair
+                        - affectedSlots
+                        - capacityDiffCount
+                        - capacityDiffItems
+                        - diffSummary
+                        - totalRowCount
+                        - validRowCount
+                        - isZeroEmptyList
+                        additionalProperties: false
+                    required:
+                    - noticeId
+                    - noticeType
+                    - title
+                    - reason
+                    - date
+                    - validFrom
+                    - validTo
+                    - scope
+                    - periodPairs
+                    - slots
+                    - status
+                    - noticeVersion
+                    - isZeroEmptyList
+                    - publishedAt
+                    - updatedAt
+                    - abnormalSummary
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/parameters/XTraceId'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-26
+      x-db-tables:
+      - notice
+      - notice_detail
+      - opening_rule
+      x-allowed-principals:
+      - SERVICE_C
+      - RESOURCE_ADMIN
+      x-review-status: 待评审（方案 A 新增）
+  /api/v1/resource/agent-tools/rooms/{roomId}/layout-summary:
+    get:
+      operationId: A_API_27_agentToolGetRoomLayoutSummary
+      tags:
+      - Agent 只读工具接口（方案 A）
+      summary: A-API-27 Agent 只读工具：教室布局无 posId 摘要
+      description: 仅允许 SERVICE_C 与 RESOURCE_ADMIN 调用，严格只读零写入。返回 roomId、layoutVersion、网格行列、总座位数、过道列与分区统计，严禁返回 posId 或座位级标识（BR-A-004
+        / TN-A-005）。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roomId
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+      - $ref: '#/components/parameters/XTraceId'
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    description: 脱敏布局摘要：严禁包含 posId 或任何座位级内部编号（BR-A-004 / TN-A-005）。
+                    properties:
+                      roomId:
+                        type: string
+                        maxLength: 64
+                      layoutVersion:
+                        type: integer
+                        minimum: 1
+                      status:
+                        type: string
+                        enum:
+                        - PUBLISHED
+                      updatedAt:
+                        type: string
+                        format: date-time
+                      publishedAt:
+                        type:
+                        - string
+                        - 'null'
+                        format: date-time
+                      changeSummary:
+                        type:
+                        - string
+                        - 'null'
+                        maxLength: 255
+                      grid:
+                        type: object
+                        properties:
+                          rows:
+                            type: integer
+                            minimum: 1
+                          cols:
+                            type: integer
+                            minimum: 1
+                        required:
+                        - rows
+                        - cols
+                        additionalProperties: false
+                      totalSeats:
+                        type: integer
+                        minimum: 1
+                      aisleCols:
+                        type: array
+                        items:
+                          type: integer
+                          minimum: 1
+                      zones:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            zoneCode:
+                              type: string
+                              maxLength: 16
+                            zoneName:
+                              type: string
+                              maxLength: 64
+                            totalSeats:
+                              type: integer
+                              minimum: 1
+                            minRow:
+                              type: integer
+                              minimum: 1
+                            maxRow:
+                              type: integer
+                              minimum: 1
+                            minCol:
+                              type: integer
+                              minimum: 1
+                            maxCol:
+                              type: integer
+                              minimum: 1
+                          required:
+                          - zoneCode
+                          - zoneName
+                          - totalSeats
+                          - minRow
+                          - maxRow
+                          - minCol
+                          - maxCol
+                          additionalProperties: false
+                    required:
+                    - roomId
+                    - layoutVersion
+                    - status
+                    - updatedAt
+                    - publishedAt
+                    - changeSummary
+                    - grid
+                    - totalSeats
+                    - aisleCols
+                    - zones
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/parameters/XTraceId'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-27
+      x-db-tables:
+      - classroom
+      - seat_layout
+      - seat_position
+      x-allowed-principals:
+      - SERVICE_C
+      - RESOURCE_ADMIN
+      x-review-status: 待评审（方案 A 新增）
+  /api/v1/resource/agent-tools/collection-tasks:
+    get:
+      operationId: A_API_28_agentToolListCollectionTasks
+      tags:
+      - Agent 只读工具接口（方案 A）
+      summary: A-API-28 Agent 只读工具：采集任务只读查询
+      description: 仅允许 SERVICE_C 与 RESOURCE_ADMIN 调用，严格只读零写入。面向运维/管理视角，不含个人信息或 uploadIdempotencyKey。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: roundId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+      - name: date
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+      - name: buildingId
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 16
+      - name: stage
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - REGISTERED
+          - FETCHING
+          - FETCH_RETRYING
+          - FETCH_FAILED
+          - UPLOADING
+          - UPLOAD_FAILED
+          - UPLOADED
+          - PARSED
+      - name: sourceType
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - ACADEMIC_EXCEL
+          - WECHAT_IMAGE
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - $ref: '#/components/parameters/XTraceId'
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          description: 脱敏采集任务摘要：不含任何个人信息或 uploadIdempotencyKey。
+                          properties:
+                            taskId:
+                              type: string
+                              maxLength: 36
+                            taskName:
+                              type: string
+                              maxLength: 128
+                            sourceSystem:
+                              type: string
+                              enum:
+                              - ACADEMIC_JWXT
+                              - WECHAT_OFFICIAL_ACCOUNT
+                            sourceType:
+                              type: string
+                              enum:
+                              - ACADEMIC_EXCEL
+                              - WECHAT_IMAGE
+                            triggerMode:
+                              type: string
+                              enum:
+                              - SCHEDULED
+                              - MANUAL_TRIGGER
+                              - MANUAL_UPLOAD
+                            roundId:
+                              type: string
+                              maxLength: 32
+                            date:
+                              type: string
+                              format: date
+                            buildingId:
+                              type: string
+                              maxLength: 16
+                            venueCategory:
+                              type: string
+                              maxLength: 32
+                            periodPair:
+                              type: string
+                              maxLength: 16
+                            status:
+                              type: string
+                              enum:
+                              - REGISTERED
+                              - FETCHING
+                              - FETCH_RETRYING
+                              - FETCH_FAILED
+                              - UPLOADING
+                              - UPLOAD_FAILED
+                              - UPLOADED
+                              - PARSED
+                            fallbackStrategy:
+                              type: string
+                              enum:
+                              - NONE
+                              - REUSED_HISTORY
+                              - SOURCE_UNAVAILABLE
+                            fetchAttemptCount:
+                              type: integer
+                              minimum: 0
+                            uploadAttemptCount:
+                              type: integer
+                              minimum: 0
+                            scheduledAt:
+                              type: string
+                              format: date-time
+                            lastRunAt:
+                              type: string
+                              format: date-time
+                            nextRunAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            lastSuccessAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            lastErrorCode:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 32
+                          required:
+                          - taskId
+                          - taskName
+                          - sourceSystem
+                          - sourceType
+                          - triggerMode
+                          - roundId
+                          - date
+                          - buildingId
+                          - venueCategory
+                          - periodPair
+                          - status
+                          - fallbackStrategy
+                          - fetchAttemptCount
+                          - uploadAttemptCount
+                          - scheduledAt
+                          - lastRunAt
+                          - nextRunAt
+                          - lastSuccessAt
+                          - lastErrorCode
+                          additionalProperties: false
+                      page:
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/parameters/XTraceId'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-28
+      x-db-tables:
+      - collection_task
+      x-allowed-principals:
+      - SERVICE_C
+      - RESOURCE_ADMIN
+      x-review-status: 待评审（方案 A 新增）
 components:
   securitySchemes:
     bearerAuth:
