@@ -222,3 +222,7 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 权限与约束：仅 `SERVICE_C` 与 `GOVERNANCE_ADMIN` 可访问；`STUDENT`、`SERVICE_D`、`EXTERNAL` 等返回 403/40301，未认证返回 401/40101；所有工具只读，不修改工单、健康事件、报告任务、快照或私有存储。工具接口与既有管理端接口隔离，既有接口权限保持不变。
 
 验证：`AgentToolIntegrationTest` 覆盖 SERVICE_C/管理员只读访问、越权 401/403、报告范围自然语言解析及零写入断言；全量 `mvn test` 见 PR 证据。
+
+## 结题缺口补齐 Agent（EGCA，tools/gap_agent）
+
+模块 E 的结题验收辅助工具（Python 3.12，不参与 `mvn test`）：解析课程结业报告要求 docx、扫描工作区文档/仓库/证据，生成缺口台账与 Playbook 草稿，执行章节/引用/防造假/契约一致性自检，并受 L0-L3 人工门禁约束。详见 `tools/gap_agent/README.md`；验证方式：在 `tools/gap_agent/` 下执行 `python -m pytest tests -q`。
