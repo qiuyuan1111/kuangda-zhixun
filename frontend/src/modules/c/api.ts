@@ -129,9 +129,8 @@ export interface NearbyRoomItem {
   seatProbability: 'HIGH' | 'MEDIUM' | 'LOW' | 'INSUFFICIENT'
   horizon: string
   basis: string
-  priority: number
+  selectedCount: number
   sortRule: string
-  degradeReason?: string
 }
 
 export interface NearbyData {
@@ -146,13 +145,44 @@ export interface NearbyData {
   unavailableScopes: UnavailableScope[]
 }
 
+/** IF-C-02 candidates 事件：与 IF-C-01 RoomListData.items 同构的当前时刻候选。 */
+export interface AgentCandidatesData {
+  items: RoomItem[]
+  sortRule: string
+  unavailableScopes: UnavailableScope[]
+  generatedAt: string
+}
+
+/** IF-C-02 fallback.keep：已通过校验、可带入普通筛选表单的条件。 */
+export interface AgentFallbackKeep {
+  date?: string
+  slot?: string
+  building?: string
+  minFree?: number
+  startPlace?: string
+  arriveAt?: string
+  sameBuildingOnly?: boolean
+  walkLimit?: number
+}
+
+export type AgentFallbackReason =
+  | 'LLM_TIMEOUT'
+  | 'LLM_UNAVAILABLE'
+  | 'PARSE_FAILED'
+  | 'CLARIFY_EXCEEDED'
+  | 'NO_VALID_DATA'
+
 export type AgentChatEvent =
   | { event: 'session'; data: { anonymousSessionId: string; traceId: string } }
   | { event: 'delta'; data: { text: string } }
   | { event: 'clarify'; data: { round: number; missingSlots: string[]; question: string } }
+  | { event: 'candidates'; data: AgentCandidatesData }
   | { event: 'tide'; data: NearbyData }
-  | { event: 'fallback'; data: { reason: string; message: string } }
-  | { event: 'rejected'; data: { code: string; message: string } }
+  | {
+      event: 'fallback'
+      data: { reason: AgentFallbackReason; message: string; keep: AgentFallbackKeep }
+    }
+  | { event: 'rejected'; data: { code: number; message: string } }
   | { event: 'done'; data: { anonymousSessionId: string; traceId: string } }
 
 export interface SseRecord {
@@ -195,6 +225,7 @@ function decodeAgentEvent(record: SseRecord): AgentChatEvent | null {
     case 'session':
     case 'delta':
     case 'clarify':
+    case 'candidates':
     case 'tide':
     case 'fallback':
     case 'rejected':

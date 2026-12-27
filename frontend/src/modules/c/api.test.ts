@@ -23,6 +23,7 @@ describe('C Agent SSE 与独立 API', () => {
       start(controller) {
         controller.enqueue(encoder.encode('event: session\ndata: {"anonymousSessionId":"s-1","traceId":"t-1"}\n\n'))
         controller.enqueue(encoder.encode('event: delta\ndata: {"text":"你好"}\n\n'))
+        controller.enqueue(encoder.encode('event: candidates\ndata: {"items":[{"roomId":"B2-203","building":"B2","floor":2,"roomNo":"203","eligibility":"AVAILABLE","noticeSlot":"S3","recommendableFree":6,"latestCaptureTime":"2026-12-27T10:00:00+08:00","stale":"FRESH","sortRule":"FREE_SEAT_DESC"}],"sortRule":"FREE_SEAT_DESC","unavailableScopes":[],"generatedAt":"2026-12-27T10:00:00+08:00"}\n\n'))
         controller.enqueue(encoder.encode('event: done\ndata: {"anonymousSessionId":"s-1","traceId":"t-1"}\n\n'))
         controller.close()
       },
@@ -33,9 +34,12 @@ describe('C Agent SSE 与独立 API', () => {
 
     await streamAgentChat('附近', 's-0', (event) => events.push(event))
 
-    expect(events.map((event) => event.event)).toEqual(['session', 'delta', 'done'])
+    expect(events.map((event) => event.event)).toEqual(['session', 'delta', 'candidates', 'done'])
     const session = events[0]!
     expect(session.event === 'session' && session.data.anonymousSessionId).toBe('s-1')
+    const candidates = events[2]!
+    expect(candidates.event === 'candidates' && candidates.data.items[0]?.roomNo).toBe('203')
+    expect(candidates.event === 'candidates' && candidates.data.sortRule).toBe('FREE_SEAT_DESC')
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/v1/search/agent/chat')
     expect(JSON.parse(init.body)).toEqual({ message: '附近', anonymousSessionId: 's-0' })

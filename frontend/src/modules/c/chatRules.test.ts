@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import routes from './router'
 import {
+  fallbackKeepSummary,
+  fallbackSearchPath,
   nearbySeatNowText,
   nearbySeatRangeText,
   seatProbabilityText,
@@ -18,5 +20,16 @@ describe('C 智能寻座对话规则', () => {
   it('新增 /chat 且保留 /search 学生路由', () => {
     expect(routes.map((route) => route.path)).toEqual(['/search', '/chat'])
     expect(routes.every((route) => route.meta?.roles?.includes('STUDENT'))).toBe(true)
+  })
+
+  it('fallback 的 keep 转为普通筛选预填参数，非法值不传递', () => {
+    expect(fallbackSearchPath({ date: '2026-12-28', slot: 'S3', building: 'B2', minFree: 2 })).toBe(
+      '/search?date=2026-12-28&slot=S3&building=B2&minFree=2',
+    )
+    expect(fallbackSearchPath({ date: 'bad', slot: 'S99', building: '  ', minFree: -1 })).toBe('/search')
+    expect(fallbackSearchPath(undefined)).toBe('/search')
+    expect(fallbackKeepSummary({ date: '2026-12-28', slot: 'S3', building: 'B2', minFree: 2 })).toBe(
+      '日期 2026-12-28、时段 S3、教学楼 B2、最少空座 2',
+    )
   })
 })
