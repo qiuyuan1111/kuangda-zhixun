@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RoomItem } from '@/modules/c/api'
 import { searchRooms } from '@/modules/c/api'
-import { buildingRooms, buildings, roomCardInfo, roomVacancies } from './boxue'
+import { buildingRooms, buildings, cardSlotLabel, roomCardInfo, roomVacancies } from './boxue'
 import routes from './router'
 
 vi.mock('@/modules/c/api', () => ({ searchRooms: vi.fn() }))
@@ -20,6 +20,13 @@ function page(item: RoomItem, page: number, total: number) {
 }
 
 describe('博学楼导览', () => {
+  it('卡片把节次编号转成易读时段，保留其他公告名称和缺失提示', () => {
+    expect(cardSlotLabel('S3-S4')).toBe('第 3–4 节')
+    expect(cardSlotLabel('11-12')).toBe('第 11–12 节')
+    expect(cardSlotLabel('晚自习')).toBe('晚自习')
+    expect(cardSlotLabel(null)).toBe('未提供')
+  })
+
   it('使用 A 台账中的五栋楼，导览及详情仅学生可访问，历史回放仅授权管理员可访问', () => {
     expect(buildings.map(b => [b.id, b.label])).toEqual([
       ['B1', '博一'], ['B2', '博二'], ['B3', '博三'], ['B4', '博四'], ['B5', '博五'],

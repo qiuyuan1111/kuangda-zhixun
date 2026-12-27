@@ -397,31 +397,37 @@ function back() {
 
 <template>
   <div class="d-screen">
-    <div class="split actions">
-      <button class="back" @click="back"><Glyph name="Back" :size="17"/>{{ fromMap ? '返回博学楼' : '返回寻座' }}</button>
-      <button class="btn compact" @click="startConnection"><Glyph name="Refresh" :size="16"/>刷新</button>
-    </div>
-    <div class="split topline">
-      <div>
-        <h1 v-if="detail" class="location">
-          <span aria-label="教学楼" :class="{ missing: !room?.building?.trim() }">{{ building }}</span>
-          <span aria-label="楼层" :class="{ missing: room?.floor == null }">{{ floorText(room?.floor) }}</span>
-          <span aria-label="房间号" :class="{ missing: !room?.roomNo?.trim() }">{{ locationText(room?.roomNo) }}</span>
-        </h1>
-        <h1 v-else>座位分布</h1>
-        <div class="context muted">
-          <span><Glyph name="Calendar" :size="16"/>{{ date }}　{{ slotText(slot) }}</span>
-          <span v-if="detail"><Glyph name="Clock" :size="16"/>公告时段 {{ locationText(detail.noticeSlot) }}</span>
-        </div>
+    <div class="room-heading">
+      <div class="split actions">
+        <button class="back" :aria-label="fromMap ? '返回博学楼' : '返回寻座'" @click="back">
+          <Glyph name="Back" :size="18"/><span>{{ fromMap ? '返回博学楼' : '返回寻座' }}</span>
+        </button>
+        <button class="btn compact" aria-label="刷新" @click="startConnection">
+          <Glyph name="Refresh" :size="17"/><span>刷新</span>
+        </button>
       </div>
-      <div class="context">
-        <span v-if="detail" class="source">
-          {{ source === 'SIMULATED' ? (hasLauncher ? '模拟视频 · 实拍联调' : '模拟视频') : source === 'LIVE' ? '实时监测' : '暂无观测' }}
-        </span>
-        <span class="muted capture" v-if="detail">采集 {{ clock(latestCaptureTime) }}</span>
-        <span class="chip" :class="{ warm: connection !== 'connected' }" role="status">
-          <i class="dot"/>{{ connectionLabel }}
-        </span>
+      <div class="split topline">
+        <div class="room-info">
+          <h1 v-if="detail" class="location">
+            <span aria-label="教学楼" :class="{ missing: !room?.building?.trim() }">{{ building }}</span>
+            <span aria-label="楼层" :class="{ missing: room?.floor == null }">{{ floorText(room?.floor) }}</span>
+            <span aria-label="房间号" :class="{ missing: !room?.roomNo?.trim() }">{{ locationText(room?.roomNo) }}</span>
+          </h1>
+          <h1 v-else>座位分布</h1>
+          <div class="context muted">
+            <span><Glyph name="Calendar" :size="16"/>{{ date }}　{{ slotText(slot) }}</span>
+            <span v-if="detail"><Glyph name="Clock" :size="16"/>公告时段 {{ locationText(detail.noticeSlot) }}</span>
+          </div>
+        </div>
+        <div class="context">
+          <span v-if="detail" class="source">
+            {{ source === 'SIMULATED' ? (hasLauncher ? '模拟视频 · 实拍联调' : '模拟视频') : source === 'LIVE' ? '实时监测' : '暂无观测' }}
+          </span>
+          <span class="muted capture" v-if="detail">采集 {{ clock(latestCaptureTime) }}</span>
+          <span class="chip" :class="{ warm: connection !== 'connected' }" role="status">
+            <i class="dot"/>{{ connectionLabel }}
+          </span>
+        </div>
       </div>
     </div>
     <p v-if="errorMessage || terminalMessage" role="alert" class="alert">{{ terminalMessage || errorMessage }}</p>
@@ -508,12 +514,30 @@ function back() {
   .active .back {font-size: 13px}
 }
 @media (max-width: 600px) {
-  .actions {margin-bottom: 10px}
-  .location {font-size: 20px; gap: 6px 10px}
-  .location span + span {padding-left: 10px}
+  .room-heading {display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center;
+    gap: 6px 3px; margin: -5px 0 10px}
+  .actions, .topline, .room-info {display: contents}
+  .actions button {padding: 0; width: 44px; background: white; color: var(--accent); border: 1px solid var(--line); border-radius: 10px}
+  .actions button span {display: none}
+  .actions .compact {grid-column: 3}
+  .room-info h1 {grid-area: 1 / 2; text-align: center; font-size: clamp(16px, 5vw, 20px)}
+  .location {justify-content: center; gap: 3px 9px}
+  .location span + span {padding-left: 9px}
+  .context {grid-column: 1 / -1; justify-content: center; gap: 4px 12px}
+  .context.muted {margin-top: 0}
+  .context .chip {padding: 4px 7px; gap: 4px}
+  .d-screen > .alert {font-size: 14px; padding: 8px 10px; margin-bottom: 10px}
+  .room-layout .map {padding: 10px}
   aside {grid-template-columns: minmax(0, 1fr)}
-  .context {gap: 6px 10px}
   .availability b {font-size: 20px}
   .map h2 span {margin-left: 3px}
+}
+@media (max-width: 360px) {
+  .location {column-gap: 5px}
+  .location span + span {padding-left: 5px}
+  .context {column-gap: 8px}
+  .context span {gap: 4px}
+  .context .source {font-size: 13px}
+  .map .split {gap: 5px}
 }
 </style>

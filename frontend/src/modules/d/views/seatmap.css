@@ -25,7 +25,15 @@ body:has(.d-screen) .mast .tabs {overflow-x: auto; scrollbar-width: none}
 .d-screen :is(select, input) {font-size: 16px}
 .d-screen .blank {line-height: 1.8}
 @media (max-width: 640px) {
+  /* 在 320px 视口中为非覆盖式滚动条留出空间，只有座位画布可横向滚动。 */
+  body:has(.d-screen) {min-width: 0}
+  body:has(.d-screen) .stage {padding-top: 12px}
+  body:has(.d-screen) .mast .bar {padding-top: 4px}
+  body:has(.d-screen) .mast .brand {min-height: 44px}
   .d-screen .padded {padding: 14px}
   .d-screen .muted {font-size: 13px}
-  body:has(.d-screen) .mast .tabs {gap: 20px}
+  body:has(.d-screen) .mast .tabs {margin-top: 0; gap: 24px}
+}
+@media (max-width: 340px) {
+  body:has(.d-screen) .wrap {width: calc(100% - 20px)}
 }

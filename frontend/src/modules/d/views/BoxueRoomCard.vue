@@ -4,7 +4,7 @@ import type { RoomItem } from '@/modules/c/api'
 import { rooms } from '@/studio/context'
 import Glyph from '@/studio/Glyph.vue'
 import { fetchSeatDetail } from '../api'
-import { roomCardInfo } from '../boxue'
+import { cardSlotLabel, roomCardInfo } from '../boxue'
 import { floorText, formatDateTime, locationText } from '../rules'
 
 const props = defineProps<{ room: RoomItem; date: string; slot: string; disabled: boolean }>()
@@ -47,7 +47,7 @@ onBeforeUnmount(() => {
     <div class="split">
       <h3>
         <b>{{ locationText(room.roomNo) }}</b>
-        <small>{{ floorText(room.floor) }} · {{ locationText(room.noticeSlot) }}</small>
+        <small>{{ floorText(room.floor) }} · {{ cardSlotLabel(room.noticeSlot) }}</small>
       </h3>
       <span class="chip" :class="{ gray: info.free === null, warm: room.stale === 'EXPIRED' }">
         <i class="dot"/>{{ info.status }}
@@ -104,10 +104,17 @@ h3 small, .numbers, .updated {font-size: 13px; font-weight: 400; color: var(--mu
 .foot button {background: none; color: var(--teal); padding: 0; font-size: 14px; font-weight: 600; gap: 4px}
 .foot button:disabled {background: none; color: var(--muted)}
 .foot button::after {content: ''; position: absolute; inset: 0; border-radius: 13px}
-@media (max-width: 420px) {
+@media (max-width: 680px) {
+  .room-card {padding: 11px 14px 1px; box-shadow: 0 2px 5px #173e3505}
+  .room-card .split {gap: 5px}
+  .numbers {margin: 4px 0 6px}
+  .foot {margin-top: 1px}
+  .foot button {gap: 6px}
+  .vacancy b {font-size: 26px}
+}
+@media (max-width: 360px) {
   .room-card {padding-inline: 11px}
-  .room-card .split {gap: 4px}
+  .room-card h3 {column-gap: 7px}
   .foot button {font-size: 13px}
-  .updated {font-size: 12px}
 }
 </style>

@@ -1,6 +1,7 @@
 import { searchRooms, type RoomItem } from '@/modules/c/api'
 import { isRecommendable } from '@/modules/c/rules'
 import { clock } from '@/studio/context'
+import { locationText } from './rules'
 
 // A 的楼栋编号。百分比相对南湖校区博学楼示意图，非测绘坐标。
 export const buildings = [
@@ -14,6 +15,11 @@ export const buildings = [
 export function roomVacancies(room: RoomItem): number | null {
   const count = room.recommendableFree
   return isRecommendable(room) && count !== null && Number.isInteger(count) && count >= 0 ? count : null
+}
+
+export function cardSlotLabel(slot?: string | null) {
+  const label = locationText(slot)
+  return label.replace(/^S?(\d{1,2})-S?(\d{1,2})$/, '第 $1–$2 节')
 }
 
 export function roomCardInfo(room: RoomItem, capacity?: number) {

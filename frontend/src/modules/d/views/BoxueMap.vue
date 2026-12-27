@@ -2,7 +2,7 @@
 import { buildingName } from '@/studio/context'
 import { buildings } from '../boxue'
 
-defineProps<{ selected: string }>()
+defineProps<{ selected: string; compact: boolean }>()
 defineEmits<{ enter: [id: string] }>()
 
 // 屋顶、道路、绿地共用一张俯视底图。楼栋按钮用百分比定位，避免 SVG 等比缩小时热区变小。
@@ -18,8 +18,8 @@ const groves = [
 </script>
 
 <template>
-  <div class="campus" role="group" aria-label="南湖校区博学楼俯视示意图">
-    <svg viewBox="0 0 760 686" aria-hidden="true" class="base">
+  <div class="campus" :class="{ compact }" role="group" aria-label="南湖校区博学楼选择">
+    <svg viewBox="0 0 760 686" preserveAspectRatio="none" aria-hidden="true" class="base">
       <defs>
         <g id="bx-trees">
           <circle r="13" fill="#b9dda9"/>
@@ -97,6 +97,7 @@ const groves = [
       </g>
     </svg>
     <div class="north" aria-hidden="true">北<svg viewBox="0 0 20 24"><path d="M10 1L19 23 10 18 1 23Z" fill="currentColor"/><path d="M10 1V18L19 23Z" fill="#88a69a"/></svg></div>
+    <small class="map-caption">校园示意图</small>
     <button v-for="b in buildings" :key="b.id" type="button" class="poi"
       :aria-label="'进入' + buildingName(b.id) + '（' + b.label + '）'"
       :aria-pressed="selected === b.id" :style="{ left: b.left + '%', top: b.top + '%' }"
@@ -114,6 +115,7 @@ const groves = [
 <style scoped>
 .campus {position: relative; isolation: isolate; overflow: hidden; border-radius: 12px; container-type: inline-size}
 .base {width: 100%; display: block}
+.map-caption {display: none}
 .places {font-weight: 600; font-size: 23px; fill: #436c49; stroke: #f3fbef; stroke-width: 6px; paint-order: stroke; stroke-linejoin: round}
 .north {position: absolute; top: 3%; left: 3%; display: grid; justify-items: center; padding: 3px 7px 6px; border-radius: 18px; background: #fffffff0; color: var(--ink); font-size: 12px; font-weight: 600; box-shadow: 0 1px 5px #1e503219}
 .north svg {width: 15px}
@@ -128,5 +130,23 @@ const groves = [
   .places {font-size: 27px}
   .north {font-size: 10px; padding: 2px 5px 4px}
   .north svg {width: 12px}
+}
+@media (max-width: 680px) {
+  .campus {border-radius: 14px; border: 1px solid #ccdfd4}
+  .base {aspect-ratio: 4 / 3}
+  .places text {transform-box: fill-box; transform-origin: center; transform: scaleY(1.2)}
+  .poi {height: 17%}
+  .poi span {font-size: 16px; padding: 5px 10px}
+  .map-caption {display: block; position: absolute; bottom: 0; right: 0; font-size: 11px;
+    color: #426054; padding: 2px 7px; border-radius: 8px 0 0; background: #ffffffdf}
+  .compact {display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; border: 0; border-radius: 0}
+  .compact .base, .compact .north, .compact .map-caption, .compact .poi svg {display: none}
+  .compact .poi {position: static; transform: none; width: 100%; height: auto; background: white;
+    border: 1px solid var(--line); border-radius: 9px; outline-offset: -3px}
+  .compact .poi[aria-pressed="true"] {border-color: var(--accent); background: var(--accent)}
+  .compact .poi span {padding: 0; border: 0; box-shadow: none; background: none; font-size: 15px}
+}
+@media (max-width: 360px) {
+  .poi span {font-size: 15px; padding-inline: 8px}
 }
 </style>

@@ -127,7 +127,7 @@ async function setZoom(value: number) {
         <svg viewBox="-10 -10 20 20" aria-hidden="true">
           <SeatIcon :icon="DISPLAY_STATE_META[state].icon"/>
         </svg>
-        {{ DISPLAY_STATE_META[state].label }} <b>{{ summary.counts[state] }}</b>
+        <span>{{ DISPLAY_STATE_META[state].label }}</span> <b>{{ summary.counts[state] }}</b>
       </button>
     </div>
     <div v-if="!replay && (summary.locked || summary.pending)" class="restrictions">
@@ -237,7 +237,19 @@ async function setZoom(value: number) {
   .overview {width: 52px}
   .controls button {padding: 0; font-size: 13px}
   .toolbar {gap: 3px}
-  .legend button {font-size: 12px; padding: 4px; gap: 3px}
-  .legend b {font-size: 14px}
+}
+@media (max-width: 600px) {
+  .legend {grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 8px 0; gap: 5px}
+  .legend button {display: grid; grid-template-columns: auto auto; justify-content: center;
+    gap: 1px 5px; padding: 6px 2px; font-size: 13px; line-height: 1.45}
+  .legend svg {width: 18px; height: 18px; color: var(--tone)}
+  .legend span {grid-column: 1 / -1; grid-row: 2}
+  .legend b {grid-area: 1 / 2; font-size: 16px; line-height: 1.25}
+  .plot {padding: 4px}
+  .toolbar {margin-bottom: 3px}
+}
+@media (max-width: 360px) {
+  .legend button {font-size: 12px; column-gap: 3px}
+  .legend b {font-size: 15px}
 }
 </style>
