@@ -11,8 +11,10 @@ import cn.edu.cumt.campus.search.domain.model.CalendarDay;
 import cn.edu.cumt.campus.search.domain.model.EligibilitySnapshot;
 import cn.edu.cumt.campus.search.domain.model.MonitorFrame;
 import cn.edu.cumt.campus.search.domain.model.NearbyBuilding;
+import cn.edu.cumt.campus.search.domain.model.NearbyQuery;
 import cn.edu.cumt.campus.search.domain.model.NearbyResult;
 import cn.edu.cumt.campus.search.domain.model.NearbyRoomItem;
+import cn.edu.cumt.campus.search.domain.model.TravelMode;
 import cn.edu.cumt.campus.search.domain.model.OpeningSlotMapping;
 import cn.edu.cumt.campus.search.domain.model.RestrictionItem;
 import cn.edu.cumt.campus.search.domain.model.RestrictionSnapshot;
@@ -39,6 +41,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -62,6 +65,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -461,6 +466,77 @@ class AgentChatAcceptanceTest {
     }
 
     /**
+     * TC-C-017（复审补充）：追问 ARRIVE_AT 时只回复“10:00”，按会话已确认的“明天”组合成明天 10:00 完成查询。
+     */
+    @Test
+    void tcC017_bareTimeReplyOnArriveAtClarifyUsesConfirmedDate() throws Exception {
+        SseStream first = chat("明天 S3 附近有空教室吗", "sess-tide-time-1", "tc-017-time-1");
+        assertEquals(List.of("session", "clarify", "done"), first.names());
+        assertEquals(1, first.event("clarify").data().get("round").asInt());
+        assertEquals(List.of("START_PLACE"),
+                toTextList(first.event("clarify").data().get("missingSlots")));
+
+        SseStream second = chat("梅苑", "sess-tide-time-1", "tc-017-time-2");
+        assertEquals(List.of("session", "clarify", "done"), second.names());
+        assertEquals(2, second.event("clarify").data().get("round").asInt());
+        assertEquals(List.of("ARRIVE_AT"),
+                toTextList(second.event("clarify").data().get("missingSlots")));
+
+        SseStream third = chat("10:00", "sess-tide-time-1", "tc-017-time-3");
+        assertEquals(List.of("session", "delta", "tide", "done"), third.names());
+        assertEquals("J1-305", third.event("tide").data().get("items").get(0).get("roomId").asText());
+        ArgumentCaptor<NearbyQuery> captor = ArgumentCaptor.forClass(NearbyQuery.class);
+        verify(nearbySearchService).query(captor.capture(), eq(TRACE_ID));
+        assertEquals("DORM-MEI", captor.getValue().fromBuilding());
+        assertEquals(TOMORROW.atTime(10, 0).atZone(BEIJING).toOffsetDateTime(), captor.getValue().arriveAt(),
+                "传给工具的是已确认日期（明天）10:00");
+    }
+
+    /**
+     * TC-C-017（复审补充）：首句说明的出行方式在澄清补充起点后仍沿用，不因只读最后一句而丢失。
+     */
+    @Test
+    void tcC017_walkTravelModePersistsAcrossClarify() throws Exception {
+        SseStream first = chat("我想步行去附近找空教室", "sess-tide-walk-1", "tc-017-walk-1");
+        assertEquals(List.of("session", "clarify", "done"), first.names());
+        assertEquals(List.of("START_PLACE"),
+                toTextList(first.event("clarify").data().get("missingSlots")));
+
+        SseStream second = chat("梅苑", "sess-tide-walk-1", "tc-017-walk-2");
+        assertEquals(List.of("session", "delta", "tide", "done"), second.names());
+        ArgumentCaptor<NearbyQuery> captor = ArgumentCaptor.forClass(NearbyQuery.class);
+        verify(nearbySearchService).query(captor.capture(), eq(TRACE_ID));
+        assertEquals("DORM-MEI", captor.getValue().fromBuilding());
+        assertEquals(TravelMode.WALK, captor.getValue().travelMode());
+    }
+
+    /**
+     * TC-C-017（复审补充）：带起点且目标楼未知时安全回退，不得静默丢掉目标楼去推荐另一栋楼。
+     */
+    @Test
+    void tcC017_unknownTargetWithStartFallsBackInsteadOfRecommendingOtherBuilding() throws Exception {
+        SseStream stream = chat("从梅一出发，去博六，附近有空教室吗？", null, "tc-017-unknown-1");
+        assertEquals(List.of("session", "fallback", "done"), stream.names());
+        JsonNode fallback = stream.event("fallback").data();
+        assertEquals("PARSE_FAILED", fallback.get("reason").asText());
+        assertEquals("DORM-MEI", fallback.get("keep").get("startPlace").asText());
+        verify(nearbySearchService, never()).query(any(), any());
+    }
+
+    /**
+     * TC-C-017（复审补充）：起点与目的地为同一栋楼时，目的地照常解析并只返回该楼候选。
+     */
+    @Test
+    void tcC017_targetSameAsStartStillNarrowsToThatBuilding() throws Exception {
+        SseStream stream = chat("从教1楼出发，去教1楼，附近有空教室吗？", null, "tc-017-same-1");
+        assertEquals(List.of("session", "delta", "tide", "done"), stream.names());
+        ArgumentCaptor<NearbyQuery> captor = ArgumentCaptor.forClass(NearbyQuery.class);
+        verify(nearbySearchService).query(captor.capture(), eq(TRACE_ID));
+        assertEquals("J1", captor.getValue().fromBuilding());
+        assertEquals("J1", stream.event("tide").data().get("targetBuildings").get(0).get("buildingId").asText());
+    }
+
+    /**
      * TC-C-017：同一句抽取四项潮汐槽位（起点、到达时刻、限本楼、步行上限）并安全回退，不编造距离/空座数值。
      */
     @Test
@@ -711,6 +787,7 @@ class AgentChatAcceptanceTest {
             listBuildingsCalls++;
             return List.of(
                     new BuildingBrief("D1", "宿舍1", "DORM"),
+                    new BuildingBrief("DORM-MEI", "梅苑学生公寓", "DORM"),
                     new BuildingBrief("J1", "教1楼", "TEACHING"),
                     new BuildingBrief("J2", "教2楼", "TEACHING"));
         }

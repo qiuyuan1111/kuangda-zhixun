@@ -100,6 +100,29 @@ class DeterministicIntentParserTest {
     }
 
     @Test
+    void startPhraseDoesNotSwallowDestinationOrUnknownTargetWithStart() {
+        AgentParseContext ctx = new AgentParseContext(context.today(), context.now(), List.of(
+                new BuildingBrief("DORM-MEI", "梅苑学生公寓", "DORM"),
+                new BuildingBrief("B1", "博学楼1号楼", "TEACHING"),
+                new BuildingBrief("B2", "博学楼2号楼", "TEACHING")));
+
+        // 带起点时的未知目标楼：不得因跳过未知校验而静默丢掉“去博六”
+        ParsedIntent unknown = parser.parse("从梅一出发，去博六，附近有空教室吗？", ctx);
+        assertEquals("DORM-MEI", unknown.startPlace());
+        assertNull(unknown.building());
+        assertTrue(unknown.invalidSlots().contains(SlotName.BUILDING));
+        assertTrue(unknown.ambiguousSlots().isEmpty());
+
+        // 起点与目的地为同一栋楼：目的地应照常解析，不得被起点排除逻辑吃掉
+        ParsedIntent sameBuilding = parser.parse("从博一出发，去博一，附近有空教室吗？", ctx);
+        assertEquals("B1", sameBuilding.startPlace());
+        assertEquals("B1", sameBuilding.building());
+        assertTrue(sameBuilding.invalidSlots().isEmpty());
+        assertTrue(sameBuilding.ambiguousSlots().isEmpty());
+        assertTrue(sameBuilding.tide());
+    }
+
+    @Test
     void afternoonAndEveningArrivalHoursAreConvertedTo24HourClock() {
         ParsedIntent afternoon = parser.parse("明天下午3点到教1楼", context);
         assertEquals(15, afternoon.arriveAt().getHour());

@@ -74,7 +74,10 @@ public class DeterministicIntentParser implements IntentParserPort {
         String slot = parseSlot(text, ambiguous, invalid);
         List<BuildingBrief> buildings = context.buildings() == null ? List.of() : context.buildings();
         String startPlace = parseStartPlace(text, buildings, ambiguous);
-        String building = parseBuilding(text, buildings, startPlace, ambiguous, invalid);
+        // 目标楼只从“去除起点短语后的剩余文本”里解析：避免把起点当目的地，
+        // 也避免起点与目的地为同一栋楼时被跳过，或带起点的未知目标（如“去博六”）被静默丢弃。
+        String destinationText = stripStartPhrases(text, buildings);
+        String building = parseBuilding(destinationText, buildings, ambiguous, invalid);
         Integer minFree = parseMinFree(text, ambiguous, invalid);
 
         OffsetDateTime arriveAt = parseArriveAt(text, date, context, ambiguous, invalid);
@@ -177,17 +180,16 @@ public class DeterministicIntentParser implements IntentParserPort {
         }
     }
 
-    private String parseBuilding(String text, List<BuildingBrief> buildings, String startPlace,
+    private String parseBuilding(String destinationText, List<BuildingBrief> buildings,
                                  Set<SlotName> ambiguous, Set<SlotName> invalid) {
         Set<String> matched = new LinkedHashSet<>();
         if (buildings != null) {
             for (BuildingBrief b : buildings) {
                 if (b == null || b.buildingId() == null || b.buildingId().isBlank()
-                        || b.buildingId().equals(startPlace)
                         || !BuildingAliasResolver.isTeaching(b)) {
                     continue;
                 }
-                if (BuildingAliasResolver.matchesText(text, b)) {
+                if (BuildingAliasResolver.matchesText(destinationText, b)) {
                     matched.add(b.buildingId());
                 }
             }
@@ -199,11 +201,36 @@ public class DeterministicIntentParser implements IntentParserPort {
         if (matched.size() == 1) {
             return matched.iterator().next();
         }
-        String withoutSlots = SLOT_TOKEN.matcher(text).replaceAll(" ");
-        if (startPlace == null && UNKNOWN_BUILDING.matcher(withoutSlots).find()) {
+        String withoutSlots = SLOT_TOKEN.matcher(destinationText).replaceAll(" ");
+        if (UNKNOWN_BUILDING.matcher(withoutSlots).find()) {
             invalid.add(SlotName.BUILDING);
         }
         return null;
+    }
+
+    /**
+     * 去除“从X(出发) / 我在X / X出发”等起点短语，只保留可能描述目的地的文本。
+     */
+    private String stripStartPhrases(String text, List<BuildingBrief> buildings) {
+        if (text == null || text.isEmpty() || buildings == null) {
+            return text == null ? "" : text;
+        }
+        String remaining = text;
+        for (BuildingBrief b : buildings) {
+            if (b == null || b.buildingId() == null || b.buildingId().isBlank()) {
+                continue;
+            }
+            for (String token : BuildingAliasResolver.tokens(b)) {
+                String quoted = Pattern.quote(token);
+                remaining = Pattern.compile(
+                        "(?:从|起点(?:是|为)?|出发地(?:是|为)?|我在|现在在|位于)\\s*['\"]?\\s*"
+                                + quoted + "(?:\\s*(?:出发|过去|走|前往))?", Pattern.CASE_INSENSITIVE)
+                        .matcher(remaining).replaceAll(" ");
+                remaining = Pattern.compile(quoted + "\\s*(?:出发|过去|走|前往)", Pattern.CASE_INSENSITIVE)
+                        .matcher(remaining).replaceAll(" ");
+            }
+        }
+        return remaining;
     }
 
     private Integer parseMinFree(String text, Set<SlotName> ambiguous, Set<SlotName> invalid) {

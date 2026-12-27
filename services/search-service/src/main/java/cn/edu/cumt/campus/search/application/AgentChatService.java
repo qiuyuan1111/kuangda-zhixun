@@ -65,6 +65,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * IF-C-02 流式自然语言寻座（FR-C-008 / FR-C-009 / FR-C-016）：
@@ -81,6 +83,11 @@ public class AgentChatService {
     private static final String ACTION_AGENT_SEARCH = "AGENT_SEARCH";
     private static final String ACTION_AGENT_FALLBACK = "AGENT_FALLBACK";
     private static final int GLOBAL_QPS_WINDOW_MS = 1000;
+    /** 等待 ARRIVE_AT 的澄清回复：可带 今天/明天/后天 + 时段词 + 时分，整句仅为时刻。 */
+    private static final Pattern BARE_TIME_REPLY = Pattern.compile(
+            "^(?:(今天|今日|明天|明日|后天)\\s*)?(上午|早上|早晨|中午|下午|傍晚|晚上|夜里|晚间)?\\s*"
+                    + "(\\d{1,2})\\s*(?:[:：]|点|时)\\s*(?:(\\d{1,2})\\s*分?|(半)分?)?"
+                    + "\\s*(?:到|到达|左右|整|吧)?$");
 
     private final IntentParserPort intentParser;
     private final ResourceQueryPort resourceQueryPort;
@@ -208,6 +215,7 @@ public class AgentChatService {
                 AgentSlots slots = state.slots().copy();
                 int round = state.clarifyRound();
                 boolean tide = state.tide();
+                TravelMode travelMode = state.travelMode();
 
                 List<BuildingBrief> buildings;
                 try {
@@ -222,6 +230,8 @@ public class AgentChatService {
 
                 LocalDate today = LocalDate.now(BEIJING);
                 OffsetDateTime now = OffsetDateTime.now(BEIJING);
+                // 本句解析前会话正在等待的槽位：仅 ARRIVE_AT 需要按“已确认日期 + 裸时分回复”兜底组合。
+                SlotName awaitingBeforeParse = firstMissing(slots, tide, today);
                 AgentParseContext context = new AgentParseContext(today, now, buildings);
                 ParsedIntent parsed;
                 Optional<ParsedIntent> cachedParse = parseCache.get(parseCacheKey(operatorId, today, command.message()));
@@ -246,9 +256,22 @@ public class AgentChatService {
 
                 applyParsed(slots, parsed);
                 tide = tide || parsed.tide();
+                TravelMode explicitMode = explicitTravelMode(command.message());
+                if (explicitMode != null) {
+                    travelMode = explicitMode;
+                } else if (travelMode == null && slots.value(SlotName.WALK_LIMIT, Integer.class) != null) {
+                    travelMode = TravelMode.WALK;
+                }
+                if (awaitingBeforeParse == SlotName.ARRIVE_AT && !slots.has(SlotName.ARRIVE_AT)) {
+                    OffsetDateTime bareArrival = parseBareArrivalReply(command.message(),
+                            slots.value(SlotName.DATE, LocalDate.class), today, now);
+                    if (bareArrival != null) {
+                        slots.put(SlotName.ARRIVE_AT, bareArrival);
+                    }
+                }
 
                 if (!parsed.invalidSlots().isEmpty()) {
-                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide, travelMode));
                     return fail(events, sessionCache, sessionKey, sessionId, traceId,
                             FallbackReason.PARSE_FAILED, "未能准确理解查询条件，已切换到普通筛选，请核对条件后重试。",
                             keep(slots));
@@ -256,30 +279,30 @@ public class AgentChatService {
 
                 String validationError = validateAgainstUpstream(slots, buildings, now, traceId);
                 if (validationError == ValidationError.DATE_OUT_OF_OPEN_WEEK) {
-                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide, travelMode));
                     return fail(events, sessionCache, sessionKey, sessionId, traceId,
                             FallbackReason.PARSE_FAILED, "查询日期不在开放周内，已切换到普通筛选，请重新选择日期。",
                             keep(slots));
                 }
                 if (validationError == ValidationError.BUILDING_UNKNOWN) {
-                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide, travelMode));
                     return fail(events, sessionCache, sessionKey, sessionId, traceId,
                             FallbackReason.PARSE_FAILED, "未找到该教学楼，已切换到普通筛选，请核对楼栋。",
                             keep(slots));
                 }
                 if (validationError == ValidationError.ARRIVE_AT_IN_PAST) {
-                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide, travelMode));
                     return fail(events, sessionCache, sessionKey, sessionId, traceId,
                             FallbackReason.PARSE_FAILED, "期望到达时刻已早于当前时间，已切换到普通筛选。",
                             keep(slots));
                 }
                 if (validationError == ValidationError.UPSTREAM_UNAVAILABLE) {
-                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide, travelMode));
                     return fail(events, sessionCache, sessionKey, sessionId, traceId,
                             FallbackReason.LLM_UNAVAILABLE, "暂时无法校验查询条件，已切换到普通筛选。", keep(slots));
                 }
                 if (!ValidationError.NONE.equals(validationError)) {
-                    sessionCache.put(sessionKey, new SessionState(slots, round, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, round, tide, travelMode));
                     return fail(events, sessionCache, sessionKey, sessionId, traceId,
                             FallbackReason.PARSE_FAILED, "未能准确理解查询条件，已切换到普通筛选，请核对条件后重试。",
                             keep(slots));
@@ -297,13 +320,13 @@ public class AgentChatService {
                     }
                     events.add(new AgentStreamEvent(AgentEventName.CLARIFY,
                             new AgentClarifyPayload(nextRound, List.of(missing), questionFor(missing))));
-                    sessionCache.put(sessionKey, new SessionState(slots, nextRound, tide));
+                    sessionCache.put(sessionKey, new SessionState(slots, nextRound, tide, travelMode));
                     events.add(done(sessionId, traceId));
                     return events;
                 }
 
                 if (tide) {
-                    return handleTide(events, slots, command.message(), sessionKey, sessionId, traceId);
+                    return handleTide(events, slots, travelMode, sessionKey, sessionId, traceId);
                 }
 
                 LocalDate date = slots.value(SlotName.DATE, LocalDate.class);
@@ -361,13 +384,13 @@ public class AgentChatService {
     }
 
     private List<AgentStreamEvent> handleTide(List<AgentStreamEvent> events, AgentSlots slots,
-                                               String originalMessage, String sessionKey,
+                                               TravelMode travelMode, String sessionKey,
                                                String sessionId, String traceId) {
         Integer walkLimit = slots.value(SlotName.WALK_LIMIT, Integer.class);
         NearbyQuery query = new NearbyQuery(
                 slots.stringValue(SlotName.START_PLACE),
                 slots.value(SlotName.ARRIVE_AT, OffsetDateTime.class),
-                inferTravelMode(originalMessage, walkLimit),
+                travelMode,
                 slots.value(SlotName.SAME_BUILDING_ONLY, Boolean.class) != null
                         && slots.value(SlotName.SAME_BUILDING_ONLY, Boolean.class),
                 sessionId);
@@ -404,15 +427,68 @@ public class AgentChatService {
         return events;
     }
 
-    private static TravelMode inferTravelMode(String message, Integer walkLimit) {
+    /**
+     * 仅识别当前句明确说出的出行方式；未提及返回 null，由会话状态沿用此前已确认的方式。
+     */
+    private static TravelMode explicitTravelMode(String message) {
         String text = message == null ? "" : message;
         if (containsAny(text, "骑行", "骑车", "单车", "自行车")) {
             return TravelMode.RIDE;
         }
-        if (containsAny(text, "步行", "走路") || walkLimit != null) {
+        if (containsAny(text, "步行", "走路")) {
             return TravelMode.WALK;
         }
         return null;
+    }
+
+    /**
+     * 会话正在等待 ARRIVE_AT 时，接受只回复时分（如“10:00”“10点半”“下午3点”，可带今天/明天/后天）的澄清；
+     * 日期取会话已确认的 DATE（缺省为今天）后再交给后续校验，避免因缺“到/去”提示词而反复追问直至超轮次。
+     */
+    private static OffsetDateTime parseBareArrivalReply(String message, LocalDate confirmedDate,
+                                                        LocalDate today, OffsetDateTime now) {
+        String text = message == null ? "" : message.trim();
+        Matcher m = BARE_TIME_REPLY.matcher(text);
+        if (!m.matches()) {
+            return null;
+        }
+        int hour;
+        int minute;
+        try {
+            hour = Integer.parseInt(m.group(3));
+            if (m.group(4) != null) {
+                minute = Integer.parseInt(m.group(4));
+            } else if ("半".equals(m.group(5))) {
+                minute = 30;
+            } else if (m.group(5) != null) {
+                minute = Integer.parseInt(m.group(5));
+            } else {
+                minute = 0;
+            }
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+        String period = m.group(2);
+        if (hour >= 1 && hour <= 11 && period != null
+                && (period.contains("下午") || period.contains("晚上") || period.contains("傍晚")
+                || period.contains("夜里") || period.contains("晚间"))) {
+            hour += 12;
+        }
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            return null;
+        }
+        LocalDate date = confirmedDate != null ? confirmedDate : today;
+        String dayWord = m.group(1);
+        if (dayWord != null) {
+            if (dayWord.startsWith("明天") || dayWord.startsWith("明日")) {
+                date = today.plusDays(1);
+            } else if (dayWord.startsWith("后天")) {
+                date = today.plusDays(2);
+            } else {
+                date = today;
+            }
+        }
+        return date.atTime(hour, minute).atZone(BEIJING).toOffsetDateTime();
     }
 
     private static boolean containsAny(String text, String... values) {
@@ -807,9 +883,9 @@ public class AgentChatService {
         return seconds <= 0 ? 0L : seconds * 1000L;
     }
 
-    private record SessionState(AgentSlots slots, int clarifyRound, boolean tide) {
+    private record SessionState(AgentSlots slots, int clarifyRound, boolean tide, TravelMode travelMode) {
         static SessionState empty() {
-            return new SessionState(new AgentSlots(), 0, false);
+            return new SessionState(new AgentSlots(), 0, false, null);
         }
     }
 

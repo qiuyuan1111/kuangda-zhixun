@@ -1056,6 +1056,68 @@ class AgentChatServiceTest {
                 FallbackReason.PARSE_FAILED, FallbackReason.PARSE_FAILED), reasons);
     }
 
+    @Test
+    void tideBareTimeReplyCombinesWithConfirmedFutureDate() {
+        when(intentParser.parse(eq("明天S3从J1出发，附近"), any()))
+                .thenReturn(tideIntent(TOMORROW, "S3", null, "J1", null, null));
+        when(intentParser.parse(eq("10:00"), any()))
+                .thenReturn(tideIntent(null, null, null, null, null, null));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 5, 2, "MATRIX")),
+                List.of(nearbyItem("J1-305", "J1", 4, null, null, "HIGH")), List.of()));
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("明天S3从J1出发，附近", "bare-time", "bare-time-1"), OPERATOR, TRACE);
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.CLARIFY, AgentEventName.DONE), names(first));
+        assertEquals(List.of(SlotName.ARRIVE_AT),
+                ((AgentClarifyPayload) first.get(1).payload()).missingSlots());
+
+        List<AgentStreamEvent> second = service.chat(
+                new AgentChatCommand("10:00", "bare-time", "bare-time-2"), OPERATOR, TRACE);
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.TIDE, AgentEventName.DONE), names(second));
+        verify(nearbySearchService).query(new NearbyQuery("J1",
+                TOMORROW.atTime(10, 0).atZone(BEIJING).toOffsetDateTime(), null, false, "bare-time"), TRACE);
+    }
+
+    @Test
+    void tideTravelModePersistsAcrossClarifyAndUpdatesWhenExplicitlyChanged() {
+        when(intentParser.parse(eq("我想步行去附近找空教室"), any()))
+                .thenReturn(tideIntent(null, null, null, null, null, null));
+        when(intentParser.parse(eq("还是骑车吧"), any()))
+                .thenReturn(tideIntent(null, null, null, null, null, null));
+        when(intentParser.parse(eq("J1"), any()))
+                .thenReturn(tideIntent(null, null, null, "J1", null, null));
+        when(nearbySearchService.query(any(), eq(TRACE))).thenReturn(nearbyResult(
+                List.of(nearbyBuilding("J1", 5, 2, "MATRIX")),
+                List.of(nearbyItem("J1-305", "J1", 4, null, null, "HIGH")), List.of()));
+
+        List<AgentStreamEvent> first = service.chat(
+                new AgentChatCommand("我想步行去附近找空教室", "mode-keep", "mode-keep-1"), OPERATOR, TRACE);
+        assertEquals(List.of(SlotName.START_PLACE),
+                ((AgentClarifyPayload) first.get(1).payload()).missingSlots());
+        List<AgentStreamEvent> second = service.chat(
+                new AgentChatCommand("J1", "mode-keep", "mode-keep-2"), OPERATOR, TRACE);
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.TIDE, AgentEventName.DONE), names(second));
+        verify(nearbySearchService).query(new NearbyQuery(
+                "J1", null, TravelMode.WALK, false, "mode-keep"), TRACE);
+
+        List<AgentStreamEvent> change1 = service.chat(
+                new AgentChatCommand("我想步行去附近找空教室", "mode-change", "mode-change-1"), OPERATOR, TRACE);
+        assertEquals(List.of(SlotName.START_PLACE),
+                ((AgentClarifyPayload) change1.get(1).payload()).missingSlots());
+        List<AgentStreamEvent> change2 = service.chat(
+                new AgentChatCommand("还是骑车吧", "mode-change", "mode-change-2"), OPERATOR, TRACE);
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.CLARIFY, AgentEventName.DONE), names(change2));
+        List<AgentStreamEvent> change3 = service.chat(
+                new AgentChatCommand("J1", "mode-change", "mode-change-3"), OPERATOR, TRACE);
+        assertEquals(List.of(AgentEventName.SESSION, AgentEventName.DELTA,
+                AgentEventName.TIDE, AgentEventName.DONE), names(change3));
+        verify(nearbySearchService).query(new NearbyQuery(
+                "J1", null, TravelMode.RIDE, false, "mode-change"), TRACE);
+    }
+
     private static ParsedIntent tideIntent(LocalDate date, String slot, String building, String start,
                                            OffsetDateTime arriveAt, Integer walkLimit) {
         return new ParsedIntent(date, slot, building, null, start, arriveAt, null, walkLimit,
