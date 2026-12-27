@@ -3,6 +3,18 @@ import type { RouteRecordRaw } from 'vue-router'
 
 const routes: RouteRecordRaw[] = [
   {
+    path: '/admin/resource/agent',
+    name: 'resource-agent',
+    component: () => import('./views/ResourceCopilotView.vue'),
+    meta: {
+      title: '智能核验助手',
+      module: 'A',
+      roles: ['RESOURCE_ADMIN'],
+      navLabel: '智能核验助手',
+      navOrder: 7,
+    },
+  },
+  {
     path: '/admin/resource/rooms',
     name: 'resource-rooms',
     component: () => import('./views/ResourceRoomsView.vue'),
