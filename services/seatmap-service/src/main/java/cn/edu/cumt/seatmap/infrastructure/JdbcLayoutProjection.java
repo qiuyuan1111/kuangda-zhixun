@@ -62,6 +62,15 @@ public final class JdbcLayoutProjection implements Projection {
         return loaded;
     }
 
+    /** 只读查询遇到尚未投影的版本时拒绝返回，不能借查询触发布局安装。 */
+    public Map<String, SeatObservation> readExisting(PublishedLayout layout) {
+        var rows = current(layout);
+        if (rows == null) {
+            throw conflict();
+        }
+        return Map.copyOf(rows);
+    }
+
     void verify(PublishedLayout layout) {
         if (current(layout) == null) {
             throw conflict();
