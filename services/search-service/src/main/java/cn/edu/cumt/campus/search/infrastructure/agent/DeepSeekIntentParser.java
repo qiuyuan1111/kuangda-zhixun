@@ -124,6 +124,8 @@ public class DeepSeekIntentParser implements IntentParserPort {
             6. 没有任何歧义或非法时，两个数组都输出 []。
             7. 只在本楼/同楼/不跨楼/限本楼等明确不跨楼要求时 sameBuildingOnly 置 true，否则填 null。
             8. 用户提到“潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前”，或提供起点楼栋、到达时间、步行时间上限、明确只在本楼时，tide 置 true；普通寻座查询 tide 置 false。
+            9. “从<起点楼>出发，去<目标楼>。”这类前缀中，startPlace 起始短语里的楼栋只表示出发点，绝不是目标楼 building；building 只能取目标短语或用户原话明确指定的目标楼（类型必须是 TEACHING），无法唯一确定时加入 ambiguousSlots。
+            10. 常见简称映射：博一/博二/博三/博四/博五分别对应博学楼1/2/3/4/5号楼；提到“梅/梅苑/梅一/梅二”统一映射到梅苑学生公寓，桃/桃一/桃二、松/松一/松二、竹、杏、兰同理映射到对应“苑”学生公寓。宿舍只能作为 startPlace，不能作为 building 目标楼；清单中不存在对应楼栋时才加入 invalidSlots。
             """;
 
     private String buildPrompt(AgentParseContext context, String message) {
@@ -185,7 +187,8 @@ public class DeepSeekIntentParser implements IntentParserPort {
         String building = null;
         String buildingText = text(json, "building");
         if (buildingText != null) {
-            building = resolveBuilding(buildingText, context.buildings());
+            building = BuildingAliasResolver.resolveExact(
+                    buildingText, context.buildings(), BuildingAliasResolver.targetType());
             if (building == null) {
                 invalid.add(SlotName.BUILDING);
             }
@@ -206,7 +209,7 @@ public class DeepSeekIntentParser implements IntentParserPort {
         String startPlace = null;
         String startText = text(json, "startPlace");
         if (startText != null) {
-            startPlace = resolveBuilding(startText, context.buildings());
+            startPlace = BuildingAliasResolver.resolveExact(startText, context.buildings(), null);
             if (startPlace == null) {
                 invalid.add(SlotName.START_PLACE);
             }
@@ -306,24 +309,6 @@ public class DeepSeekIntentParser implements IntentParserPort {
         }
         String value = node.asText().trim();
         return value.isEmpty() ? null : value;
-    }
-
-    private static String resolveBuilding(String value, List<BuildingBrief> buildings) {
-        if (buildings == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        for (BuildingBrief b : buildings) {
-            if (b != null && b.buildingId() != null && b.buildingId().equalsIgnoreCase(trimmed)) {
-                return b.buildingId();
-            }
-        }
-        for (BuildingBrief b : buildings) {
-            if (b != null && b.buildingName() != null && b.buildingName().equals(trimmed)) {
-                return b.buildingId();
-            }
-        }
-        return null;
     }
 
     private static String endpoint(String baseUrl) {

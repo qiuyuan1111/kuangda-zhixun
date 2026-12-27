@@ -77,6 +77,7 @@ const verifySubmitting = ref(false)
 const verifySuccess = ref('')
 const verifyError = ref('')
 const downloadingRole = ref('')
+const downloadError = ref('')
 
 // 公众号原图预览与手动转标准教务清单状态
 const wechatPreviewUrl = ref('')
@@ -414,9 +415,13 @@ async function fetchLayoutCapacities(roomIds: string[]): Promise<Map<string, num
         try {
           const layout = await getRoomLayout(roomId)
           result.set(roomId, Number.isFinite(layout.data.capacity) ? layout.data.capacity : 0)
-        } catch {
-          // 教室尚无已发布布局时回退 0，避免虚构座位数
-          result.set(roomId, 0)
+        } catch (cause) {
+          // 仅教室尚无已发布布局（40401）时回退 0 座，其他错误向上抛出避免静默生成 0 座清单
+          if (cause instanceof ApiError && cause.code === 40401) {
+            result.set(roomId, 0)
+            return
+          }
+          throw cause
         }
       }),
     )
@@ -488,6 +493,7 @@ async function openNoticeDetail(noticeId: string) {
   drawerVisible.value = true
   detailLoading.value = true
   detailError.value = ''
+  downloadError.value = ''
   verifySuccess.value = ''
   verifyError.value = ''
   verifyRemark.value = ''
@@ -571,6 +577,15 @@ function onPrimaryFileChange(event: Event) {
   }
 }
 
+watch(
+  () => uploadForm.sourceType,
+  (next) => {
+    if (next !== 'ACADEMIC_EXCEL') {
+      uploadAnnotatedFile.value = null
+    }
+  },
+)
+
 function onAnnotatedFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   uploadAnnotatedFile.value = input.files?.[0] ?? null
@@ -608,7 +623,8 @@ async function submitUpload() {
   try {
     const result = await uploadNoticeSource({
       file: uploadFile.value,
-      annotatedFile: uploadAnnotatedFile.value,
+      annotatedFile:
+        uploadForm.sourceType === 'ACADEMIC_EXCEL' ? uploadAnnotatedFile.value : null,
       sourceType: uploadForm.sourceType,
       date: uploadForm.date,
       capturedAt: nowOffsetIsoInCampus(),
@@ -637,7 +653,7 @@ async function submitUpload() {
 async function onDownloadFile(fileRole: string) {
   if (!detail.value) return
   downloadingRole.value = fileRole
-  detailError.value = ''
+  downloadError.value = ''
   try {
     const downloaded = await downloadNoticeOriginal(detail.value.notice.noticeId, fileRole)
     const objectUrl = URL.createObjectURL(downloaded.blob)
@@ -649,7 +665,7 @@ async function onDownloadFile(fileRole: string) {
     anchor.remove()
     URL.revokeObjectURL(objectUrl)
   } catch (error) {
-    detailError.value = errorText(error)
+    downloadError.value = errorText(error)
   } finally {
     downloadingRole.value = ''
   }
@@ -771,16 +787,16 @@ onBeforeUnmount(() => {
       <div class="header-actions">
         <div class="header-stats">
           <span class="stat-chip stat-warning">
-            待审核 <strong>{{ pendingCount }}</strong>
+            本页待审核 <strong>{{ pendingCount }}</strong>
           </span>
           <span class="stat-chip stat-danger">
-            含异常 <strong>{{ errorNoticeCount }}</strong>
+            本页含异常 <strong>{{ errorNoticeCount }}</strong>
           </span>
           <span class="stat-chip">
-            容量差异 <strong>{{ diffNoticeCount }}</strong>
+            本页容量差 <strong>{{ diffNoticeCount }}</strong>
           </span>
           <span class="stat-chip stat-success">
-            已发布 <strong>{{ publishedCount }}</strong>
+            本页已发布 <strong>{{ publishedCount }}</strong>
           </span>
         </div>
         <div class="action-buttons">
@@ -1119,6 +1135,14 @@ onBeforeUnmount(() => {
 
           <div class="drawer-section">
             <h2 class="section-title">归档原件（IF-A-10c）</h2>
+            <el-alert
+              v-if="downloadError"
+              type="error"
+              show-icon
+              :title="`下载失败：${downloadError}`"
+              class="section-alert"
+              @close="downloadError = ''"
+            />
             <div v-if="detail.files.length === 0" class="muted">暂无归档文件元数据</div>
             <div v-else class="file-list">
               <div v-for="file in detail.files" :key="file.fileId" class="file-card">
