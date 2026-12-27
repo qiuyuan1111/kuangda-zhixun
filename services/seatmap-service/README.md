@@ -43,6 +43,32 @@
 
 待组长协调共享 TEST、压测资源、洁净部署与回滚、生产网关认证、Android / iOS Safari 真机及验收签审。上述结果未覆盖云端性能、真实摄像头采样、人工辨识或正式 TestPlan。
 
+## 学生端“智选同行”选座与现场报修 Agent（US-D-011 / AG-01～06）
+
+在 D 学生端 UI-21 页面内接入个人课设的“智选同行”Agent，代码全部位于 `frontend/src/modules/d/`，复用冻结契约，不修改 `contracts/`、数据库迁移、其他模块或公共前端文件。
+
+- **模块位置**：
+  - `frontend/src/modules/d/agent/`：`SeatPlanAgent` 有限状态机、三类坐法局部扫描与 6 选 3 穷举对照、偏好区域/反馈记忆、模板化解释、B204 几何模板与离线实验逻辑；
+  - `frontend/src/modules/d/repair/`：AG-04 离线规则解析与可替换只读模型适配器（脱敏、结构/枚举校验、3 秒硬超时与失败/非法输出回退）、AG-06 报修会话状态机（D 签发 → 发送前复核 → E 建单 → 已受理/结果待核实/明确失败、同身份同键同内容重试、本人记录核对与多任务隔离）、`RepairSheet.vue` 桌面侧栏/手机底部面板与 `RepairMiniMap.vue`；
+  - `frontend/src/modules/d/views/SeatMapView.vue`：接入 Agent 面板、任务级避开集合、只换座/只上报、长描述与失败重试；`SeatMapSvg.vue` 支持组合外框、原座高亮与独立“避”徽标（平台锁图标保持独立）；`planOverlay.ts` 为组合外框类型。
+- **接口与边界**：
+  - 读：复用现有 `IF-D-01` 快照与 `IF-D-02` SSE（`state/invalid/restriction/closed/layout`）、`D-API-05` 签发上下文；
+  - 写：学生在 `RepairSheet` 核对草稿后点击“确认并上报”，才调用 `POST /api/v1/governance/feedbacks`（严格 `{ctx,type,description}`，独立建单幂等键）；进度读取 `GET /api/v1/governance/feedbacks/mine`；
+  - 旧版“反馈此座位”入口保持原有 IF-D-04 跳转 E 反馈页行为；新报修流程的 `ctx` 仅保存在应用私有请求内存中，不进入 URL、`localStorage/sessionStorage`、日志或页面 DOM；
+  - Agent 只读页面快照与本地偏好，不调用写接口、不预留座位、不锁座；长期记忆仅保存区域偏好、开关与接受/拒绝次数，不保存报修内容、避开标记或身份信息。
+- **行为要点**：
+  - `AG-01/02/03`：基于 B204 v1/v2 几何模板校验整图坐标后规划；未知版本/坐标不符安全停用自动选座，保留普通座位图与反馈；90 秒看门狗、断线/换版/闭室撤回与重挂起；
+  - `AG-04`：覆盖损坏/设施/图上与现场不符、否定、含糊仅追问一次、多故障/矛盾、仅换座/不上报、同行保留诉求；草稿仅取已表达事实并脱敏手机号/学号，1～500 字，手动修改优先且迟到识别结果不得覆盖；
+  - `AG-05`：本次可选集合 = 平台可用集合 − 个人避开集合，`validatePlan` 与 `computeDecision` 同源使用；避开递增修订号并重算当前/待确认/备选/接受，保留未受影响有效方案；撤销只移除本地标记，不撤单、不解锁；换版/闭室/结束/退出清理；
+  - `AG-06`：发送中禁用重复操作；超时/中断保留原请求与幂等键，先核实本人记录，必要时同键同内容重试；明确失败清除待重试请求；已发出请求的迟到响应只更新原任务。
+- **本地验证（2026-12-28，基于本人 Feature 同步最新 `develop` 后的 `feat/d-seat-agent`）**：
+  - `cd frontend && npm run typecheck`：**0 errors**；
+  - `cd frontend && npm run test -- --run`：**26 个测试文件、241 项测试全部通过**，其中 D 模块 154 项（新增 `agent` 85 项 + `repair` 50 项 + 原有 D 19 项）；
+  - `cd frontend && npm run build`：生产构建成功（仅 Element Plus 入口 chunk 体积提示）；
+  - 浏览器冒烟：将团队 `frontend/dist` 配合本地契约模拟 D/E 服务启动后，B204 S0 110 座页面 Agent 正常规划，选座后“位置有问题”打开报修面板，规则整理为“椅背断裂，请检修”，避开/只换座后仍可确认上报并收到 `POST /api/v1/governance/feedbacks` 的待处理回执，控制台无错误；
+  - 个人课设完整证据（R1 场景、104 情景穷举对照、桌面/移动真实浏览器 35 步与覆盖率）保存在独立目录 `D个人课设_智选同行/`，不提交本仓库。
+- **未执行项**：未在本机联调团队真实 Java D/E 服务（MySQL/Redis/Kafka）全链路；未执行实体手机、真实外部模型在线调用、图片识图/附件上传与生产网关压测；均未标记为通过。
+
 ## 服务启动与运行配置
 
 - 启动主类：`cn.edu.cumt.seatmap.SeatMapServiceApplication`（`@SpringBootApplication`），默认端口 `8084`；`application.yml` 与 `SeatMapRuntimeConfiguration` 负责装配 `Clock`、`ResourceEligibilityClient`、`MonitorStateClient`、`MonitorHistoryClient`、`RestrictionSnapshotsClient`、服务端身份解析器与 Bearer 令牌过滤器。
