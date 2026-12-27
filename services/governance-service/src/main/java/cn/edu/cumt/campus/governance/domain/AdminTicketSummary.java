@@ -2,6 +2,9 @@ package cn.edu.cumt.campus.governance.domain;
 
 import java.time.format.DateTimeFormatter;
 
+/**
+ * 管理员工单对外摘要视图，映射契约字段并格式化 UTC 时间。
+ */
 public record AdminTicketSummary(
         String ticketNo,
         String status,
@@ -16,6 +19,12 @@ public record AdminTicketSummary(
         String source
 ) {
 
+    /**
+     * 将工单领域对象转换为管理端摘要视图。
+     *
+     * @param ticket 工单领域记录
+     * @return 处理结果或查询结果
+     */
     public static AdminTicketSummary from(AdminTicket ticket) {
         return new AdminTicketSummary(
                 ticket.ticketNo(),

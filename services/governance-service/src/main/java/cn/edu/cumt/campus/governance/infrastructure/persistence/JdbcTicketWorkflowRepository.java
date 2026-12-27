@@ -31,6 +31,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * 基于 JdbcTemplate 的工单流转与限制/故障项/移交持久化实现。
+ */
 @Repository
 public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
 
@@ -64,10 +67,21 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * 创建 {@link JdbcTicketWorkflowRepository} 实例并注入所需依赖。
+     *
+     * @param jdbcTemplate 入参 {@code jdbcTemplate}
+     */
     public JdbcTicketWorkflowRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * 按工单号查询工单。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<AdminTicket> findTicket(String ticketNo) {
         List<AdminTicket> tickets = jdbcTemplate.query(
@@ -77,6 +91,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return tickets.stream().findFirst();
     }
 
+    /**
+     * 按工单号加锁查询工单以执行状态流转。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<AdminTicket> findTicketForUpdate(String ticketNo) {
         List<AdminTicket> tickets = jdbcTemplate.query(
@@ -86,6 +106,16 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return tickets.stream().findFirst();
     }
 
+    /**
+     * 按分页与过滤条件查询管理员工单。
+     *
+     * @param roomId 教室标识
+     * @param status 状态过滤条件
+     * @param type 问题类型过滤条件
+     * @param page 页码（从 1 开始，默认 1）
+     * @param pageSize 每页条数（默认 20，最大 100）
+     * @return 处理结果或查询结果
+     */
     @Override
     public AdminTicketPage searchTickets(String roomId, String status, String type, int page, int pageSize) {
         StringBuilder where = new StringBuilder(" FROM feedback_ticket WHERE 1=1");
@@ -121,6 +151,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return new AdminTicketPage(items, page, pageSize, total);
     }
 
+    /**
+     * 查询工单审计明细。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public List<TicketAuditItem> findAudits(String ticketNo) {
         return jdbcTemplate.query("""
@@ -137,6 +173,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 ticketNo);
     }
 
+    /**
+     * 查询工单核实证据列表。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public List<TicketEvidenceItem> findEvidence(String ticketNo) {
         return jdbcTemplate.query("""
@@ -151,6 +193,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 ticketNo);
     }
 
+    /**
+     * 按期望版本乐观更新工单，返回是否更新成功。
+     *
+     * @param updated 更新后的工单
+     * @param expectedVersion 期望的乐观锁版本
+     * @return 处理结果或查询结果
+     */
     @Override
     public boolean updateTicket(AdminTicket updated, long expectedVersion) {
         int rows = jdbcTemplate.update("""
@@ -175,6 +224,20 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows == 1;
     }
 
+    /**
+     * 追加工单审计记录。
+     *
+     * @param ticketNo 工单号
+     * @param operatorId 操作人用户标识
+     * @param action 处置动作（CONFIRM/REJECT）
+     * @param beforeStatus 变更前状态
+     * @param afterStatus 变更后状态
+     * @param beforeSnapshot 入参 {@code beforeSnapshot}
+     * @param afterSnapshot 入参 {@code afterSnapshot}
+     * @param conclusion 处置结论
+     * @param occurredAt 事件发生时间（UTC）
+     * @param traceId X-Trace-Id 链路追踪标识
+     */
     @Override
     public void insertAudit(
             String ticketNo,
@@ -208,8 +271,19 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 });
     }
 
+    /**
+     * 写入工单核实证据记录。
+     *
+     * @param ticketNo 工单号
+     * @param evidenceType 入参 {@code evidenceType}
+     * @param description 入参 {@code description}
+     * @param uploaderId 证据上传人用户标识
+     * @param createdAt 创建时间
+     */
     @Override
-    public void insertEvidence(String ticketNo, String evidenceType, String description, String uploaderId, Instant createdAt) {
+    public void insertEvidence(
+            String ticketNo, String evidenceType, String description,
+            String uploaderId, Instant createdAt) {
         jdbcTemplate.update("""
                         INSERT INTO ticket_evidence
                             (ticket_no, evidence_type, description, uploader_id, created_at)
@@ -218,6 +292,14 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 ticketNo, evidenceType, description, uploaderId, toUtcDateTime(createdAt));
     }
 
+    /**
+     * 按调用方、操作与幂等键查询幂等记录。
+     *
+     * @param callerId 调用方用户标识
+     * @param operation 幂等操作标识
+     * @param idempotencyKey Idempotency-Key 幂等键
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<StoredIdempotency> findIdempotency(String callerId, String operation, String idempotencyKey) {
         List<StoredIdempotency> rows = jdbcTemplate.query("""
@@ -232,6 +314,16 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 写入幂等记录。
+     *
+     * @param callerId 调用方用户标识
+     * @param operation 幂等操作标识
+     * @param idempotencyKey Idempotency-Key 幂等键
+     * @param requestHash 请求摘要（SHA-256）
+     * @param responseJson 已保存的响应 JSON
+     * @param createdAt 创建时间
+     */
     @Override
     public void insertIdempotency(
             String callerId,
@@ -249,6 +341,14 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 callerId, operation, idempotencyKey, requestHash, responseJson, toUtcDateTime(createdAt));
     }
 
+    /**
+     * 查询指定教室/布局/位置的限制聚合记录。
+     *
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @param posId 座位内部位置标识（仅内部使用）
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<RestrictionRow> findRestriction(String roomId, long layoutVersion, String posId) {
         List<RestrictionRow> rows = jdbcTemplate.query("""
@@ -262,6 +362,14 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 加锁查询限制聚合记录。
+     *
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @param posId 座位内部位置标识（仅内部使用）
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<RestrictionRow> findRestrictionForUpdate(String roomId, long layoutVersion, String posId) {
         List<RestrictionRow> rows = jdbcTemplate.query("""
@@ -276,6 +384,17 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 核实影响使用时原子递增限制聚合的故障计数与版本。
+     *
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @param posId 座位内部位置标识（仅内部使用）
+     * @param reason 原因说明
+     * @param ticketNo 工单号
+     * @param now 当前时刻（UTC）
+     * @return 处理结果或查询结果
+     */
     @Override
     public RestrictionRow incrementRestrictionForVerify(
             String roomId,
@@ -305,6 +424,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 .orElseThrow(() -> new IllegalStateException("seat_restriction upsert failed"));
     }
 
+    /**
+     * 按期望版本乐观更新限制聚合记录。
+     *
+     * @param row 领域/持久化记录
+     * @param expectedVersion 期望的乐观锁版本
+     * @return 处理结果或查询结果
+     */
     @Override
     public boolean updateRestriction(RestrictionRow row, long expectedVersion) {
         int rows = jdbcTemplate.update("""
@@ -326,6 +452,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows == 1;
     }
 
+    /**
+     * 按故障项编号查询故障项记录。
+     *
+     * @param conditionId 故障项编号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<RestrictionCaseRow> findCase(String conditionId) {
         List<RestrictionCaseRow> rows = jdbcTemplate.query("""
@@ -352,6 +484,11 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 写入座位故障项记录。
+     *
+     * @param row 领域/持久化记录
+     */
     @Override
     public void insertCase(RestrictionCaseRow row) {
         jdbcTemplate.update("""
@@ -375,6 +512,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 });
     }
 
+    /**
+     * 将故障项标记为已修复并记录修复人与时间。
+     *
+     * @param conditionId 故障项编号
+     * @param repairedBy 修复操作人用户标识
+     * @param repairedAt 修复时间
+     */
     @Override
     public void markCaseRepaired(String conditionId, String repairedBy, Instant repairedAt) {
         int rows = jdbcTemplate.update(
@@ -386,6 +530,14 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         }
     }
 
+    /**
+     * 统计指定座位当前活动故障项数量。
+     *
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @param posId 座位内部位置标识（仅内部使用）
+     * @return 处理结果或查询结果
+     */
     @Override
     public int countActiveCases(String roomId, long layoutVersion, String posId) {
         Integer count = jdbcTemplate.queryForObject(
@@ -395,6 +547,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return count == null ? 0 : count;
     }
 
+    /**
+     * 统计指定工单当前活动故障项数量。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public int countActiveCasesForTicket(String ticketNo) {
         Integer count = jdbcTemplate.queryForObject(
@@ -404,6 +562,14 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return count == null ? 0 : count;
     }
 
+    /**
+     * 原子递增并返回指定教室/布局的限制快照水位。
+     *
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @param now 当前时刻（UTC）
+     * @return 处理结果或查询结果
+     */
     @Override
     public long nextSnapshotVersion(String roomId, long layoutVersion, Instant now) {
         LocalDateTime updatedAt = toUtcDateTime(now);
@@ -426,6 +592,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return current;
     }
 
+    /**
+     * 查询指定教室/布局的限制快照水位与生效限制项。
+     *
+     * @param roomId 教室标识
+     * @param layoutVersion 布局版本号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<RestrictionSnapshotData> findRestrictionSnapshot(String roomId, long layoutVersion) {
         RestrictionSnapshotData result = jdbcTemplate.query("""
@@ -467,6 +640,18 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return Optional.ofNullable(result);
     }
 
+    /**
+     * 写入事务性发件箱事件记录。
+     *
+     * @param eventId 健康事件标识
+     * @param eventType 事件类型
+     * @param aggregateKey 事件聚合键
+     * @param aggregateVersion 事件聚合版本
+     * @param topic Kafka topic
+     * @param payload 事件载荷 JSON
+     * @param createdAt 创建时间
+     * @param traceId X-Trace-Id 链路追踪标识
+     */
     @Override
     public void insertOutbox(
             String eventId,
@@ -488,6 +673,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 toUtcDateTime(createdAt), toUtcDateTime(createdAt), traceId);
     }
 
+    /**
+     * 判断工单是否存在指定新布局版本的映射记录。
+     *
+     * @param ticketNo 工单号
+     * @param newLayoutVersion 映射后的新布局版本
+     * @return 处理结果或查询结果
+     */
     @Override
     public boolean mappingExists(String ticketNo, long newLayoutVersion) {
         Integer count = jdbcTemplate.queryForObject(
@@ -496,6 +688,21 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return count != null && count > 0;
     }
 
+    /**
+     * 写入工单布局映射记录。
+     *
+     * @param ticketNo 工单号
+     * @param roomId 教室标识
+     * @param oldLayoutVersion 入参 {@code oldLayoutVersion}
+     * @param oldPosId 入参 {@code oldPosId}
+     * @param newLayoutVersion 映射后的新布局版本
+     * @param newPosId 映射后的新位置标识
+     * @param mappingStatus 入参 {@code mappingStatus}
+     * @param mappingBasis 入参 {@code mappingBasis}
+     * @param reviewerId 入参 {@code reviewerId}
+     * @param createdAt 创建时间
+     * @param reviewedAt 入参 {@code reviewedAt}
+     */
     @Override
     public void insertMapping(
             String ticketNo,
@@ -531,6 +738,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 });
     }
 
+    /**
+     * 按工单号查询公告错误移交记录。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<TicketTransferRow> findTransfer(String ticketNo) {
         List<TicketTransferRow> rows = jdbcTemplate.query("""
@@ -546,6 +759,12 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 按工单号加锁查询移交记录。
+     *
+     * @param ticketNo 工单号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<TicketTransferRow> findTransferForUpdate(String ticketNo) {
         List<TicketTransferRow> rows = jdbcTemplate.query("""
@@ -562,6 +781,11 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 写入公告错误移交记录。
+     *
+     * @param row 领域/持久化记录
+     */
     @Override
     public void insertTransfer(TicketTransferRow row) {
         jdbcTemplate.update("""
@@ -586,6 +810,13 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
                 });
     }
 
+    /**
+     * 按期望版本乐观更新移交记录。
+     *
+     * @param row 领域/持久化记录
+     * @param expectedVersion 期望的乐观锁版本
+     * @return 处理结果或查询结果
+     */
     @Override
     public boolean updateTransfer(TicketTransferRow row, long expectedVersion) {
         int rows = jdbcTemplate.update("""
@@ -612,6 +843,19 @@ public class JdbcTicketWorkflowRepository implements TicketWorkflowRepository {
         return rows == 1;
     }
 
+    /**
+     * 以移交与工单期望版本 CAS 完成移交回执。
+     *
+     * @param transferId 移交记录编号
+     * @param receiverId 移交回执接收人用户标识
+     * @param receivedAt 回执接收时间
+     * @param conclusion 处置结论
+     * @param newNoticeVersion 更正后的新公告版本号
+     * @param completedAt 移交完成时间
+     * @param expectedTransferVersion 期望的移交记录版本
+     * @param expectedTicketVersion 期望的工单版本
+     * @return 处理结果或查询结果
+     */
     @Override
     public boolean completeTransfer(
             Long transferId,

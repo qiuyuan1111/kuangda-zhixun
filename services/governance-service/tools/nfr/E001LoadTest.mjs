@@ -43,8 +43,18 @@ if (!adminToken || !studentToken) {
 const base = new URL(baseUrl);
 const key = contextKeyB64 ? Buffer.from(contextKeyB64, 'base64') : null;
 const AAD = Buffer.from('campus-feedback-ctx/v1', 'utf8');
-const agent = new http.Agent({ keepAlive: true, maxSockets: concurrency + 20, maxFreeSockets: concurrency + 20 });
-const OP_NAMES = ['query_list', 'query_detail', 'query_mine', 'query_statistics', 'feedback_submit'];
+const agent = new http.Agent({
+  keepAlive: true,
+  maxSockets: concurrency + 20,
+  maxFreeSockets: concurrency + 20,
+});
+const OP_NAMES = [
+  'query_list',
+  'query_detail',
+  'query_mine',
+  'query_statistics',
+  'feedback_submit',
+];
 const OP_LIST = 0, OP_DETAIL = 1, OP_MINE = 2, OP_STATS = 3, OP_SUBMIT = 4;
 
 function sleep(ms) {
@@ -125,7 +135,11 @@ function generateCtx() {
   const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
   cipher.setAAD(AAD);
   const ct = Buffer.concat([cipher.update(claims, 'utf8'), cipher.final(), cipher.getAuthTag()]);
-  const b64u = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64u = (b) => b
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
   return 'v1.' + b64u(nonce) + '.' + b64u(ct);
 }
 
@@ -140,7 +154,11 @@ const round = (v) => Math.round(v * 10000) / 10000;
 async function main() {
   await waitHealthy();
   const ticketNos = await fetchTicketNos();
-  console.log(`load test start baseUrl=${baseUrl} duration=${durationSeconds}s concurrency=${concurrency} thinkMs=${thinkMs} rampMs=${rampMs} ticketSample=${ticketNos.length}`);
+  console.log(
+    `load test start baseUrl=${baseUrl} duration=${durationSeconds}s `
+    + `concurrency=${concurrency} thinkMs=${thinkMs} rampMs=${rampMs} `
+    + `ticketSample=${ticketNos.length}`,
+  );
 
   const startNs = process.hrtime.bigint();
   const deadlineMs = Date.now() + rampMs + durationSeconds * 1000;
@@ -220,7 +238,9 @@ async function main() {
         opErrors[op]++;
         measuredErrors++;
         if (errorSamples.length < 20) {
-          const detail = resp.error ? resp.error : `http=${resp.status} code=${bizCode} body=${resp.body.slice(0, 120)}`;
+          const detail = resp.error
+            ? resp.error
+            : `http=${resp.status} code=${bizCode} body=${resp.body.slice(0, 120)}`;
           errorSamples.push(`${OP_NAMES[op]} ${detail}`);
         }
       }
@@ -232,7 +252,9 @@ async function main() {
     while (Date.now() < deadlineMs) {
       await oneRequest();
       if (thinkMs > 0) {
-        const jitter = thinkJitter > 0 ? thinkMs * (1 - thinkJitter / 2 + Math.random() * thinkJitter) : thinkMs;
+        const jitter = thinkJitter > 0
+          ? thinkMs * (1 - thinkJitter / 2 + Math.random() * thinkJitter)
+          : thinkMs;
         await sleep(Math.max(0, Math.floor(jitter)));
       }
     }
@@ -248,7 +270,8 @@ async function main() {
   const elapsedSeconds = Number(process.hrtime.bigint() - startNs) / 1e9;
 
   const sortedByOp = latencies.map((arr) => [...arr].sort((a, b) => a - b));
-  const queryLat = [].concat(latencies[OP_LIST], latencies[OP_DETAIL], latencies[OP_MINE]).sort((a, b) => a - b);
+  const queryLat = [].concat(latencies[OP_LIST], latencies[OP_DETAIL], latencies[OP_MINE])
+    .sort((a, b) => a - b);
   const submitLat = [...latencies[OP_SUBMIT]].sort((a, b) => a - b);
   const statsLat = sortedByOp[OP_STATS];
   const queryRequests = opCounts[OP_LIST] + opCounts[OP_DETAIL] + opCounts[OP_MINE];
@@ -260,7 +283,8 @@ async function main() {
   const queryP95 = percentile(queryLat, 0.95);
   const submitP95 = percentile(submitLat, 0.95);
   const statsP95 = percentile(statsLat, 0.95);
-  const passed = queryP95 <= 300 && submitP95 <= 300 && querySuccessRate >= 0.999 && submitSuccessRate >= 0.999
+  const passed = queryP95 <= 300 && submitP95 <= 300
+    && querySuccessRate >= 0.999 && submitSuccessRate >= 0.999
     && submitRequests > 0 && queryRequests > 0;
 
   const perOperation = {};
@@ -276,7 +300,8 @@ async function main() {
 
   const report = {
     testId: 'TN-E-001',
-    mode: 'first-round independent P0 load test (second-phase 30000 QPS joint mix deferred to P1 ten-stream window)',
+    mode: 'first-round independent P0 load test '
+      + '(second-phase 30000 QPS joint mix deferred to P1 ten-stream window)',
     baseUrl,
     concurrency,
     durationSeconds,
@@ -286,21 +311,42 @@ async function main() {
     excludeFirstSeconds: excludeSec,
     elapsedSeconds: round(elapsedSeconds),
     ticketBase: 10000,
-    mix: { query_list: mixList, query_detail: mixDetail, query_mine: mixMine, query_statistics: mixStats, feedback_submit: mixSubmit },
-    queryListPages: '80% page=1, 15% page=2, 5% page=3..5 (typical admin browsing, default pageSize=20)',
+    mix: {
+      query_list: mixList,
+      query_detail: mixDetail,
+      query_mine: mixMine,
+      query_statistics: mixStats,
+      feedback_submit: mixSubmit,
+    },
+    queryListPages: '80% page=1, 15% page=2, 5% page=3..5 '
+      + '(typical admin browsing, default pageSize=20)',
     totalRequests: totalCount,
     totalErrors,
     measuredRequests: measuredCount,
     measuredErrors,
     throughputPerSecond: round(measuredCount / Math.max(1, elapsedSeconds - excludeSec)),
-    ticketQuery: { requests: queryRequests, errors: queryErrors, successRate: round(querySuccessRate), p95Ms: queryP95 },
-    feedbackSubmit: { requests: submitRequests, errors: submitErrors, successRate: round(submitSuccessRate), p95Ms: submitP95 },
+    ticketQuery: {
+      requests: queryRequests,
+      errors: queryErrors,
+      successRate: round(querySuccessRate),
+      p95Ms: queryP95,
+    },
+    feedbackSubmit: {
+      requests: submitRequests,
+      errors: submitErrors,
+      successRate: round(submitSuccessRate),
+      p95Ms: submitP95,
+    },
     statisticsAux: { p95Ms: statsP95 },
     slo: { p95MaxMs: 300, successRateMin: 0.999 },
     passed,
     perOperation,
     errorSamples,
-    environment: 'Windows 10/11 local host; Temurin JDK 21; governance-service fat JAR; isolated MySQL 8.0.26 port 13306 schema campus_governance_nfr (sort_buffer_size=4M, indexes V20261225_010 applied); eligibility stub 127.0.0.1:28091; Tomcat threads max=400, Hikari max pool=50; Node.js v24 keep-alive load client',
+    environment: 'Windows 10/11 local host; Temurin JDK 21; governance-service fat JAR; '
+      + 'isolated MySQL 8.0.26 port 13306 schema campus_governance_nfr '
+      + '(sort_buffer_size=4M, indexes V20261225_010 applied); '
+      + 'eligibility stub 127.0.0.1:28091; Tomcat threads max=400, Hikari max pool=50; '
+      + 'Node.js v24 keep-alive load client',
     generatedAt: new Date().toISOString(),
   };
   fs.mkdirSync(outputDir, { recursive: true });
@@ -313,7 +359,13 @@ async function main() {
     raw += `${s},${v.requests},${v.errors},${v.maxMs}\n`;
   }
   fs.writeFileSync(path.join(outputDir, 'tn-e-001-raw.csv'), raw);
-  console.log(`TN-E-001 total=${totalCount} errors=${totalErrors} throughput=${round(totalCount / elapsedSeconds)} ticketQueryP95=${queryP95} submitP95=${submitP95} statsP95=${statsP95} querySuccess=${round(querySuccessRate)} submitSuccess=${round(submitSuccessRate)} passed=${passed}`);
+  console.log(
+    `TN-E-001 total=${totalCount} errors=${totalErrors} `
+    + `throughput=${round(totalCount / elapsedSeconds)} `
+    + `ticketQueryP95=${queryP95} submitP95=${submitP95} statsP95=${statsP95} `
+    + `querySuccess=${round(querySuccessRate)} `
+    + `submitSuccess=${round(submitSuccessRate)} passed=${passed}`,
+  );
   process.exit(passed ? 0 : 1);
 }
 

@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,25 +27,39 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * NfrE003DetectionLatencyTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("TN-E-003 故障发现时效 ≤10 秒验收")
 class NfrE003DetectionLatencyTest {
 
+    private static final Logger log = LoggerFactory.getLogger(NfrE003DetectionLatencyTest.class);
+
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655442003";
     private static final long MAX_LATENCY_MS = 10_000L;
 
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
+    private final HealthDiagnosisService healthDiagnosisService;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final Clock clock;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    private Clock clock;
+    NfrE003DetectionLatencyTest(
+            HealthDiagnosisService healthDiagnosisService,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            Clock clock
+    ) {
+        this.healthDiagnosisService = healthDiagnosisService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.clock = clock;
+    }
 
     @BeforeEach
     void resetState() {
@@ -125,7 +141,8 @@ class NfrE003DetectionLatencyTest {
         report.put("generatedAt", Instant.now().toString());
         Path dir = Path.of(System.getProperty("nfr.evidence.dir", "target/nfr-evidence"));
         Files.createDirectories(dir);
-        Files.writeString(dir.resolve("tn-e-003.json"), objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-003 cases=" + rows.size() + " maxTotalMs=" + maxTotal + " maxLocalMs=" + maxLocal);
+        Files.writeString(dir.resolve("tn-e-003.json"),
+                objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
+        log.info("TN-E-003 cases={} maxTotalMs={} maxLocalMs={}", rows.size(), maxTotal, maxLocal);
     }
 }
