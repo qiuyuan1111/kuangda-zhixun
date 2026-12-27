@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -41,25 +43,39 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "campus.governance.report.template-version=V2",
         "campus.governance.health.stale-thresholds[POWER_FAILURE]=30"
 })
+/**
+ * NfrE010ExtensibilityTest 自动化测试类。
+ */
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("TN-E-010 扩展性验收：配置新增故障类别/诊断规则/Word 模板，核心代码零修改")
 class NfrE010ExtensibilityTest {
 
+    private static final Logger log = LoggerFactory.getLogger(NfrE010ExtensibilityTest.class);
+
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655442010";
 
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
+    private final HealthDiagnosisService healthDiagnosisService;
+
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private MockMvc mockMvc;
-
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    NfrE010ExtensibilityTest(
+            HealthDiagnosisService healthDiagnosisService,
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.healthDiagnosisService = healthDiagnosisService;
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -130,7 +146,8 @@ class NfrE010ExtensibilityTest {
         report.put("extensions", Map.of(
                 "newFaultCategory", "B:POWER_FAILURE (healthType string, no enum/code change)",
                 "newDiagnosisRule", "campus.governance.health.stale-thresholds[POWER_FAILURE]=30",
-                "newReportTemplate", "classpath:nfr/custom-report-template.txt + campus.governance.report.template-version=V2"));
+                "newReportTemplate", "classpath:nfr/custom-report-template.txt + campus.governance.report.template-v" +
+                        "ersion=V2"));
         report.put("thresholdSecondsForNewType", policy.staleThresholdSeconds("B", "POWER_FAILURE"));
         report.put("defaultThresholdSeconds", policy.staleThresholdSeconds());
         report.put("newFaultEventId", newFault.eventId());
@@ -145,8 +162,9 @@ class NfrE010ExtensibilityTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-010.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-010 extension ok reportId=" + reportId + " templateVersion=" + task.get("template_version")
-                + " newTypeThreshold=" + policy.staleThresholdSeconds("B", "POWER_FAILURE"));
+        log.info("TN-E-010 extension ok reportId={} templateVersion={} newTypeThreshold={}",
+                reportId, task.get("template_version"),
+                policy.staleThresholdSeconds("B", "POWER_FAILURE"));
     }
 
     private static String readDocumentXml(byte[] docx) throws Exception {

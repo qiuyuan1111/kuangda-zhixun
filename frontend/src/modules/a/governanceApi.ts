@@ -60,7 +60,7 @@ export interface AuditLogItem {
   actionType: string
   targetType: string
   targetId: string
-  resultCode: string
+  resultCode: number
   operatorId: string
   operatorRole: string
   traceId: string

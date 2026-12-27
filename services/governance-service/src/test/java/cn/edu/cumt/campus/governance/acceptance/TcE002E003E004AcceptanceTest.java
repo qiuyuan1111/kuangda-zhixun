@@ -35,6 +35,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TcE002E003E004AcceptanceTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -49,14 +52,22 @@ class TcE002E003E004AcceptanceTest {
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655440501";
     private static final String TRACE_2 = "550e8400-e29b-41d4-a716-446655440502";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    TcE002E003E004AcceptanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -185,7 +196,8 @@ class TcE002E003E004AcceptanceTest {
         String acceptBody = "{\"version\":1}";
         String verifyBody = "{\"version\":1,\"affectsUse\":true,\"conclusion\":\"c\",\"evidence\":\"e\"}";
         String repairBody = "{\"version\":1,\"conditionId\":\"cond-1\",\"evidence\":\"e\",\"conclusion\":\"c\"}";
-        String mappingBody = "{\"version\":1,\"newLayoutVersion\":2,\"newPosId\":null,\"reliable\":false,\"evidence\":\"e\"}";
+        String mappingBody = "{\"version\":1,\"newLayoutVersion\":2,\"newPosId\":null,\"reliable\":false," +
+                "\"evidence\":\"e\"}";
 
         assertError(getJson(TICKETS, null, TRACE_1), 401, 40101, TRACE_1);
         assertError(getJson(TICKETS + "/" + ticketNo, null, TRACE_1), 401, 40101, TRACE_1);
@@ -324,7 +336,9 @@ class TcE002E003E004AcceptanceTest {
         assertEquals(1L, ((Number) ticketRow.get("layout_version")).longValue());
         assertEquals("P-OLD-521", ticketRow.get("pos_id"));
         Map<String, Object> mapping = jdbcTemplate.queryForMap(
-                "SELECT * FROM ticket_layout_mapping WHERE ticket_no = ?", ticketNo);
+                "SELECT mapping_id, ticket_no, room_id, old_layout_version, old_pos_id, new_layout_version, " +
+                        "new_pos_id, mapping_status, mapping_basis, reviewer_id, created_at, reviewed_at FROM " +
+                        "ticket_layout_mapping WHERE ticket_no = ?", ticketNo);
         assertEquals("PENDING", mapping.get("mapping_status"));
         assertEquals(1L, ((Number) mapping.get("old_layout_version")).longValue());
         assertEquals("P-OLD-521", mapping.get("old_pos_id"));
@@ -352,7 +366,9 @@ class TcE002E003E004AcceptanceTest {
                         + "\"reliable\":true,\"evidence\":\"人工核对新旧位置对应关系\"}"), TRACE_1);
         assertEquals("PENDING", reliable.get("status").asText());
         Map<String, Object> confirmed = jdbcTemplate.queryForMap(
-                "SELECT * FROM ticket_layout_mapping WHERE ticket_no = ?", ticketNo2);
+                "SELECT mapping_id, ticket_no, room_id, old_layout_version, old_pos_id, new_layout_version, " +
+                        "new_pos_id, mapping_status, mapping_basis, reviewer_id, created_at, reviewed_at FROM " +
+                        "ticket_layout_mapping WHERE ticket_no = ?", ticketNo2);
         assertEquals("CONFIRMED", confirmed.get("mapping_status"));
         assertEquals("P-NEW-522", confirmed.get("new_pos_id"));
         assertEquals("gov-admin-001", confirmed.get("reviewer_id"));

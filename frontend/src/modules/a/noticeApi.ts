@@ -124,6 +124,7 @@ export interface VerifyNoticeRequest {
   action: 'CONFIRM' | 'REJECT'
   reviewVersion: number
   comparedNoticeVersion?: string | null
+  baseVersion?: string | null
   remark?: string
 }
 
@@ -184,7 +185,7 @@ export async function uploadNoticeSource(
 ): Promise<ApiResult<UploadNoticeResult>> {
   const form = new FormData()
   form.append('file', params.file)
-  if (params.annotatedFile) {
+  if (params.sourceType === 'ACADEMIC_EXCEL' && params.annotatedFile) {
     form.append('annotatedFile', params.annotatedFile)
   }
   form.append('sourceType', params.sourceType)
@@ -358,6 +359,10 @@ export function verifyNotice(
   if (body.action === 'CONFIRM') {
     // 契约要求 CONFIRM 必须显式传入 comparedNoticeVersion（无现行版传 null）
     payload.comparedNoticeVersion = body.comparedNoticeVersion ?? null
+    const trimmedBaseVersion = body.baseVersion?.trim()
+    if (trimmedBaseVersion) {
+      payload.baseVersion = trimmedBaseVersion
+    }
   }
   const trimmedRemark = body.remark?.trim()
   if (trimmedRemark) {

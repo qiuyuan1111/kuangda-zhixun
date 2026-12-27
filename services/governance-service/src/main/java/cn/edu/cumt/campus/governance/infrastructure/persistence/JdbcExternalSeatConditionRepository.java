@@ -14,6 +14,9 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * 基于 JdbcTemplate 的故障项查询实现。
+ */
 @Repository
 public class JdbcExternalSeatConditionRepository implements ExternalSeatConditionRepository {
 
@@ -39,18 +42,37 @@ public class JdbcExternalSeatConditionRepository implements ExternalSeatConditio
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * 创建 {@link JdbcExternalSeatConditionRepository} 实例并注入所需依赖。
+     *
+     * @param jdbcTemplate 入参 {@code jdbcTemplate}
+     */
     public JdbcExternalSeatConditionRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * 查询指定教室全部已核实故障项（含已修复）。
+     *
+     * @param roomId 教室标识
+     * @return 处理结果或查询结果
+     */
     @Override
     public List<RestrictionCaseRow> findCasesByRoom(String roomId) {
         return jdbcTemplate.query(
-                "SELECT " + CASE_COLUMNS + " FROM seat_restriction_case WHERE room_id = ? ORDER BY verified_at ASC, condition_id ASC",
+                "SELECT " + CASE_COLUMNS
+                        + " FROM seat_restriction_case WHERE room_id = ?"
+                        + " ORDER BY verified_at ASC, condition_id ASC",
                 CASE_MAPPER,
                 roomId);
     }
 
+    /**
+     * 按故障项编号查询故障项记录。
+     *
+     * @param conditionId 故障项编号
+     * @return 处理结果或查询结果
+     */
     @Override
     public Optional<RestrictionCaseRow> findCase(String conditionId) {
         return jdbcTemplate.query(

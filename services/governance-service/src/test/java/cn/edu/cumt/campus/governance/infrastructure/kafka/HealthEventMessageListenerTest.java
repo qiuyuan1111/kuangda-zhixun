@@ -20,30 +20,44 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * HealthEventMessageListenerTest 自动化测试类。
+ */
 @SpringBootTest
 @ActiveProfiles("test")
 @DisplayName("E 模块健康事件 Kafka 消费（A health.notice / B monitor.invalid）测试")
 class HealthEventMessageListenerTest {
 
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
+    private final HealthDiagnosisService healthDiagnosisService;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
-    @Autowired
-    private InboxRepository inboxRepository;
+    private final InboxRepository inboxRepository;
 
-    @Autowired
-    private Clock clock;
+    private final Clock clock;
 
-    @Autowired
-    private TransactionTemplate transactionTemplate;
+    private final TransactionTemplate transactionTemplate;
 
     private HealthEventMessageListener listener;
+
+    @Autowired
+    HealthEventMessageListenerTest(
+            HealthDiagnosisService healthDiagnosisService,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            InboxRepository inboxRepository,
+            Clock clock,
+            TransactionTemplate transactionTemplate
+    ) {
+        this.healthDiagnosisService = healthDiagnosisService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.inboxRepository = inboxRepository;
+        this.clock = clock;
+        this.transactionTemplate = transactionTemplate;
+    }
 
     @BeforeEach
     void resetState() {
@@ -76,7 +90,8 @@ class HealthEventMessageListenerTest {
                 + "}}";
     }
 
-    private String monitorInvalid(String eventId, String type, String occurredAt, String lastValid, String recoveredAt) {
+    private String monitorInvalid(
+            String eventId, String type, String occurredAt, String lastValid, String recoveredAt) {
         return "{"
                 + "\"eventId\":\"" + eventId + "\","
                 + "\"eventType\":\"monitor.invalid\","
