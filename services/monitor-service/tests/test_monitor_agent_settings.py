@@ -68,8 +68,10 @@ def host(tmp_path, monkeypatch):
     app = local_app(assistant, tmp_path, 5408)
     state = SimpleNamespace(assistant=assistant, calls=[], status=200)
 
+    state.base = "https://api.openai.com/v1"
+
     def upstream(req):
-        assert str(req.url) == "https://api.openai.com/v1/responses"
+        assert str(req.url) == state.base + "/responses"
         assert req.headers["Authorization"] == "Bearer " + KEY
         data = json.loads(req.content)
         assert data["store"] is False and data["tool_choice"] == "required"
@@ -91,7 +93,7 @@ def host(tmp_path, monkeypatch):
     state.list_response = {"data": [{"id": models.OPENAI_MODEL}]}
 
     def get_models(req):
-        assert req.method == "GET" and str(req.url) == "https://api.openai.com/v1/models"
+        assert req.method == "GET" and str(req.url) == state.base + "/models"
         assert req.headers["Authorization"] == "Bearer " + KEY
         assert not req.content
         state.list_requests += 1
@@ -100,7 +102,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(
         settings,
         "list_text_models",
-        lambda key, _: models.list_text_models(key, httpx.MockTransport(get_models)),
+        lambda key, _, **kw: models.list_text_models(key, httpx.MockTransport(get_models), **kw),
     )
 
     def client():
@@ -128,11 +130,19 @@ async def enter(client):
 
 
 @pytest.mark.parametrize("bits", list(product((False, True), repeat=3)))
-def test_independent_ai_switches(host, bits):
+@pytest.mark.parametrize("provider", ["deepseek", "openai"])
+def test_independent_ai_switches(host, bits, provider):
+    host.base = models.BASE_URLS[provider]
+
     async def run():
         async with host.client() as c:
             assert not (await enter(c))["running"]
-            config = start(bits, **({"apiKey": KEY} if any(bits) else {}))
+            config = start(
+                bits,
+                provider=provider,
+                model=models.DEFAULTS[provider],
+                **({"apiKey": KEY} if any(bits) else {}),
+            )
             state = (await post(c, config))["control"]
             assert state["running"] and state["features"] == config["features"]
             assert state["hasKey"] == any(bits)
@@ -140,7 +150,7 @@ def test_independent_ai_switches(host, bits):
             for action, enabled in zip(ACTIONS, bits, strict=True):
                 count = len(host.calls)
                 result = await post(c, dict(action=action, **TARGET))
-                assert result["plan"]["source"] == ("openai" if enabled else "rules")
+                assert result["plan"]["source"] == (provider if enabled else "rules")
                 assert result["control"]["remaining"] == LIMIT - count - int(enabled)
                 assert len(host.calls) == count + int(enabled)
             assert not host.assistant.journal.latest()
@@ -205,10 +215,13 @@ def test_catalog_filters_only_model_ids_and_does_not_start_or_replace_session(ho
             query = {"action": "models", "apiKey": KEY}
             await post(c, query, 403)
             initial = await enter(c)
-            assert initial["model"] == "gpt-5.4-mini"
+            assert initial["model"] == "deepseek-flash"
             catalog = (await post(c, {"action": "open"}))["modelCatalog"]
             assert catalog["default"] == initial["model"] and initial["model"] in catalog["presets"]
-            assert catalog["shutdown"]["gpt-4.1-mini"] == "2027-01-14"
+            assert initial["provider"] == "deepseek" and not catalog["shutdown"]
+            assert (await post(c, {"action": "open"}))["openaiCatalog"]["shutdown"][
+                "gpt-4.1-mini"
+            ] == "2027-01-14"
             await post(c, dict(query, url="https://example.invalid"), 400)
             await post(c, {"action": "models"}, 422)
             await post(c, dict(query, apiKey="bad-key"), 422)
@@ -289,5 +302,33 @@ def test_retirement_before_probe_and_missing_model_keep_running_configuration(ho
             active = await enter(c)
             assert active["model"] == previous["model"] and active["hasKey"]
             assert active["remaining"] == previous["remaining"] - 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [200, 402])
+def test_deepseek_one_call_and_key_isolation(host, status):
+    host.assistant.limit = 1
+    host.base = "https://api.deepseek.com"
+    host.list_response = {"data": [{"id": "deepseek-flash"}, {"id": "gpt-5.4-mini"}]}
+
+    async def run():
+        async with host.client() as c:
+            assert (await enter(c))["remaining"] == 1
+            result = await post(c, dict(action="models", provider="deepseek", apiKey=KEY))
+            assert result["models"] == ["deepseek-flash"]
+            config = start(provider="deepseek", model="deepseek-flash", apiKey=KEY)
+            host.status = status
+            if status == 200:
+                assert (await post(c, config))["control"]["remaining"] == 0
+                result = await post(c, dict(action="patrol", **TARGET))
+                assert result["plan"]["source"] == "rules"
+                await post(c, dict(action="models", provider="openai"), 422)
+                await post(c, start(model="deepseek-flash"), 422)
+            else:
+                assert "余额" in str(await post(c, config, 422))
+            await post(c, config, 422)
+            assert host.list_requests == 1
+            assert host.calls == [{"缺帧": 0}]
 
     asyncio.run(run())

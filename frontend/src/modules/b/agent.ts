@@ -43,7 +43,7 @@ export interface Focus {
 
 export interface Plan {
   focus?: Focus | null
-  source: 'rules' | 'openai'
+  source: 'rules' | 'openai' | 'deepseek'
   fallback: boolean
   model: string
   finding: string
@@ -101,7 +101,7 @@ export const actions = [
 ] as const
 export type Switches = Record<typeof actions[number]['id'], boolean>
 export interface Startup {
-  provider: 'openai'
+  provider: 'openai' | 'deepseek'
   model: string
   features: Switches
   apiKey?: string
@@ -124,6 +124,7 @@ export interface Overview {
   survey: Report
   control: Control
   modelCatalog: ModelCatalog
+  openaiCatalog: ModelCatalog
   model: string
   indexed: string
 }
@@ -156,8 +157,8 @@ export async function configureAgent(settings?: Startup) {
   return result.control
 }
 
-export async function readAgentModels(apiKey?: string) {
-  const result = await send<{models: string[]}>({ action: 'models', apiKey })
+export async function readAgentModels(apiKey: string | undefined, provider: Startup['provider']) {
+  const result = await send<{models: string[]}>({ action: 'models', apiKey, provider })
   return result.models
 }
 

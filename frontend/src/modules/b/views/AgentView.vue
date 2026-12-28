@@ -191,9 +191,9 @@ onMounted(open)
     <div v-if="control" class="service panel">
       <span class="service-state" :class="{on:control.running}">
         <i></i>{{!control.running ? '助手未启动' : control.provider==='rules' ? '本机规则' :
-          'OpenAI · ' + control.model}}
+          (control.provider === 'deepseek' ? 'DeepSeek' : 'OpenAI') + ' · ' + control.model}}
       </span>
-      <small v-if="control.hasKey">本机调用限额剩余 {{control.remaining}} 次</small>
+      <small v-if="control.hasKey">服务剩余 {{control.remaining}} 次调用{{ control.remaining ? '' : '，当前使用规则' }}</small>
       <div class="modes">
         <span v-for="item in actions" :key="item.id">{{item.label}}
           <b v-if="control.features[item.id] && control.hasKey && control.remaining>0" class="ai">AI</b>
@@ -201,7 +201,7 @@ onMounted(open)
         </span>
       </div>
     </div>
-    <AgentSettings v-if="setup && control && info" :current="control" :catalog="info.modelCatalog"
+    <AgentSettings v-if="setup && control && info" :current="control" :catalog="info.modelCatalog" :openai-catalog="info.openaiCatalog"
       @close="setup=false" @applied="appliedSettings"/>
     <div v-if="error" role="alert" class="notice">{{error}} <button @click="open">重新读取</button></div>
     <div class="busy" v-if="busy" role="status"><i/>{{busy}}</div>
