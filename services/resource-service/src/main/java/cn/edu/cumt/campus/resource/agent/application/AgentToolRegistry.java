@@ -61,7 +61,7 @@ public class AgentToolRegistry {
     private static final Pattern ROOM_NO_PATTERN = Pattern.compile("([A-Ea-e]\\d{3})");
     private static final Pattern BUILDING_ID_PREFIX_PATTERN = Pattern.compile("^([A-Z]+\\d+)\\s*[-—_]");
     private static final Pattern BUILDING_HINT_PATTERN = Pattern.compile(
-            "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))"
+            "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|(?<![A-Za-z0-9])B([1-5])(?!\\d))"
     );
 
     private final NoticeRepository noticeRepository;

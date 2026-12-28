@@ -674,6 +674,93 @@ class ResourceCopilotAgentTest {
         }
     }
 
+    @Test
+    @DisplayName("TC-AG-15 (FR-A-18): 裸写重名房号 B204 时不误认博2并提示补充楼栋")
+    void requiresBuildingClarificationWhenBareRoomNumberIsAmbiguousAcrossBuildings() throws Exception {
+        classroomRepository.save(createRoom("B4-B204", "B4", 2, "B204", "博4-B204", null));
+
+        // 1. 规则模式裸写 B204 应判定为未匹配（重名），不误选 B2-B204
+        String bareRuleBody = "{\"mode\":\"SCHEDULE_PARSE\",\"instruction\":\"B204因检修立即临时关闭\"}";
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bareRuleBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("COMPLETED"))
+                .andExpect(jsonPath("$.data.proposals.length()").value(0));
+
+        assertThat(classroomRepository.findByRoomId("B2-B204").orElseThrow().isTemporarilyClosed()).isFalse();
+        assertThat(classroomRepository.findByRoomId("B4-B204").orElseThrow().isTemporarilyClosed()).isFalse();
+
+        // 2. 模拟模型返回 bare roomToken="B204" 同样不得误选 B2-B204
+        HttpServer mockLlm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            mockLlm.createContext("/bare-room/chat/completions", exchange -> {
+                String resp = "{\"choices\":[{\"message\":{\"content\":"
+                        + "\"{\\\"resolvedMode\\\":\\\"SCHEDULE_PARSE\\\","
+                        + "\\\"plannedTools\\\":[\\\"resolve_classroom_catalog\\\","
+                        + "\\\"preview_publish_impact\\\"],"
+                        + "\\\"structuredHints\\\":{\\\"scheduleActions\\\":["
+                        + "{\\\"targetType\\\":\\\"CLASSROOM\\\",\\\"roomToken\\\":\\\"B204\\\","
+                        + "\\\"temporarilyClosed\\\":true,\\\"closeReason\\\":\\\"检修\\\"}]}}\"}}]}";
+                byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+                exchange.close();
+            });
+            mockLlm.start();
+            int port = mockLlm.getAddress().getPort();
+
+            mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                            .header("Authorization", "Bearer admin-token")
+                            .header("X-Agent-Llm-Base-Url", "http://127.0.0.1:" + port + "/bare-room")
+                            .header("X-Agent-Llm-Key", "sk-mock-test")
+                            .header("X-Agent-Llm-Model", "mock-gpt")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(bareRuleBody.replace("\"SCHEDULE_PARSE\",",
+                                    "\"SCHEDULE_PARSE\",\"plannerPreference\":\"LLM\",")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.proposals.length()").value(0));
+        } finally {
+            mockLlm.stop(0);
+        }
+
+        // 3. 显式写明博4-B204 时应准确命中 B4-B204
+        String explicitBody = "{\"mode\":\"SCHEDULE_PARSE\",\"instruction\":\"博4-B204因检修立即临时关闭\"}";
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(explicitBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.proposals.length()").value(1))
+                .andExpect(jsonPath("$.data.proposals[0].payload.roomId").value("B4-B204"));
+    }
+
+    @Test
+    @DisplayName("TC-AG-16 (FR-A-18): 显式钟点、中文双节段及至/到节次写法均拦截为非即时指令")
+    void blocksExplicitClockTimeAndChineseOrRangePeriodsForImmediateSchedule() throws Exception {
+        List<String> timedInstructions = List.of(
+                "今晚19:00博2-B204因检修临时关闭",
+                "今天第9至10节博2-B204因检修临时关闭",
+                "第九十节博2-B204因检修临时关闭",
+                "19点半博2-B204因检修临时关闭"
+        );
+        for (String instr : timedInstructions) {
+            String body = "{\"mode\":\"SCHEDULE_PARSE\",\"instruction\":\"" + instr + "\"}";
+            mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                            .header("Authorization", "Bearer admin-token")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.state").value("COMPLETED"))
+                    .andExpect(jsonPath("$.data.proposals.length()").value(0))
+                    .andExpect(jsonPath("$.data.diagnosisSummary")
+                            .value(org.hamcrest.Matchers.containsString("仅支持立即生效")));
+        }
+        assertThat(classroomRepository.findByRoomId("B2-B204").orElseThrow().isTemporarilyClosed()).isFalse();
+    }
+
     private static BuildingEntity createBuilding(String id, String name, String code) {
         BuildingEntity b = new BuildingEntity();
         b.setBuildingId(id);

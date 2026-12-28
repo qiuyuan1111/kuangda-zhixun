@@ -27,11 +27,11 @@ public class DeterministicRulePlanner implements AgentPlannerPort {
     private static final Pattern DATE_PATTERN = Pattern.compile("(20\\d{2}-\\d{2}-\\d{2})");
     private static final Pattern PERIOD_PAIR_PATTERN = Pattern.compile("(1-2|3-4|5-6|7-8|9-10|11-12)");
     private static final Pattern BUILDING_PATTERN = Pattern.compile(
-            "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))"
+            "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|(?<![A-Za-z0-9])B([1-5])(?!\\d))"
     );
     private static final Pattern ROOM_TOKEN_PATTERN = Pattern.compile(
-            "(?:(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))\\s*[-—_]?\\s*)?"
-                    + "([A-Ea-e]\\d{3})(?:\\s*[(（]?\\s*(\\d{2,3})\\s*座?[)）]?)?"
+            "(?:(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|(?<![A-Za-z0-9])B([1-5])(?!\\d))"
+                    + "\\s*[-—_]?\\s*)?([A-Ea-e]\\d{3})(?:\\s*[(（]?\\s*(\\d{2,3})\\s*座?[)）]?)?"
     );
 
     @Override
