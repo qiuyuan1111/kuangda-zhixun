@@ -59,6 +59,7 @@ public class AgentToolRegistry {
 
     private static final int DEFAULT_FALLBACK_SEAT_COUNT = 60;
     private static final Pattern ROOM_NO_PATTERN = Pattern.compile("([A-Ea-e]\\d{3})");
+    private static final Pattern BUILDING_ID_PREFIX_PATTERN = Pattern.compile("^([A-Z]+\\d+)\\s*[-—_]");
     private static final Pattern BUILDING_HINT_PATTERN = Pattern.compile(
             "(?:博学楼\\s*([1-5])\\s*号楼|博\\s*([1-5一二三四五])|B([1-5]))"
     );
@@ -556,7 +557,16 @@ public class AgentToolRegistry {
             return null;
         }
         String norm = token.trim().toUpperCase(Locale.ROOT);
-        for (ClassroomEntity c : allClassrooms) {
+        String explicitBuilding = extractExplicitBuildingId(norm);
+        List<ClassroomEntity> scope = explicitBuilding == null
+                ? allClassrooms
+                : allClassrooms.stream()
+                        .filter(c -> explicitBuilding.equalsIgnoreCase(c.getBuildingId()))
+                        .toList();
+        if (scope.isEmpty()) {
+            return null;
+        }
+        for (ClassroomEntity c : scope) {
             if (norm.equalsIgnoreCase(c.getRoomId()) || norm.equalsIgnoreCase(c.getAcademicVenueName())) {
                 return c;
             }
@@ -564,12 +574,35 @@ public class AgentToolRegistry {
         Matcher m = ROOM_NO_PATTERN.matcher(norm);
         if (m.find()) {
             String roomNo = m.group(1);
-            List<ClassroomEntity> hits = allClassrooms.stream()
+            List<ClassroomEntity> hits = scope.stream()
                     .filter(c -> roomNo.equalsIgnoreCase(c.getRoomNo()))
                     .toList();
             if (hits.size() == 1) {
                 return hits.get(0);
             }
+        }
+        return null;
+    }
+
+    /**
+     * 提取教室标识中显式指定的楼栋编号；若指定了楼栋，查找时严禁跨楼兜底。
+     */
+    private static String extractExplicitBuildingId(String normalizedToken) {
+        Matcher hm = BUILDING_HINT_PATTERN.matcher(normalizedToken);
+        if (hm.find()) {
+            String raw = hm.group(1) != null ? hm.group(1) : (hm.group(2) != null ? hm.group(2) : hm.group(3));
+            return switch (raw) {
+                case "1", "一" -> "B1";
+                case "2", "二" -> "B2";
+                case "3", "三" -> "B3";
+                case "4", "四" -> "B4";
+                case "5", "五" -> "B5";
+                default -> null;
+            };
+        }
+        Matcher pm = BUILDING_ID_PREFIX_PATTERN.matcher(normalizedToken);
+        if (pm.find()) {
+            return pm.group(1);
         }
         return null;
     }

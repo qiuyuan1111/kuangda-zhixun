@@ -56,7 +56,7 @@ export const COPILOT_DEMO_PRESETS: CopilotPreset[] = [
     id: 'schedule',
     label: '突发考试闭馆调度',
     mode: 'SCHEDULE_PARSE',
-    instruction: '明天下午5-6节博2-B204因英语四六级考场临时关闭，博4全楼因线路检修停用。',
+    instruction: '博2-B204因英语四六级考场立即临时关闭，博4全楼因线路检修立即停用。',
   },
   {
     id: 'ingest',
