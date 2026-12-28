@@ -50,3 +50,11 @@ campus:
       enabled: false
       fetcher-mode: mock
       work-dir: ./target/test-data/collector
+    agent:
+      enabled: true
+      default-planner: AUTO
+      llm-base-url: ""
+      llm-api-key: ""
+      timeout-ms: 3000
+      max-steps: 4
+      work-dir: ./target/test-data/agent

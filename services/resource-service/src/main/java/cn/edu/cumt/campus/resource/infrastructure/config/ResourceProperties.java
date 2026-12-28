@@ -15,6 +15,7 @@ public class ResourceProperties {
     private Storage storage = new Storage();
     private Auth auth = new Auth();
     private Collector collector = new Collector();
+    private Agent agent = new Agent();
 
     public Storage getStorage() {
         return storage;
@@ -38,6 +39,14 @@ public class ResourceProperties {
 
     public void setCollector(Collector collector) {
         this.collector = collector;
+    }
+
+    public Agent getAgent() {
+        return agent;
+    }
+
+    public void setAgent(Agent agent) {
+        this.agent = agent;
     }
 
     public static class Storage {
@@ -348,5 +357,36 @@ public class ResourceProperties {
         public void setCookieFilePath(String cookieFilePath) { this.cookieFilePath = cookieFilePath; }
         public int getTimeoutMs() { return timeoutMs; }
         public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+    }
+
+    public static class Agent {
+        private boolean enabled = true;
+        private String defaultPlanner = "AUTO";
+        private String llmBaseUrl = "";
+        private String llmApiKey = "";
+        private String llmModel = "gpt-4o-mini";
+        private int timeoutMs = 3000;
+        private int maxSteps = 4;
+        private String promptVersion = "RESOURCE-COPILOT-V1.0";
+        private String workDir = "./data/agent";
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public String getDefaultPlanner() { return defaultPlanner; }
+        public void setDefaultPlanner(String defaultPlanner) { this.defaultPlanner = defaultPlanner; }
+        public String getLlmBaseUrl() { return llmBaseUrl; }
+        public void setLlmBaseUrl(String llmBaseUrl) { this.llmBaseUrl = llmBaseUrl; }
+        public String getLlmApiKey() { return llmApiKey; }
+        public void setLlmApiKey(String llmApiKey) { this.llmApiKey = llmApiKey; }
+        public String getLlmModel() { return llmModel; }
+        public void setLlmModel(String llmModel) { this.llmModel = llmModel; }
+        public int getTimeoutMs() { return timeoutMs; }
+        public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+        public int getMaxSteps() { return maxSteps; }
+        public void setMaxSteps(int maxSteps) { this.maxSteps = maxSteps; }
+        public String getPromptVersion() { return promptVersion; }
+        public void setPromptVersion(String promptVersion) { this.promptVersion = promptVersion; }
+        public String getWorkDir() { return workDir; }
+        public void setWorkDir(String workDir) { this.workDir = workDir; }
     }
 }

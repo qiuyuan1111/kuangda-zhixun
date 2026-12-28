@@ -102,3 +102,13 @@ campus:
         headless: true
         query-timeout-ms: 15000
         download-timeout-ms: 30000
+    agent:
+      enabled: ${RESOURCE_AGENT_ENABLED:true}
+      default-planner: ${RESOURCE_AGENT_DEFAULT_PLANNER:AUTO}
+      llm-base-url: ${RESOURCE_AGENT_LLM_BASE_URL:}
+      llm-api-key: ${RESOURCE_AGENT_LLM_API_KEY:}
+      llm-model: ${RESOURCE_AGENT_LLM_MODEL:gpt-4o-mini}
+      timeout-ms: ${RESOURCE_AGENT_TIMEOUT_MS:3000}
+      max-steps: ${RESOURCE_AGENT_MAX_STEPS:4}
+      prompt-version: ${RESOURCE_AGENT_PROMPT_VERSION:RESOURCE-COPILOT-V1.0}
+      work-dir: ${RESOURCE_AGENT_WORK_DIR:./data/agent}
