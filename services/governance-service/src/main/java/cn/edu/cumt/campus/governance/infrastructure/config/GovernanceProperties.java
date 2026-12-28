@@ -273,6 +273,8 @@ public class GovernanceProperties {
 
         private long staleThresholdSeconds = 90;
         private Map<String, Long> staleThresholds = new LinkedHashMap<>();
+        private boolean patrolEnabled = false;
+        private long patrolIntervalMs = 5000;
 
         /**
          * 读取 StaleThresholdSeconds 配置项。
@@ -308,6 +310,42 @@ public class GovernanceProperties {
          */
         public void setStaleThresholds(Map<String, Long> staleThresholds) {
             this.staleThresholds = staleThresholds == null ? new LinkedHashMap<>() : staleThresholds;
+        }
+
+        /**
+         * 读取 PatrolEnabled 配置项（FR-E-009 定时巡检开关）。
+         *
+         * @return 是否启用定时巡检
+         */
+        public boolean isPatrolEnabled() {
+            return patrolEnabled;
+        }
+
+        /**
+         * 设置 PatrolEnabled 配置项。
+         *
+         * @param patrolEnabled 是否启用定时巡检
+         */
+        public void setPatrolEnabled(boolean patrolEnabled) {
+            this.patrolEnabled = patrolEnabled;
+        }
+
+        /**
+         * 读取 PatrolIntervalMs 配置项（巡检间隔毫秒）。
+         *
+         * @return 巡检间隔毫秒
+         */
+        public long getPatrolIntervalMs() {
+            return patrolIntervalMs;
+        }
+
+        /**
+         * 设置 PatrolIntervalMs 配置项。
+         *
+         * @param patrolIntervalMs 巡检间隔毫秒
+         */
+        public void setPatrolIntervalMs(long patrolIntervalMs) {
+            this.patrolIntervalMs = patrolIntervalMs;
         }
     }
 
