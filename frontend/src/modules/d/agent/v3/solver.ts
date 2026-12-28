@@ -314,6 +314,46 @@ function solveSingle(input: SolveInput): SolveResult {
     }
   }
 
+  if (hardNeighbor) {
+    // 硬性邻座条件不可被区域比较放宽：只在满足硬邻座的候选内继续，必要时按跨区协商。
+    const compliant = neighborPool.filter((id) => !hardRegion || regionMatches(preferences.region, board.byId.get(id)!, board))
+    if (compliant.length === 0) {
+      return {
+        kind: 'wait', primary: null, backup: null, planA: null, planB: null,
+        waitReason: hardRegion ? 'HARD_REGION_EMPTY' : 'HARD_NEIGHBOR_EMPTY',
+        gap: Math.max(0, input.need - ids.length), regionRelaxed: false,
+      }
+    }
+    if (preferences.region !== 'ANY' && !hardRegion) {
+      const inRegion = compliant.filter((id) => regionMatches(preferences.region, board.byId.get(id)!, board))
+      if (inRegion.length === 0 && !preferences.allowCrossRegion) {
+        return {
+          kind: 'ask_cross_region', primary: null, backup: null, planA: null, planB: null,
+          waitReason: 'NEED_CROSS_REGION', gap: maxGap(input, ids.length), regionRelaxed: false,
+        }
+      }
+      const poolC = inRegion.length > 0 ? inRegion : compliant
+      const ordered = sorter(poolC)
+      const primaryId = ordered[0]!
+      const backupId = ordered.find((id) => id !== primaryId)
+      return {
+        kind: 'plans',
+        primary: makePlan(input, [primaryId], preferences.region, nearId),
+        backup: backupId ? makePlan(input, [backupId], preferences.region, nearId) : null,
+        planA: null, planB: null, waitReason: null, gap: 0, regionRelaxed: inRegion.length === 0,
+      }
+    }
+    const ordered = sorter(compliant)
+    const primaryId = ordered[0]!
+    const backupId = ordered.find((id) => id !== primaryId)
+    return {
+      kind: 'plans',
+      primary: makePlan(input, [primaryId], preferences.region, nearId),
+      backup: backupId ? makePlan(input, [backupId], preferences.region, nearId) : null,
+      planA: null, planB: null, waitReason: null, gap: 0, regionRelaxed: false,
+    }
+  }
+
   const regionOnly = regionPool
   const neighborOnly = neighborActive && neighborCanEvaluate ? neighborPool.filter((id) => !hardRegion || regionMatches(preferences.region, board.byId.get(id)!, board)) : []
 

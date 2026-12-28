@@ -1,4 +1,4 @@
-import { bindSnapshot, zoneOfCell } from '../layouts'
+import { bindSnapshot, LayoutMappingError, zoneOfCell } from '../layouts'
 import {
   COL_ZONES,
   ROW_ZONES,
@@ -114,36 +114,43 @@ export function bindGuideBoard(roomId: string, input: GuideSnapshotInput, templa
     (item) => item.roomId === roomId && item.layoutVersion === input.layoutVersion,
   )
   if (template) {
-    const bound = bindSnapshot(templates, roomId, input.layoutVersion, input.seats)
-    const cells: GuideSeat[] = bound.cells.map((item) => ({
-      id: item.cell.id,
-      seatKey: item.seatKey,
-      row: item.cell.row,
-      col: item.cell.col,
-      x: item.cell.x,
-      y: item.cell.y,
-      displayState: item.displayState,
-      restricted: item.restricted,
-    }))
-    const byId = new Map(cells.map((cell) => [cell.id, cell]))
-    const adjacency = new Map<string, { left?: string; right?: string }>()
-    for (const cell of cells) {
-      const left = byId.get(`${cell.row}-${cell.col - 1}`)
-      const right = byId.get(`${cell.row}-${cell.col + 1}`)
-      adjacency.set(cell.id, { ...(left ? { left: left.id } : {}), ...(right ? { right: right.id } : {}) })
-    }
-    return {
-      roomId,
-      layoutVersion: input.layoutVersion,
-      trustedAdjacency: true,
-      cells,
-      byId,
-      bySeatKey: new Map(cells.map((cell) => [cell.seatKey, cell])),
-      adjacency,
-      zones: bound.zones,
-      gridRows: bound.template.gridRows,
-      gridCols: bound.template.gridCols,
-      capabilityText: `已核对 ${roomId} v${input.layoutVersion} 几何与邻接模板`,
+    try {
+      const bound = bindSnapshot(templates, roomId, input.layoutVersion, input.seats)
+      const cells: GuideSeat[] = bound.cells.map((item) => ({
+        id: item.cell.id,
+        seatKey: item.seatKey,
+        row: item.cell.row,
+        col: item.cell.col,
+        x: item.cell.x,
+        y: item.cell.y,
+        displayState: item.displayState,
+        restricted: item.restricted,
+      }))
+      const byId = new Map(cells.map((cell) => [cell.id, cell]))
+      const adjacency = new Map<string, { left?: string; right?: string }>()
+      for (const cell of cells) {
+        const left = byId.get(`${cell.row}-${cell.col - 1}`)
+        const right = byId.get(`${cell.row}-${cell.col + 1}`)
+        adjacency.set(cell.id, { ...(left ? { left: left.id } : {}), ...(right ? { right: right.id } : {}) })
+      }
+      return {
+        roomId,
+        layoutVersion: input.layoutVersion,
+        trustedAdjacency: true,
+        cells,
+        byId,
+        bySeatKey: new Map(cells.map((cell) => [cell.seatKey, cell])),
+        adjacency,
+        zones: bound.zones,
+        gridRows: bound.template.gridRows,
+        gridCols: bound.template.gridCols,
+        capabilityText: `已核对 ${roomId} v${input.layoutVersion} 几何与邻接模板`,
+      }
+    } catch (error) {
+      // 合法的新坐标集（未校准模板）降级为普通坐标地图；重复键/坐标、非法输入仍必须拒绝。
+      const legalUncalibrated = error instanceof LayoutMappingError &&
+        ['COUNT_MISMATCH', 'COORDINATE_MISMATCH', 'UNKNOWN_LAYOUT'].includes(error.code)
+      if (!legalUncalibrated) throw error
     }
   }
   const cells = validSeats(input)
@@ -166,7 +173,9 @@ export function bindGuideBoard(roomId: string, input: GuideSnapshotInput, templa
     zones,
     gridRows: rows,
     gridCols: cols,
-    capabilityText: '普通坐标地图：可单人选座、避开和换座；暂不能确认相邻连座',
+    capabilityText: template
+      ? `普通坐标地图（${roomId} v${input.layoutVersion} 未匹配已校准模板）：可单人选座、避开和换座；暂不能确认相邻连座`
+      : '普通坐标地图：可单人选座、避开和换座；暂不能确认相邻连座',
   }
 }
 

@@ -169,6 +169,8 @@ export class SeatGuideAgent {
   private splitDeclined = false
   private crossRegionDeclined = false
   private nonAdjacentDeclined = false
+  private compareWaitSignature: string | null = null
+  private adoptSplitWaitSignature: string | null = null
   private explanation: GuideView['explanation'] = {
     title: '等待有效座位数据',
     summary: '收到本页完整快照后，会按人数、区域和邻座偏好生成方案。',
@@ -273,13 +275,32 @@ export class SeatGuideAgent {
     }
   }
 
+  private planMeetsHardConstraints(plan: PlanRecord): boolean {
+    if (!this.board) return false
+    const cells = plan.cellIds.map((id) => this.board!.byId.get(id))
+    if (cells.some((cell) => !cell)) return false
+    if (this.prefs.regionLevel === 'hard' && this.prefs.region !== 'ANY') {
+      if (!cells.every((cell) => regionMatches(this.prefs.region, cell!, this.board!))) return false
+    }
+    if (this.prefs.neighborBothEmpty && this.prefs.neighborLevel === 'hard') {
+      if (!this.board.trustedAdjacency) {
+        if (!this.prefs.allowNonAdjacent) return false
+      } else if (plan.cellIds.length === 1 && !neighborInfo(this.board, plan.cellIds[0]!).bothEmpty) {
+        return false
+      }
+    }
+    if (!this.prefs.allowSplit && plan.segmentCount > 1) return false
+    return true
+  }
+
   private planStillValid(plan: PlanRecord | null): boolean {
     if (!plan || !this.board) return false
     if (plan.layoutVersion !== this.board.layoutVersion) return false
     const selectable = this.selectableSet()
     if (plan.cellIds.length !== this.needCount() || !plan.cellIds.every((id) => selectable.has(id))) return false
+    if (!this.planMeetsHardConstraints(plan)) return false
     // 方案曾以“两侧邻座空闲”为依据时，邻座证据变化（未知/物占/有人）后必须复核失效。
-    if (plan.neighborSatisfied && plan.cellIds.length === 1) {
+    if (plan.neighborSatisfied && plan.cellIds.length === 1 && this.prefs.neighborBothEmpty) {
       const info = neighborInfo(this.board, plan.cellIds[0]!)
       if (!info.bothEmpty) return false
     }
@@ -294,6 +315,73 @@ export class SeatGuideAgent {
       ...plan,
       seatKeys: cells.map((cell) => cell!.seatKey),
       layoutVersion: this.board.layoutVersion,
+    }
+  }
+
+  private isSnapshotFresh(now: number): boolean {
+    return this.latestCaptureMs !== null && Number.isFinite(this.latestCaptureMs) && now - this.latestCaptureMs <= 90_000
+  }
+
+  private clearNegotiationMemory(): void {
+    this.splitDeclined = false
+    this.crossRegionDeclined = false
+    this.nonAdjacentDeclined = false
+    this.compareWaitSignature = null
+    this.adoptSplitWaitSignature = null
+  }
+
+  private constraintFingerprint(): string {
+    return [
+      this.prefs.region,
+      this.prefs.regionLevel,
+      this.prefs.neighborBothEmpty ? 1 : 0,
+      this.prefs.neighborLevel,
+      this.prefs.goalPriority,
+      this.prefs.allowSplit ? 1 : 0,
+      this.prefs.allowCrossRegion ? 1 : 0,
+      this.prefs.allowNonAdjacent ? 1 : 0,
+      this.groupSize,
+      this.seatedCount,
+      this.needCount(),
+    ].join('|')
+  }
+
+  private compareFingerprint(): string {
+    if (!this.planA || !this.planB) return ''
+    return `${this.planA.signature}::${this.planB.signature}::${this.constraintFingerprint()}`
+  }
+
+  private adoptSplitFingerprint(): string {
+    if (!this.primaryPlan) return ''
+    return `${this.primaryPlan.signature}::${this.backupPlan?.signature ?? ''}::${this.constraintFingerprint()}`
+  }
+
+  private suspendForFreshness(reason: 'STALE' | 'NO_OBSERVATION', now: number): void {
+    this.revision += 1
+    if (this.adoptedPlan) this.anchorCellIds = [...this.adoptedPlan.cellIds]
+    this.clearPlans()
+    this.questionState = null
+    this.suspendedReason = reason
+    this.setState('SUSPENDED', now)
+    this.explanation = reason === 'STALE'
+      ? {
+          title: '数据已超过 90 秒有效期',
+          summary: '采集时间已超龄，已撤回方案；等待新的有效观测后恢复。',
+          reasons: ['90 秒及以内仍有效，超过 90 秒立即失效'],
+        }
+      : {
+          title: '暂无有效观测时间',
+          summary: '当前快照缺少采集时间，无法确认座位是否新鲜；已撤回方案，等待新的有效观测。',
+          reasons: [],
+        }
+    this.record('PERCEIVE', reason === 'STALE' ? '数据超龄，撤回方案' : '缺少有效观测时间', '等待新的有效观测。', 'warn', now)
+  }
+
+  private trimSeatedCells(): void {
+    while (this.seatedCellIds.size > this.seatedCount) {
+      const last = [...this.seatedCellIds].at(-1)
+      if (!last) break
+      this.seatedCellIds.delete(last)
     }
   }
 
@@ -317,6 +405,7 @@ export class SeatGuideAgent {
     this.adoptedPlan = null
     this.clearPlans()
     this.questionState = null
+    this.clearNegotiationMemory()
   }
 
   private safeRecord(plan: SolvedPlan, now: number): PlanRecord {
@@ -388,6 +477,20 @@ export class SeatGuideAgent {
     }
     if (result.kind === 'plans' && result.primary) {
       const plan = result.primary
+      if (!this.board?.trustedAdjacency && need > 1) {
+        this.explanation = {
+          title: `推荐方案：按区域安排 ${need} 席（不保证相邻）`,
+          summary: `当前地图缺少可信邻接关系；已按你的同意只按区域和图上相对位置找足 ${need} 席，不保证同排相邻。`,
+          reasons: [
+            `可用 ${counts.available} 席，待确认 ${counts.pending} 席，本次需要 ${need} 席`,
+            `方案位于${plan.regionText}，按区域与图上相对位置选择`,
+            '邻接依据：普通坐标地图，不保证相邻；不会按像素距离或数组顺序猜连座',
+          ],
+          compareNote: result.backup ? `同时保留备选：${result.backup.regionText}。` : undefined,
+          memoryNote: this.prefs.remember ? '已开启偏好记忆：本次区域与邻座偏好会保留到后续任务' : undefined,
+        }
+        return
+      }
       const title = plan.segmentCount > 1
         ? `需要确认：分排方案 ${segmentsLabel(plan)}`
         : need === 1
@@ -482,6 +585,10 @@ export class SeatGuideAgent {
       return
     }
 
+    if (['config', 'group', 'seated', 'preference'].includes(cause)) {
+      this.clearNegotiationMemory()
+    }
+
     // 失效方案撤回并保全旧位置作为保留参考
     if (this.adoptedPlan && cause !== 'config') {
       const rebound = this.rebindPlan(this.adoptedPlan)
@@ -532,11 +639,7 @@ export class SeatGuideAgent {
     }
     this.clearComparison()
 
-    // 页面/规则已改变时清除拒绝标记，避免旧拒绝卡死新任务
-    if (cause === 'config' || cause === 'group' || cause === 'seated' || cause === 'preference') {
-      this.splitDeclined = false
-      this.crossRegionDeclined = false
-      this.nonAdjacentDeclined = false
+    if (['config', 'group', 'seated', 'preference'].includes(cause)) {
       this.questionState = null
     }
 
@@ -573,8 +676,28 @@ export class SeatGuideAgent {
     this.planB = result.planB ? this.safeRecord(result.planB, now) : null
     this.updateExplanationFromSolve(result)
 
+    const isAdoptSplitCase = result.kind === 'plans' && Boolean(result.primary) &&
+      result.primary!.segmentCount > 1 && !this.adoptedPlan && this.board?.trustedAdjacency !== false
+    if (result.kind !== 'compare') this.compareWaitSignature = null
+    if (!isAdoptSplitCase) this.adoptSplitWaitSignature = null
     switch (result.kind) {
-      case 'compare':
+      case 'compare': {
+        const fingerprint = this.compareFingerprint()
+        if (this.compareWaitSignature && fingerprint === this.compareWaitSignature) {
+          this.primaryPlan = null
+          this.backupPlan = null
+          this.planA = null
+          this.planB = null
+          this.questionState = null
+          this.setState('WAITING', now)
+          this.explanation = {
+            title: '已选择等一等',
+            summary: '已记住本轮取舍；候选、约束或可行性发生实质变化时再重新评估，不会在无关变化时重复追问。',
+            reasons: [],
+          }
+          break
+        }
+        this.compareWaitSignature = null
         this.lastComparisonRevision = this.revision
         this.questionState = {
           kind: 'compare',
@@ -590,6 +713,7 @@ export class SeatGuideAgent {
         this.setState('COMPARING', now)
         this.record('DECIDE', '两种偏好无法同时满足，提出取舍', this.explanation.summary, 'warn', now)
         break
+      }
       case 'ask_cross_region':
         if (this.crossRegionDeclined) {
             this.primaryPlan = null
@@ -651,7 +775,21 @@ export class SeatGuideAgent {
         break
       case 'plans':
         if (result.primary) {
-          if (result.primary.segmentCount > 1 && !this.adoptedPlan) {
+          if (isAdoptSplitCase) {
+            const fingerprint = this.adoptSplitFingerprint()
+            if (this.adoptSplitWaitSignature && fingerprint === this.adoptSplitWaitSignature) {
+              this.primaryPlan = null
+              this.backupPlan = null
+              this.questionState = null
+              this.setState('WAITING', now)
+              this.explanation = {
+                title: '已选择等一等',
+                summary: '已记住本轮选择；候选、约束或可行性发生实质变化时再重新评估，不会在无关变化时重复追问。',
+                reasons: [],
+              }
+              break
+            }
+            this.adoptSplitWaitSignature = null
             this.questionState = {
               kind: 'adopt_split',
               options: [
@@ -662,6 +800,7 @@ export class SeatGuideAgent {
             this.setState('NEGOTIATING', now)
             this.record('DECIDE', `提出分排方案 ${segmentsLabel(result.primary)}`, this.explanation.summary, 'warn', now)
           } else {
+            this.adoptSplitWaitSignature = null
             this.questionState = null
             this.setState('ACTIVE', now)
             this.record('DECIDE', result.primary.segmentCount > 1 ? `确认分排方案 ${segmentsLabel(result.primary)}` : `找到 ${need} 席方案`, this.explanation.summary, 'good', now)
@@ -681,7 +820,7 @@ export class SeatGuideAgent {
   }
 
   onSnapshot(input: GuideSnapshotInput, now = this.now()): boolean {
-    if (this.state === 'ENDED' || this.state === 'SEATED') return false
+    if (this.state === 'ENDED') return false
     const previousVersion = this.lastBoundVersion
     const layoutChanged = previousVersion !== null && previousVersion !== input.layoutVersion
     this.revision += 1
@@ -726,6 +865,11 @@ export class SeatGuideAgent {
       this.board = board
       this.mappingError = null
       this.suspendedReason = null
+      if (this.state === 'SEATED') {
+        this.clearPlans()
+        this.questionState = null
+        return true
+      }
       this.record('PERCEIVE', layoutChanged ? `重新绑定布局 v${input.layoutVersion}` : '收到有效座位快照', `${board.capabilityText}，共 ${board.cells.length} 座`, 'neutral', now)
       if (this.state === 'IDLE' || this.state === 'SUSPENDED') {
         this.lastComparisonRevision = null
@@ -751,7 +895,7 @@ export class SeatGuideAgent {
   }
 
   onSeatsChanged(input: GuideSnapshotInput, cause: 'state' | 'invalid' | 'restriction' = 'state', now = this.now()): boolean {
-    if (this.state === 'ENDED' || this.state === 'SEATED') return false
+    if (this.state === 'ENDED') return false
     if (!this.board || input.layoutVersion !== this.board.layoutVersion) return false
     try {
       const board = bindGuideBoard(this.roomId, input, this.templates)
@@ -759,14 +903,23 @@ export class SeatGuideAgent {
       this.latestCaptureTime = input.latestCaptureTime
       this.latestCaptureMs = input.latestCaptureTime ? Date.parse(input.latestCaptureTime) : null
       if (this.latestCaptureMs === null || !Number.isFinite(this.latestCaptureMs)) {
+        this.revision += 1
         this.suspendedReason = 'NO_OBSERVATION'
         this.clearPlans()
+        this.questionState = null
         this.setState('SUSPENDED', now)
+        this.explanation = {
+          title: '暂无有效观测时间',
+          summary: '推送快照缺少采集时间，无法确认座位是否新鲜；已撤回方案，等待新的有效观测。',
+          reasons: [],
+        }
         return true
       }
       if (now - this.latestCaptureMs > 90_000) {
+        this.revision += 1
         this.suspendedReason = 'STALE'
         this.clearPlans()
+        this.questionState = null
         this.setState('SUSPENDED', now)
         this.explanation = {
           title: '数据已超过 90 秒有效期',
@@ -775,12 +928,18 @@ export class SeatGuideAgent {
         }
         return true
       }
+      this.revision += 1
+      if (this.state === 'SEATED') {
+        this.clearPlans()
+        this.questionState = null
+        this.suspendedReason = null
+        return true
+      }
       if (this.state === 'SUSPENDED') {
         this.suspendedReason = null
         this.setState('ACTIVE', now)
       }
       const before = this.state
-      this.revision += 1
       if (this.planA && this.planB) {
         this.planA = this.planStillValid(this.rebindPlan(this.planA)) ? this.rebindPlan(this.planA) : null
         this.planB = this.planStillValid(this.rebindPlan(this.planB)) ? this.rebindPlan(this.planB) : null
@@ -799,13 +958,14 @@ export class SeatGuideAgent {
       this.mappingError = error instanceof Error ? error.message : '推送数据校验失败'
       this.board = null
       this.clearPlans()
+      this.questionState = null
       this.setState('LAYOUT_UNSUPPORTED', now)
       return false
     }
   }
 
   onStreamLost(now = this.now()): boolean {
-    if (['ENDED', 'SEATED', 'LAYOUT_UNSUPPORTED'].includes(this.state)) return false
+    if (['ENDED', 'LAYOUT_UNSUPPORTED'].includes(this.state)) return false
     if (this.state === 'SUSPENDED' && this.suspendedReason === 'STREAM_LOST') return false
     this.revision += 1
     if (this.adoptedPlan) this.anchorCellIds = [...this.adoptedPlan.cellIds]
@@ -823,7 +983,7 @@ export class SeatGuideAgent {
   }
 
   onStale(now = this.now()): boolean {
-    if (['IDLE', 'ENDED', 'SEATED', 'SUSPENDED', 'LAYOUT_UNSUPPORTED'].includes(this.state)) return false
+    if (['IDLE', 'ENDED', 'SUSPENDED', 'LAYOUT_UNSUPPORTED'].includes(this.state)) return false
     if (this.latestCaptureMs === null || now - this.latestCaptureMs <= 90_000) return false
     this.revision += 1
     if (this.adoptedPlan) this.anchorCellIds = [...this.adoptedPlan.cellIds]
@@ -841,7 +1001,7 @@ export class SeatGuideAgent {
   }
 
   onLayoutChanged(newVersion: number, now = this.now()): boolean {
-    if (this.state === 'ENDED' || this.state === 'SEATED') return false
+    if (this.state === 'ENDED') return false
     if (this.lastBoundVersion !== null && this.lastBoundVersion === newVersion) return false
     this.revision += 1
     this.clearTaskLocal()
@@ -900,9 +1060,7 @@ export class SeatGuideAgent {
     this.adoptedPlan = null
     this.clearPlans()
     this.questionState = null
-    this.splitDeclined = false
-    this.crossRegionDeclined = false
-    this.nonAdjacentDeclined = false
+    this.clearNegotiationMemory()
     this.lastComparisonRevision = null
     this.endedReason = null
     this.suspendedReason = null
@@ -1019,6 +1177,7 @@ export class SeatGuideAgent {
     }
     if (changedSeated) {
       this.seatedCount = nextSeated
+      this.trimSeatedCells()
       this.anchorCellIds = []
     }
     if (rawPatch.region !== undefined) this.prefs.region = rawPatch.region
@@ -1027,9 +1186,7 @@ export class SeatGuideAgent {
     if (rawPatch.neighborLevel !== undefined) this.prefs.neighborLevel = rawPatch.neighborLevel
     if (rawPatch.goalPriority !== undefined) this.prefs.goalPriority = rawPatch.goalPriority
     if (rawPatch.allowSplit !== undefined) this.prefs.allowSplit = rawPatch.allowSplit
-    this.splitDeclined = false
-    this.crossRegionDeclined = false
-    this.nonAdjacentDeclined = false
+    this.clearNegotiationMemory()
     this.lastActionError = null
     if (this.prefs.remember && changedPrefs) this.syncMemoryPreference(now)
     const people = `同行 ${this.groupSize} 人${this.seatedCount > 0 ? `、已坐好 ${this.seatedCount} 人` : ''}，还需 ${this.needCount()} 席`
@@ -1054,20 +1211,65 @@ export class SeatGuideAgent {
 
   applyPreferenceText(text: string, now = this.now()): ParsedPreferenceText {
     const parsed = parsePreferenceText(text)
-    if (parsed.matched) {
-      const result = this.applyPreferenceSuggestion({
-        ...(parsed.groupSize !== undefined ? { groupSize: parsed.groupSize } : {}),
-        ...(parsed.seatedCount !== undefined ? { seatedCount: parsed.seatedCount } : {}),
-        patch: parsed.patch,
-        clarification: null,
-      }, now)
-      if (!result.ok) {
-        this.lastActionError = result.message ?? '选座条件无效'
-        return { ...parsed, matched: false }
-      }
+    if (!parsed.matched) {
+      this.lastActionError = '没有识别到人数或区域偏好，请直接使用下方选项手动设置。'
       return parsed
     }
-    this.lastActionError = '没有识别到人数或区域偏好，请直接使用下方选项手动设置。'
+    if (parsed.clarification) {
+      this.lastActionError = parsed.clarification
+      return { ...parsed, matched: false }
+    }
+    if (parsed.reseatCount !== undefined) {
+      if (parsed.groupSize === undefined && parsed.seatedCount === undefined) {
+        if (parsed.reseatCount > this.groupSize) {
+          this.lastActionError = `换座人数 ${parsed.reseatCount} 人不能大于同行总人数 ${this.groupSize} 人`
+          return { ...parsed, matched: false }
+        }
+        if (this.state === 'SEATED' || this.seatedCount === this.groupSize) {
+          const reseat = this.requestReseat(parsed.reseatCount, undefined, now)
+          if (!reseat.ok) {
+            this.lastActionError = reseat.message ?? '无法发起换座'
+            return { ...parsed, matched: false }
+          }
+          if (Object.keys(parsed.patch).length > 0) {
+            const pref = this.applyPreferenceSuggestion({ patch: parsed.patch }, now)
+            if (!pref.ok) {
+              this.lastActionError = pref.message ?? '选座条件无效'
+              return { ...parsed, matched: false }
+            }
+          }
+          return parsed
+        }
+        const result = this.applyPreferenceSuggestion({
+          seatedCount: Math.max(0, this.groupSize - parsed.reseatCount),
+          patch: parsed.patch,
+          clarification: null,
+        }, now)
+        if (!result.ok) {
+          this.lastActionError = result.message ?? '选座条件无效'
+          return { ...parsed, matched: false }
+        }
+        return parsed
+      }
+    }
+    let seatedCount = parsed.seatedCount
+    if (parsed.groupSize === undefined && seatedCount === undefined && parsed.gap !== undefined) {
+      if (parsed.gap > this.groupSize) {
+        this.lastActionError = `剩余缺口 ${parsed.gap} 席大于同行总人数 ${this.groupSize} 人，请核对后再更新`
+        return { ...parsed, matched: false }
+      }
+      seatedCount = this.groupSize - parsed.gap
+    }
+    const result = this.applyPreferenceSuggestion({
+      ...(parsed.groupSize !== undefined ? { groupSize: parsed.groupSize } : {}),
+      ...(seatedCount !== undefined ? { seatedCount } : {}),
+      patch: parsed.patch,
+      clarification: null,
+    }, now)
+    if (!result.ok) {
+      this.lastActionError = result.message ?? '选座条件无效'
+      return { ...parsed, matched: false }
+    }
     return parsed
   }
 
@@ -1083,9 +1285,7 @@ export class SeatGuideAgent {
     if (patch.goalPriority !== undefined) this.prefs.goalPriority = patch.goalPriority
     if (patch.allowSplit !== undefined) this.prefs.allowSplit = patch.allowSplit
     if (patch.remember !== undefined) this.prefs.remember = patch.remember
-    this.splitDeclined = false
-    this.crossRegionDeclined = false
-    this.nonAdjacentDeclined = false
+    this.clearNegotiationMemory()
     this.lastActionError = null
     if (patch.remember !== undefined) this.syncMemoryPreference(now)
     if (this.board && ['ACTIVE', 'COMPARING', 'NEGOTIATING', 'WAITING'].includes(this.state)) {
@@ -1191,6 +1391,7 @@ export class SeatGuideAgent {
     }
     if (value === this.seatedCount) return { ok: true }
     this.seatedCount = value
+    this.trimSeatedCells()
     this.revision += 1
     this.lastActionError = null
     this.anchorCellIds = []
@@ -1227,7 +1428,10 @@ export class SeatGuideAgent {
     this.revision += 1
     if (this.seatedCount > this.seatedCellIds.size) this.seatedCount = this.seatedCellIds.size
     this.record('ACT', '取消已坐标记', '已移除本地已坐参考标记。', 'neutral', now)
-    if (this.board && !['IDLE', 'SUSPENDED', 'ENDED'].includes(this.state)) this.recompute('seated', now)
+    if (this.board && !['IDLE', 'SUSPENDED', 'ENDED'].includes(this.state)) {
+      if (this.state === 'SEATED' && this.needCount() > 0) this.setState('ACTIVE', now)
+      this.recompute('seated', now)
+    }
     return true
   }
 
@@ -1257,6 +1461,36 @@ export class SeatGuideAgent {
     if (!Number.isInteger(count) || count <= 0 || count > this.groupSize) {
       return { ok: false, reason: 'INVALID_RESEAT_COUNT', message: '换座人数无效' }
     }
+    if (this.state === 'ENDED') {
+      const message = this.endedReason === 'ROOM_CLOSED' ? '教室当前不可用，无法换座' : '本次引导已结束，请重新开始任务'
+      this.lastActionError = message
+      return { ok: false, reason: 'TASK_ENDED', message }
+    }
+    if (this.state === 'LAYOUT_UNSUPPORTED') {
+      const message = this.mappingError ?? '当前布局无法规划，请刷新后重试'
+      this.lastActionError = message
+      return { ok: false, reason: 'LAYOUT_UNSUPPORTED', message }
+    }
+    if (this.state === 'SUSPENDED') {
+      const message = this.suspendedReason === 'STALE' || this.suspendedReason === 'NO_OBSERVATION'
+        ? '当前观测已失效，已撤回方案；请等待新的有效快照后再换座'
+        : '实时连接或布局尚未恢复；请等待新的有效快照后再换座'
+      this.lastActionError = message
+      return { ok: false, reason: 'NOT_READY', message }
+    }
+    if (!this.board) {
+      const message = '尚未取得有效座位数据，请等待刷新后再换座'
+      this.lastActionError = message
+      return { ok: false, reason: 'NO_DATA', message }
+    }
+    if (!this.isSnapshotFresh(now)) {
+      this.suspendForFreshness(this.latestCaptureMs === null || !Number.isFinite(this.latestCaptureMs) ? 'NO_OBSERVATION' : 'STALE', now)
+      const message = this.suspendedReason === 'NO_OBSERVATION'
+        ? '当前缺少有效观测时间，已撤回方案；请等待新的有效快照后再换座'
+        : '当前观测已超过 90 秒有效期，已撤回方案；请等待新的有效快照后再换座'
+      this.lastActionError = message
+      return { ok: false, reason: 'STALE_DATA', message }
+    }
     for (let i = 0; i < count; i += 1) {
       if (cellId && this.seatedCellIds.has(cellId)) {
         this.seatedCellIds.delete(cellId)
@@ -1267,8 +1501,10 @@ export class SeatGuideAgent {
       }
     }
     this.seatedCount = Math.max(0, Math.min(this.seatedCount, this.groupSize - count))
+    this.trimSeatedCells()
     this.revision += 1
     this.endedReason = null
+    this.clearNegotiationMemory()
     this.setState('ACTIVE', now)
     this.record('ACT', `有人要换座，重新确认缺口`, `本轮需要重新安排 ${this.needCount()} 席，不重复扣减已坐人数。`, 'neutral', now)
     this.recompute('seated', now)
@@ -1305,6 +1541,22 @@ export class SeatGuideAgent {
       this.record('CHECK', '拒绝采用过期方案', '页面数据已变化，旧卡片对应修订号已过期。', 'warn', now)
       return { ok: false, reason: 'STALE_PLAN', message: this.lastActionError }
     }
+    if (this.state === 'SUSPENDED' || this.state === 'LAYOUT_UNSUPPORTED' || this.state === 'ENDED') {
+      const message = this.state === 'SUSPENDED'
+        ? '当前数据已撤回，请等待新的有效快照后再采用方案'
+        : '当前状态无法采用方案'
+      this.lastActionError = message
+      return { ok: false, reason: 'NOT_READY', message }
+    }
+    if (!this.board) {
+      this.lastActionError = '当前没有有效座位数据'
+      return { ok: false, reason: 'NO_PLAN', message: this.lastActionError }
+    }
+    if (!this.isSnapshotFresh(now)) {
+      this.suspendForFreshness(this.latestCaptureMs === null || !Number.isFinite(this.latestCaptureMs) ? 'NO_OBSERVATION' : 'STALE', now)
+      this.lastActionError = '当前观测已超过 90 秒有效期或缺少有效采集时间，已撤回方案，请等待新的有效快照'
+      return { ok: false, reason: 'STALE_DATA', message: this.lastActionError }
+    }
     if ((role === 'A' || role === 'B') && this.state !== 'COMPARING') {
       return { ok: false, reason: 'NO_PLAN', message: '当前不在方案比较阶段' }
     }
@@ -1324,9 +1576,7 @@ export class SeatGuideAgent {
       this.prefs.regionLevel = 'soft'
       this.prefs.neighborBothEmpty = role === 'B'
       this.prefs.neighborLevel = 'soft'
-      this.splitDeclined = false
-      this.crossRegionDeclined = false
-      this.nonAdjacentDeclined = false
+      this.clearNegotiationMemory()
       this.clearComparison()
       this.revision += 1
       const fresh: PlanRecord = { ...rebound, revision: this.revision, createdAt: now }
@@ -1361,6 +1611,7 @@ export class SeatGuideAgent {
       this.record('ACT', '采用取舍方案', this.explanation.summary, 'good', now)
       return { ok: true }
     }
+    this.revision += 1
     const fresh: PlanRecord = { ...rebound, revision: this.revision, createdAt: now }
     this.adoptedPlan = fresh
     this.primaryPlan = fresh
@@ -1394,6 +1645,8 @@ export class SeatGuideAgent {
     if (optionId === 'choose_a') return this.adoptPlan('A', expectedRevision, now)
     if (optionId === 'choose_b') return this.adoptPlan('B', expectedRevision, now)
     if (optionId === 'wait') {
+      if (question.kind === 'compare') this.compareWaitSignature = this.compareFingerprint()
+      if (question.kind === 'adopt_split') this.adoptSplitWaitSignature = this.adoptSplitFingerprint()
       if (question.kind === 'ask_split') this.splitDeclined = true
       if (question.kind === 'ask_cross_region') this.crossRegionDeclined = true
       if (question.kind === 'ask_non_adjacent') this.nonAdjacentDeclined = true
@@ -1416,7 +1669,7 @@ export class SeatGuideAgent {
     }
     if (optionId === 'allow_cross_region') {
       this.questionState = null
-      this.crossRegionDeclined = false
+      this.clearNegotiationMemory()
       this.prefs.allowCrossRegion = true
       this.revision += 1
       this.record('ACT', '同意跨区域寻找', '正在其他区域按图上相对距离选择附近合规座位。', 'neutral', now)
@@ -1442,7 +1695,7 @@ export class SeatGuideAgent {
     }
     if (optionId === 'allow_split') {
       this.questionState = null
-      this.splitDeclined = false
+      this.clearNegotiationMemory()
       this.prefs.allowSplit = true
       this.revision += 1
       this.record('ACT', '允许分排', '按分排条件重新评估，采用前仍需确认。', 'neutral', now)
@@ -1454,7 +1707,7 @@ export class SeatGuideAgent {
     }
     if (optionId === 'allow_non_adjacent') {
       this.questionState = null
-      this.nonAdjacentDeclined = false
+      this.clearNegotiationMemory()
       this.prefs.allowNonAdjacent = true
       this.revision += 1
       this.record('ACT', '同意仅按区域安排', '普通地图不保证相邻，只按区域与相对位置找足缺口。', 'neutral', now)

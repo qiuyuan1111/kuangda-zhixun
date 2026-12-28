@@ -200,6 +200,8 @@ const seatedInput = ref(String(agentView.value.objective.seatedCount))
 const seatedError = ref('')
 const actionError = ref('')
 const focusKeys = ref<string[]>([])
+const compactMode = ref(false)
+const locateLabel = ref('')
 let traceExpanded = ref(false)
 
 watch(() => agentView.value.objective.groupSize, (value) => {
@@ -719,13 +721,18 @@ function onResetMemory() {
   syncAgent()
 }
 
-function onFocusPlan(plan: { seatKeys: string[] }) {
+function onFocusPlan(plan: GuidePlanView) {
   focusKeys.value = [...plan.seatKeys]
+  locateLabel.value = `${planRoleTitle(plan)} · ${plan.regionText}`
+  if (typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches) {
+    compactMode.value = true
+  }
 }
 
 function onAnswerQuestion(optionId: GuideQuestionOptionId, expectedRevision?: number) {
   actionError.value = ''
   const result = agent.answerQuestion(optionId, expectedRevision ?? questionRevision.value)
+  if (result.ok) focusKeys.value = []
   syncAgent()
   if (!result.ok) actionError.value = result.message ?? '当前选项无法应用，请按最新方案确认'
 }
@@ -733,10 +740,9 @@ function onAnswerQuestion(optionId: GuideQuestionOptionId, expectedRevision?: nu
 function onAdoptPlan(role: 'PRIMARY' | 'BACKUP', plan: GuidePlanView) {
   actionError.value = ''
   const result = agent.adoptPlan(role, plan.revision)
-  if (!result.ok) {
-    actionError.value = result.message ?? '该方案已失效，已按最新状态重新评估'
-    syncAgent()
-  }
+  if (!result.ok) actionError.value = result.message ?? '该方案已失效，已按最新状态重新评估'
+  else focusKeys.value = []
+  syncAgent()
 }
 
 function onToggleAvoidSelected() {
@@ -799,6 +805,8 @@ function onRestartTask() {
   seatedError.value = ''
   actionError.value = ''
   focusKeys.value = []
+  compactMode.value = false
+  locateLabel.value = ''
   syncAgent()
 }
 
@@ -828,12 +836,21 @@ function traceTime(at: string): string {
 }
 
 function planKindText(plan: GuidePlanView): string {
+  if (!agentView.value.trustedAdjacency && plan.cellCount > 1) {
+    return `按区域 ${plan.cellCount} 席（不保证相邻） · ${plan.regionText}`
+  }
   const shape = plan.segmentCount > 1
     ? `分排 ${plan.segments.map((segment) => segment.length).join('+')}`
     : plan.cellCount === 1
       ? '单座'
       : `同排连续 ${plan.cellCount} 席`
   return `${shape} · ${plan.regionText}`
+}
+
+function planShapeText(plan: GuidePlanView): string {
+  if (!agentView.value.trustedAdjacency && plan.cellCount > 1) return '不保证相邻'
+  if (plan.cellCount === 1) return '单座'
+  return plan.segmentCount > 1 ? `分排 ${planSegmentText(plan)}` : '同排连续'
 }
 
 function planSegmentText(plan: GuidePlanView): string {
@@ -861,6 +878,7 @@ function planRoleTitle(plan: GuidePlanView): string {
 }
 
 function planTradeoff(plan: GuidePlanView): string {
+  if (!agentView.value.trustedAdjacency && plan.cellCount > 1) return '按区域安排，不保证相邻'
   const neighborWanted = agentView.value.objective.neighborBothEmpty
   if (neighborWanted && plan.neighborSatisfied && !plan.regionMatches) return '满足邻座两侧空闲，跨出偏好区域'
   if (neighborWanted && !plan.neighborSatisfied && plan.regionMatches) return '保留偏好区域，邻座条件未满足'
@@ -874,6 +892,7 @@ function optionLabel(id: GuideQuestionOptionId): string {
 }
 
 function planOverlaySegments(plan: GuidePlanView): string[][] {
+  if (!agentView.value.trustedAdjacency && plan.cellCount > 1) return [plan.seatKeys]
   const keyByCellId = new Map(plan.cellIds.map((id, index) => [id, plan.seatKeys[index]!]))
   const segments = plan.segments
     .map((segment) => segment.cellIds.map((id) => keyByCellId.get(id)).filter((key): key is string => Boolean(key)))
@@ -1069,6 +1088,10 @@ watch(() => props.open, (open) => {
   if (open) {
     void refreshModelStatus()
     void repairSession.refreshMine().then(syncRepair)
+  } else {
+    focusKeys.value = []
+    compactMode.value = false
+    locateLabel.value = ''
   }
 })
 
@@ -1093,11 +1116,31 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
     <aside
       v-if="open"
       class="guide-drawer"
+      :class="{ compact: compactMode }"
       role="dialog"
       aria-modal="true"
       aria-label="智选同行选座助手"
       data-testid="guide-drawer"
     >
+      <template v-if="compactMode">
+        <div class="compact-bar" data-testid="guide-compact">
+          <span class="drawer-mark compact-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M16 3.5 19.2 12l8.6 3.2-8.6 3.3L16 27l-3.2-8.5L4.2 15.2 12.8 12 16 3.5Z" fill="currentColor" />
+              <circle cx="24.5" cy="7.5" r="2.6" fill="#F4CA7D" />
+            </svg>
+          </span>
+          <div class="compact-text">
+            <b>已定位：{{ locateLabel || '目标座位' }}</b>
+            <small>{{ selectedSeat ? `已选中 ${seatPresentation(selectedSeat).label}，可直接点击地图座位` : '高亮保留，可直接点击地图座位' }}</small>
+          </div>
+          <button type="button" class="btn primary compact compact-expand" data-testid="guide-expand" @click="compactMode = false">展开助手</button>
+          <button type="button" class="drawer-close compact-close" aria-label="关闭选座助手" data-testid="guide-close" @click="emit('close')">
+            <Glyph name="Close" :size="18" />
+          </button>
+        </div>
+      </template>
+      <template v-else>
       <header class="drawer-head">
         <div class="drawer-title">
           <span class="drawer-mark" aria-hidden="true">
@@ -1389,7 +1432,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
               <span class="locate-hint">定位</span>
             </button>
             <div class="plan-facts">
-              <span class="fact-pill">{{ plan.cellCount }} 席 · {{ plan.segmentCount > 1 ? `分排 ${planSegmentText(plan)}` : '同排连续' }}</span>
+              <span class="fact-pill">{{ plan.cellCount }} 席 · {{ planShapeText(plan) }}</span>
               <span v-if="!plan.regionMatches && objective.region !== 'ANY'" class="warn-chip">区域外</span>
               <span v-if="plan.overlap > 0" class="fact-pill">保留原方案 {{ plan.overlap }} 席</span>
               <span class="fact-text">{{ plan.neighborSummary }}</span>
@@ -1500,6 +1543,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
         @discard-draft="onRepairDiscard"
         @refresh-mine="refreshRepairMine"
       />
+      </template>
     </aside>
   </Teleport>
 </template>
@@ -1516,6 +1560,18 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
   animation:drawer-in .2s ease-out;
 }
 @keyframes drawer-in{from{transform:translateX(28px);opacity:.6}to{transform:none;opacity:1}}
+.guide-drawer.compact{
+  top:auto;bottom:12px;left:12px;right:12px;width:auto;max-width:none;max-height:none;
+  border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 30px #102c2633;
+  background:#fff;animation:none;
+}
+.compact-bar{display:flex;align-items:center;gap:8px;padding:10px 10px 10px 12px;min-width:0}
+.compact-mark{width:34px;height:34px;border-radius:10px}
+.compact-text{display:grid;gap:2px;min-width:0;flex:1 1 auto}
+.compact-text b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compact-text small{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compact-expand{flex:0 0 auto;min-height:44px}
+.compact-close{width:44px;height:44px;flex:0 0 auto}
 .drawer-head{
   display:flex;align-items:center;gap:10px;flex:0 0 auto;
   padding:14px 14px 14px 16px;background:#fff;border-bottom:1px solid var(--line);
@@ -1723,6 +1779,13 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
     box-shadow:0 -16px 42px #102c2633;animation:sheet-in .22s ease-out;
   }
   @keyframes sheet-in{from{transform:translateY(28px);opacity:.6}to{transform:none;opacity:1}}
+  .guide-drawer.compact{
+    top:auto;left:0;right:0;bottom:0;width:100%;border-left:none;border-right:none;border-bottom:none;
+    border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom);
+  }
+  .compact-bar{padding:8px 10px 8px 12px;gap:6px}
+  .compact-mark{width:32px;height:32px}
+  .compact-expand{padding:8px 10px;font-size:12px}
   .drawer-head{padding:12px 12px 10px 14px}
   .drawer-scroll{padding:10px 12px calc(18px + env(safe-area-inset-bottom))}
   .btn.compact,.group-chip,.seg-toggle button,.model-link,.link-btn,.toggle-btn,.kind-toggle,.select-row select,.inline-field input,.one-line input{min-height:44px}
