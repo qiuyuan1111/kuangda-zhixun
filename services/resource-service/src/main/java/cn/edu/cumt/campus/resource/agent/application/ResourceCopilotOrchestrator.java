@@ -61,12 +61,18 @@ public class ResourceCopilotOrchestrator {
     private static final int MAX_PATROL_NOTICE_PROPOSALS = 3;
     private static final int MAX_PATROL_TOTAL_PROPOSALS = 4;
     private static final Pattern SCHEDULE_DATE_WINDOW_PATTERN = Pattern.compile(
-            "(明天|明日|后天|下周|本周[一二三四五六日天]|周[一二三四五六日天]|星期[一二三四五六日天]"
+            "(明早|明晚|明天|明日|后天|今晚|今早|下周|本周[一二三四五六日天]|周[一二三四五六日天]|星期[一二三四五六日天]"
                     + "|20\\d{2}-\\d{2}-\\d{2}|\\d{1,2}月\\d{1,2}[日号])"
     );
     private static final Pattern SCHEDULE_PERIOD_WINDOW_PATTERN = Pattern.compile(
-            "((?:1-2|3-4|5-6|7-8|9-10|11-12|[一二三四五六七八九十]+[-—至到][一二三四五六七八九十]+)\\s*节"
-                    + "|(?:上午|下午|晚上|明早|明晚)\\s*(?:\\d|[一二三四五六七八九十]))"
+            "(第?\\s*\\d{1,2}\\s*[-—~至到、]\\s*\\d{1,2}\\s*节"
+                    + "|第\\s*\\d{1,2}\\s*节"
+                    + "|第?\\s*(?:一二|三四|五六|七八|九十|十一十二"
+                    + "|[一二三四五六七八九十]+[-—~至到、][一二三四五六七八九十]+)\\s*节"
+                    + "|第\\s*[一二三四五六七八九十]+\\s*节"
+                    + "|(?<!\\d)(?:[01]?\\d|2[0-3])[:：][0-5]\\d(?!\\d)"
+                    + "|(?<!\\d)(?:[01]?\\d|2[0-3])\\s*点(?:半|[0-5]?\\d分?)?"
+                    + "|(?:上午|下午|晚上|晚间|午间|中午|凌晨))"
     );
 
     private final ResourceProperties properties;
