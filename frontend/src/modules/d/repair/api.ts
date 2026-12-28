@@ -18,9 +18,7 @@ export const D_CONTEXT_TIMEOUT_MS = 5000
 
 function isAbortError(error: unknown): boolean {
   return (
-    (typeof DOMException !== 'undefined' &&
-      error instanceof DOMException &&
-      error.name === 'AbortError') ||
+    (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') ||
     (error instanceof Error && error.name === 'AbortError')
   )
 }
@@ -51,26 +49,22 @@ export function createRepairApiAdapter(
   const contextTimeoutMs = options.contextTimeoutMs ?? D_CONTEXT_TIMEOUT_MS
   return {
     issueContext(input: IssueContextRequest) {
-      return withRequestTimeout(
-        contextTimeoutMs,
-        '签发反馈上下文超时，未向 E 提交',
-        async signal => {
-          const result = await apiPost<{ ctx: string; expiresAt: string }>(
-            `/api/v1/seatmap/rooms/${encodeURIComponent(input.roomId)}/feedback-contexts`,
-            { seatKey: input.seatKey, layoutVersion: input.layoutVersion },
-            {
-              role: 'STUDENT',
-              headers: { 'X-Page-Id': input.pageId },
-              idempotencyKey: input.idempotencyKey,
-              signal,
-            },
-          )
-          return result.data
-        },
-      )
+      return withRequestTimeout(contextTimeoutMs, '签发反馈上下文超时，未向 E 提交', async (signal) => {
+        const result = await apiPost<{ ctx: string; expiresAt: string }>(
+          `/api/v1/seatmap/rooms/${encodeURIComponent(input.roomId)}/feedback-contexts`,
+          { seatKey: input.seatKey, layoutVersion: input.layoutVersion },
+          {
+            role: 'STUDENT',
+            headers: { 'X-Page-Id': input.pageId },
+            idempotencyKey: input.idempotencyKey,
+            signal,
+          },
+        )
+        return result.data
+      })
     },
     createFeedback(input: CreateFeedbackRequest) {
-      return withRequestTimeout(createTimeoutMs, '提交请求超时，结果待核实', async signal => {
+      return withRequestTimeout(createTimeoutMs, '提交请求超时，结果待核实', async (signal) => {
         const result = await apiPost<PendingTicketReceipt>(
           '/api/v1/governance/feedbacks',
           { ctx: input.ctx, type: input.type, description: input.description },

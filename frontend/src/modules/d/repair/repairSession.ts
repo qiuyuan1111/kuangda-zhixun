@@ -12,6 +12,7 @@ import {
   MAX_REPAIR_INPUT_CHARS,
   PROBLEM_TYPES,
   type AnalysisOutcome,
+  type AnalysisSource,
   type BindingValidation,
   type BindingValidator,
   type CreateFeedbackRequest,
@@ -89,6 +90,7 @@ export interface RepairTaskView {
   suggestedTypes: RepairProblemType[]
   parserIntent: RepairIntent | null
   parserNotice: string | null
+  analysisSource: AnalysisSource | null
   analysisBusy: boolean
   analysisError: string | null
   revision: number
@@ -152,6 +154,7 @@ interface RepairTask {
   suggestedTypes: RepairProblemType[]
   parserIntent: RepairIntent | null
   parserNotice: string | null
+  analysisSource: AnalysisSource | null
   analysisBusy: boolean
   analysisError: string | null
   revision: number
@@ -220,31 +223,20 @@ function normalizeMinePage(value: unknown): MyFeedbackPage {
     throw new Error('本人反馈列表格式异常')
   }
   const page = value as Partial<MyFeedbackPage>
-  if (
-    !Array.isArray(page.items) ||
-    !Number.isInteger(page.page) ||
-    !Number.isInteger(page.pageSize) ||
-    !Number.isInteger(page.total)
-  ) {
+  if (!Array.isArray(page.items) || !Number.isInteger(page.page) || !Number.isInteger(page.pageSize) || !Number.isInteger(page.total)) {
     throw new Error('本人反馈列表格式异常')
   }
   const items: MyFeedbackItem[] = []
   for (const raw of page.items as unknown[]) {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
-      throw new Error('本人反馈列表项格式异常')
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('本人反馈列表项格式异常')
     const item = raw as Record<string, unknown>
     if (
-      typeof item.ticketNo !== 'string' ||
-      !item.ticketNo ||
-      typeof item.status !== 'string' ||
-      !['PENDING', 'PROCESSING', 'MANUAL_REVIEW', 'REPAIRED', 'CLOSED'].includes(item.status) ||
-      typeof item.type !== 'string' ||
-      !(PROBLEM_TYPES as readonly string[]).includes(item.type) ||
+      typeof item.ticketNo !== 'string' || !item.ticketNo ||
+      typeof item.status !== 'string' || !['PENDING', 'PROCESSING', 'MANUAL_REVIEW', 'REPAIRED', 'CLOSED'].includes(item.status) ||
+      typeof item.type !== 'string' || !(PROBLEM_TYPES as readonly string[]).includes(item.type) ||
       typeof item.description !== 'string' ||
-      typeof item.createdAt !== 'string' ||
-      !Number.isFinite(Date.parse(item.createdAt)) ||
-      typeof item.updatedAt !== 'string' ||
-      !Number.isFinite(Date.parse(item.updatedAt))
+      typeof item.createdAt !== 'string' || !Number.isFinite(Date.parse(item.createdAt)) ||
+      typeof item.updatedAt !== 'string' || !Number.isFinite(Date.parse(item.updatedAt))
     ) {
       throw new Error('本人反馈列表项字段不符合 IF-E-02 契约')
     }
@@ -277,17 +269,15 @@ export class RepairSession {
     this.api = options.api
     this.now = options.now ?? (() => Date.now())
     this.keyFactory = options.keyFactory ?? ((prefix: string) => createIdempotencyKey(prefix))
-    this.analyzer =
-      options.analyzer ??
-      ((text: string) =>
-        analyzeIssueText(text, {
-          adapter: options.adapter,
-          timeoutMs: options.parseTimeoutMs,
-        }))
+    this.analyzer = options.analyzer ?? ((text: string) =>
+      analyzeIssueText(text, {
+        adapter: options.adapter,
+        timeoutMs: options.parseTimeoutMs,
+      }))
   }
 
   private activeTask(): RepairTask | null {
-    return this.activeTaskId ? (this.tasks.get(this.activeTaskId) ?? null) : null
+    return this.activeTaskId ? this.tasks.get(this.activeTaskId) ?? null : null
   }
 
   private bindingOf(task: RepairTask): RepairBindingSnapshot {
@@ -308,13 +298,7 @@ export class RepairSession {
    * 同一物理座位的未完成草稿在重新点选后沿用并更新页面绑定；不同座位不会自动改写旧草稿目标。
    */
   openForSeat(input: OpenRepairSeatInput): RepairTaskView | null {
-    if (
-      !input.seatKey ||
-      !input.cellId ||
-      !input.pageId ||
-      !Number.isInteger(input.layoutVersion) ||
-      input.layoutVersion < 1
-    ) {
+    if (!input.seatKey || !input.cellId || !input.pageId || !Number.isInteger(input.layoutVersion) || input.layoutVersion < 1) {
       return null
     }
     const active = this.activeTask()
@@ -331,8 +315,7 @@ export class RepairSession {
       active.parseSeq += 1
       active.analysisBusy = false
       active.requiresRebind = true
-      active.bindingWarning =
-        '已改选其他报修目标，原草稿首次上报已暂停；如需上报原座请重新点选核对。'
+      active.bindingWarning = '已改选其他报修目标，原草稿首次上报已暂停；如需上报原座请重新点选核对。'
       const paused = active.submission
       paused.status = 'FAILED'
       paused.errorCode = null
@@ -365,6 +348,7 @@ export class RepairSession {
         suggestedTypes: [],
         parserIntent: null,
         parserNotice: null,
+        analysisSource: null,
         analysisBusy: false,
         analysisError: null,
         revision: 1,
@@ -442,6 +426,7 @@ export class RepairSession {
     task.parseSeq += 1
     task.analysisBusy = false
     task.analysisError = null
+    task.analysisSource = null
     task.revision += 1
     return true
   }
@@ -475,6 +460,7 @@ export class RepairSession {
     }
     if (seq !== task.parseSeq || this.tasks.get(task.id) !== task) return null
     task.analysisBusy = false
+    task.analysisSource = outcome.source
     const understanding = outcome.understanding
 
     const sameText = task.clarificationAskedForText === text
@@ -519,8 +505,7 @@ export class RepairSession {
   }
 
   private intentNotice(intent: RepairIntent): string | null {
-    if (intent === 'PREFERENCE_ONLY')
-      return '这条描述属于偏好调整，无需上报；可直接“只换座”或撤销避开。'
+    if (intent === 'PREFERENCE_ONLY') return '这条描述属于偏好调整，无需上报；可直接“只换座”或撤销避开。'
     if (intent === 'NO_REPAIR') return '已按“无需上报”处理，不会创建工单；如不需要换座可直接关闭。'
     if (intent === 'CREATE_DRAFT') return '已整理为报修草稿，请核对分类和描述；确认前不会上报。'
     return null
@@ -548,10 +533,7 @@ export class RepairSession {
   setDescription(description: string): boolean {
     const task = this.activeTask()
     if (!task || this.isLocked(task)) return false
-    const next = limitDescription(
-      typeof description === 'string' ? description : '',
-      MAX_REPAIR_DESCRIPTION_CHARS,
-    )
+    const next = limitDescription(typeof description === 'string' ? description : '', MAX_REPAIR_DESCRIPTION_CHARS)
     const contentChanged = next !== task.description
     const touchedChanged = !task.descriptionTouched
     task.descriptionTouched = true
@@ -582,10 +564,7 @@ export class RepairSession {
     return true
   }
 
-  private checkBinding(
-    task: RepairTask,
-    validateBinding: BindingValidator,
-  ): { ok: true } | { ok: false; reason: string } {
+  private checkBinding(task: RepairTask, validateBinding: BindingValidator): { ok: true } | { ok: false; reason: string } {
     if (task.requiresRebind) {
       return { ok: false, reason: task.bindingWarning ?? '请重新点选原故障座位确认报修对象。' }
     }
@@ -604,9 +583,7 @@ export class RepairSession {
     if (!result.eligible) {
       return {
         ok: false,
-        reason:
-          result.eligibilityReason ??
-          '原座当前不是已确认空闲且未受限的可推荐座位，仅可避开或换座。',
+        reason: result.eligibilityReason ?? '原座当前不是已确认空闲且未受限的可推荐座位，仅可避开或换座。',
       }
     }
     return { ok: true }
@@ -638,8 +615,7 @@ export class RepairSession {
       return { ok: false, reason: 'IN_FLIGHT' }
     }
     if (submission.status === 'ACCEPTED') return { ok: false, reason: 'ALREADY_ACCEPTED' }
-    if (submission.status === 'UNKNOWN')
-      return { ok: false, reason: 'UNKNOWN_PENDING_VERIFICATION' }
+    if (submission.status === 'UNKNOWN') return { ok: false, reason: 'UNKNOWN_PENDING_VERIFICATION' }
     if (task.analysisBusy) return { ok: false, reason: 'ANALYZING' }
 
     const cleaned = limitDescription(
@@ -694,11 +670,7 @@ export class RepairSession {
         idempotencyKey: contextIdempotencyKey,
       })
     } catch (error) {
-      if (
-        this.tasks.get(task.id) === task &&
-        task.pageEpoch === epoch &&
-        submission.status === 'SIGNING'
-      ) {
+      if (this.tasks.get(task.id) === task && task.pageEpoch === epoch && submission.status === 'SIGNING') {
         const info = errorDetails(error)
         submission.status = 'FAILED'
         submission.errorCode = info.code
@@ -707,17 +679,10 @@ export class RepairSession {
       }
       return { ok: false, reason: 'CONTEXT_FAILED' }
     }
-    if (
-      this.tasks.get(task.id) !== task ||
-      task.pageEpoch !== epoch ||
-      submission.status !== 'SIGNING'
-    ) {
+    if (this.tasks.get(task.id) !== task || task.pageEpoch !== epoch || submission.status !== 'SIGNING') {
       return { ok: false, reason: 'PAGE_CHANGED' }
     }
-    const expiresAtMs =
-      typeof contextResult?.expiresAt === 'string'
-        ? Date.parse(contextResult.expiresAt)
-        : Number.NaN
+    const expiresAtMs = typeof contextResult?.expiresAt === 'string' ? Date.parse(contextResult.expiresAt) : Number.NaN
     const contextValid =
       typeof contextResult?.ctx === 'string' &&
       contextResult.ctx.length > 0 &&
@@ -759,7 +724,7 @@ export class RepairSession {
 
     submission.contextExpiresAt = contextResult.expiresAt
     submission.attemptStartedAt = now
-    submission.knownTicketNosBeforeAttempt = this.myTickets.map(ticket => ticket.ticketNo)
+    submission.knownTicketNosBeforeAttempt = this.myTickets.map((ticket) => ticket.ticketNo)
     const request: StoredRequest = {
       ctx: contextResult.ctx,
       type: typeAtStart,
@@ -798,8 +763,7 @@ export class RepairSession {
         submission.status = 'UNKNOWN'
         submission.errorCode = null
         submission.traceId = null
-        submission.errorMessage =
-          'E 返回结果格式异常，提交结果待核实；请先核实本人工单，必要时重试同一请求。'
+        submission.errorMessage = 'E 返回结果格式异常，提交结果待核实；请先核实本人工单，必要时重试同一请求。'
         return false
       }
       const acceptedAt = this.now()
@@ -841,8 +805,7 @@ export class RepairSession {
         submission.status = 'UNKNOWN'
         submission.errorCode = info.code
         submission.traceId = info.traceId
-        submission.errorMessage =
-          '提交结果待核实：请求超时或网络中断。请先核实本人工单；如未查到，可重试同一请求，不会重复建单。'
+        submission.errorMessage = '提交结果待核实：请求超时或网络中断。请先核实本人工单；如未查到，可重试同一请求，不会重复建单。'
       }
       return false
     }
@@ -866,12 +829,11 @@ export class RepairSession {
     const startedAt = task.submission.attemptStartedAt ?? 0
     const known = new Set(task.submission.knownTicketNosBeforeAttempt)
     return (
-      this.myTickets.find(
-        ticket =>
-          !known.has(ticket.ticketNo) &&
-          ticket.type === request.type &&
-          ticket.description === request.description &&
-          Date.parse(ticket.createdAt) >= startedAt - 2000,
+      this.myTickets.find((ticket) =>
+        !known.has(ticket.ticketNo) &&
+        ticket.type === request.type &&
+        ticket.description === request.description &&
+        Date.parse(ticket.createdAt) >= startedAt - 2000,
       ) ?? null
     )
   }
@@ -908,7 +870,7 @@ export class RepairSession {
     const currentStatus: string = task.submission.status
     if (currentStatus === 'ACCEPTED') {
       return task.submission.ticketNo
-        ? (this.myTickets.find(ticket => ticket.ticketNo === task.submission.ticketNo) ?? null)
+        ? this.myTickets.find((ticket) => ticket.ticketNo === task.submission.ticketNo) ?? null
         : null
     }
     if (!this.mineError) {
@@ -919,14 +881,13 @@ export class RepairSession {
   }
 
   private upsertMyTicket(ticket: MyFeedbackItem): void {
-    const others = this.myTickets.filter(item => item.ticketNo !== ticket.ticketNo)
+    const others = this.myTickets.filter((item) => item.ticketNo !== ticket.ticketNo)
     this.myTickets = [ticket, ...others].sort(
-      (a, b) =>
-        Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.ticketNo.localeCompare(a.ticketNo),
+      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.ticketNo.localeCompare(a.ticketNo),
     )
   }
 
-  /** IF-E-02：仅按当前登录学生读取本人反馈，按页取回；工单进度只读取 E，不改变 D 可用性。 */
+  /** IF-E-02：仅按当前模拟学生读取本人反馈，按页取回；工单进度只读取 E，不改变 D 可用性。 */
   async refreshMine(): Promise<MyFeedbackPage | null> {
     this.mineLoading = true
     this.mineError = null
@@ -936,7 +897,7 @@ export class RepairSession {
       this.mineLoadedAt = this.now()
       for (const task of this.tasks.values()) {
         if (!task.submission.ticketNo) continue
-        const found = page.items.find(ticket => ticket.ticketNo === task.submission.ticketNo)
+        const found = page.items.find((ticket) => ticket.ticketNo === task.submission.ticketNo)
         if (found) {
           task.submission.ticketStatus = found.status
           task.submission.updatedAt = found.updatedAt
@@ -989,7 +950,7 @@ export class RepairSession {
   private taskView(task: RepairTask): RepairTaskView {
     const submission = task.submission
     const ticket = submission.ticketNo
-      ? (this.myTickets.find(item => item.ticketNo === submission.ticketNo) ?? null)
+      ? this.myTickets.find((item) => item.ticketNo === submission.ticketNo) ?? null
       : null
     const draftValidationMessage = !task.type
       ? '请选择问题分类，或先输入描述并点击“识别并整理”'
@@ -1013,6 +974,7 @@ export class RepairSession {
       suggestedTypes: [...task.suggestedTypes],
       parserIntent: task.parserIntent,
       parserNotice: task.parserNotice,
+      analysisSource: task.analysisSource,
       analysisBusy: task.analysisBusy,
       analysisError: task.analysisError,
       revision: task.revision,
@@ -1032,10 +994,8 @@ export class RepairSession {
         updatedAt: ticket?.updatedAt ?? submission.updatedAt,
         canRetrySame: submission.status === 'UNKNOWN' && submission.request !== null,
         canVerifyUnknown: submission.status === 'UNKNOWN',
-        canStartNewAttempt:
-          (submission.status === 'EDITING' || submission.status === 'FAILED') &&
-          draftReady &&
-          !task.requiresRebind,
+        canStartNewAttempt: (submission.status === 'EDITING' || submission.status === 'FAILED') &&
+          draftReady && !task.requiresRebind,
         contextExpiresAt: submission.contextExpiresAt,
         verifiedNotFound: submission.verifiedNotFound,
       },
@@ -1049,7 +1009,7 @@ export class RepairSession {
       active: active ? this.taskView(active) : null,
       hasActiveTask: active !== null,
       tasksCount: this.tasks.size,
-      myTickets: this.myTickets.map(ticket => ({ ...ticket })),
+      myTickets: this.myTickets.map((ticket) => ({ ...ticket })),
       mineLoading: this.mineLoading,
       mineError: this.mineError,
       mineLoadedAt: this.mineLoadedAt,

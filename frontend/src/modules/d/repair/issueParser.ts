@@ -32,15 +32,13 @@ const PEER_PATTERN =
   /(另外|其他|其余|同伴|朋友|同学|他们|两个人|两人|两位|二位).{0,10}(别动|不动|尽量别动|尽量不动|别挪|不要挪|保留|少挪)|尽量(?:保留|不动).{0,8}(同伴|朋友|同学|他们|位置|座位)|别让.{0,6}(另外|同伴|他们|朋友|同学).{0,6}挪|保留(?:同伴|朋友|同学|他们).{0,4}(位置|座位)?的角度?/
 const PREFERENCE_PATTERN =
   /换一个|换座|换个位置|太靠前|太靠后|太偏|位置不好|位置不合适|不太合适|不喜欢|想坐得?靠前|想坐得?靠后|靠前一点|靠后一点/
-const NO_REPORT_PATTERN =
-  /别上报|不要上报|不用上报|暂不上报|先不上报|别报修|不要报修|不用报修|别反馈|不用反馈|不要反馈|不报修|不反馈/
+const NO_REPORT_PATTERN = /别上报|不要上报|不用上报|暂不上报|先不上报|别报修|不要报修|不用报修|别反馈|不用反馈|不要反馈|不报修|不反馈/
 const NEGATION_PATTERN =
   /没坏|没有坏|没破|没有破|没问题|没毛病|好好的|是好的|正常|能用|可以用|不用修|不需要修|没故障|没有故障/
 const VAGUE_PATTERN = /用不了|不能用|没法用|有问题|不行|不好用|坏了|有故障|不太行/
 const MAP_EMPTY_PATTERN =
   /(图上|座位图|地图|图片|显示|标着|标注|标的).{0,12}(空|空闲|没人|可用|绿色|没占)|(^|[，,\s])(空的|空着)/
-const MAP_NOT_EMPTY_PATTERN =
-  /(图上|座位图|地图|显示|标着|标注|标的).{0,8}(不是|并非|没有显示|不显示).{0,6}空/
+const MAP_NOT_EMPTY_PATTERN = /(图上|座位图|地图|显示|标着|标注|标的).{0,8}(不是|并非|没有显示|不显示).{0,6}空/
 const SCENE_PERSON_PATTERN =
   /(现场|实际|其实|到了|过去|进来|结果).{0,12}(有人|坐了人|坐人|坐着人|占着|被占)|有人坐|坐了人|坐了一个人|有人占/
 const SCENE_ITEM_PATTERN =
@@ -64,10 +62,7 @@ function emptyUnderstanding(intent: RepairIntent = 'CLARIFY'): IssueUnderstandin
 
 function cleanClause(clause: string): string {
   return clause
-    .replace(
-      /^(这里的|这个|这张|我们这的|我这边|这里|那边|旁边|现场|发现|刚刚|刚才|这处|此处)+/,
-      '',
-    )
+    .replace(/^(这里的|这个|这张|我们这的|我这边|这里|那边|旁边|现场|发现|刚刚|刚才|这处|此处)+/, '')
     .replace(/(?:帮我|请|麻烦)?(?:报修|上报|反馈|维修|检修|修一下|处理一下).*$/, '')
     .replace(/[了的啊呀吧呢]+$/g, '')
     .trim()
@@ -112,16 +107,12 @@ function joinFaultDescriptions(clauses: string[], suffix: string): string {
  */
 export function parseIssueText(rawText: string): IssueUnderstanding {
   const safeText = typeof rawText === 'string' ? rawText : ''
-  const text = safeText
-    .replace(/\s+/g, ' ')
-    .replace(/／/g, '/')
-    .trim()
-    .slice(0, MAX_REPAIR_INPUT_CHARS)
+  const text = safeText.replace(/\s+/g, ' ').replace(/／/g, '/').trim().slice(0, MAX_REPAIR_INPUT_CHARS)
   if (!text) return emptyUnderstanding('EMPTY')
 
   const clauses = text
     .split(/[，,。；;！!？?\n\r/]+/)
-    .map(item => item.trim())
+    .map((item) => item.trim())
     .filter(Boolean)
 
   let keepPeers = false
@@ -155,8 +146,7 @@ export function parseIssueText(rawText: string): IssueUnderstanding {
       continue
     }
     if (DAMAGE_PATTERN.test(faultClause)) damageClauses.push(normalizeDamageClause(faultClause))
-    if (FACILITY_PATTERN.test(faultClause))
-      facilityClauses.push(normalizeFacilityClause(faultClause))
+    if (FACILITY_PATTERN.test(faultClause)) facilityClauses.push(normalizeFacilityClause(faultClause))
   }
 
   const mapEmpty =
@@ -189,15 +179,15 @@ export function parseIssueText(rawText: string): IssueUnderstanding {
   if (hasFacility) categories.push('FACILITY')
   if (stateMismatch) categories.push('STATE_MISMATCH')
 
-  const contradiction = (negatedFurniture && hasDamage) || (negatedFacility && hasFacility)
+  const contradiction =
+    (negatedFurniture && hasDamage) || (negatedFacility && hasFacility)
   if (contradiction) {
     return {
       intent: 'CLARIFY',
       type: null,
       description: '',
       keepPeers,
-      clarification:
-        '描述中同时出现“没坏/正常”和故障描述，请核对事实后选择当前要上报的一件事，或只换座。',
+      clarification: '描述中同时出现“没坏/正常”和故障描述，请核对事实后选择当前要上报的一件事，或只换座。',
       suggestedTypes: categories,
     }
   }
@@ -208,7 +198,7 @@ export function parseIssueText(rawText: string): IssueUnderstanding {
       type: null,
       description: '',
       keepPeers,
-      clarification: `你同时提到了${categories.map(item => `“${problemTypeLabel(item)}”`).join('和')}，请选择当前要上报的一件事。`,
+      clarification: `你同时提到了${categories.map((item) => `“${problemTypeLabel(item)}”`).join('和')}，请选择当前要上报的一件事。`,
       suggestedTypes: categories,
     }
   }
@@ -223,10 +213,7 @@ export function parseIssueText(rawText: string): IssueUnderstanding {
     if (type === 'DAMAGED') description = joinFaultDescriptions(damageClauses, '，请检修')
     else if (type === 'FACILITY') description = joinFaultDescriptions(facilityClauses, '，请检修')
     else description = stateDescription
-    description = limitDescription(
-      sanitizeIssueDescription(description),
-      MAX_REPAIR_DESCRIPTION_CHARS,
-    )
+    description = limitDescription(sanitizeIssueDescription(description), MAX_REPAIR_DESCRIPTION_CHARS)
     if (!description) {
       return {
         intent: 'CLARIFY',
@@ -299,7 +286,7 @@ export function validateIssueUnderstanding(raw: unknown): IssueUnderstanding | n
     'clarification',
     'suggestedTypes',
   ])
-  if (Object.keys(raw).some(key => !allowedKeys.has(key))) return null
+  if (Object.keys(raw).some((key) => !allowedKeys.has(key))) return null
   const { intent, type, description, keepPeers, clarification } = raw
   if (!isIntent(intent)) return null
   if (type !== null && !isProblemType(type)) return null
@@ -315,8 +302,7 @@ export function validateIssueUnderstanding(raw: unknown): IssueUnderstanding | n
     sanitizeIssueDescription(description),
     MAX_REPAIR_DESCRIPTION_CHARS,
   )
-  const cleanClarification =
-    typeof clarification === 'string' ? clarification.trim().slice(0, 200) : null
+  const cleanClarification = typeof clarification === 'string' ? clarification.trim().slice(0, 200) : null
 
   if (intent === 'CREATE_DRAFT') {
     if (!type || cleanDescription.length === 0) return null
@@ -346,7 +332,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('语义解析超时')), timeoutMs)
     promise.then(
-      value => {
+      (value) => {
         clearTimeout(timer)
         resolve(value)
       },
@@ -389,9 +375,7 @@ export async function analyzeIssueText(
   }
   const adapter = options.adapter ?? ruleIssueAdapter
   const timeoutMs =
-    typeof options.timeoutMs === 'number' &&
-    Number.isFinite(options.timeoutMs) &&
-    options.timeoutMs > 0
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : DEFAULT_ANALYZE_TIMEOUT_MS
   if (adapter.name === RULE_ADAPTER_NAME && adapter === ruleIssueAdapter) {
@@ -404,10 +388,7 @@ export async function analyzeIssueText(
   }
   try {
     const sanitized = sanitizeIssueDescription(text)
-    const raw = await withTimeout(
-      Promise.resolve().then(() => adapter.parse(sanitized)),
-      timeoutMs,
-    )
+    const raw = await withTimeout(Promise.resolve().then(() => adapter.parse(sanitized)), timeoutMs)
     const validated = validateIssueUnderstanding(raw)
     if (!validated) throw new Error('语义解析输出不符合结构约束')
     return {
