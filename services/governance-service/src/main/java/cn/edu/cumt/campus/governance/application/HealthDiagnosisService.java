@@ -3,15 +3,17 @@ package cn.edu.cumt.campus.governance.application;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.HealthEvent;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.HealthEventDetailView;
-import cn.edu.cumt.campus.governance.domain.HealthEventLogItem;
 import cn.edu.cumt.campus.governance.domain.HealthEventPage;
+import cn.edu.cumt.campus.governance.domain.HealthEventStatus;
 import cn.edu.cumt.campus.governance.domain.HealthRulePolicy;
 import cn.edu.cumt.campus.governance.domain.HealthSignal;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.port.HealthEventRepository;
 import cn.edu.cumt.campus.governance.domain.port.StudentAuthenticator;
 import cn.edu.cumt.campus.governance.infrastructure.config.GovernanceProperties;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -34,14 +36,25 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.DEFAULT_PAGE;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.DEFAULT_PAGE_SIZE;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_HEALTH_TYPE_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_IDENTIFIER_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_PAGE_SIZE;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_SCOPE_KEY_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_SEVERITY_LENGTH;
+import static cn.edu.cumt.campus.governance.domain.GovernanceConstants.MAX_TRACE_ID_LENGTH;
+
+/**
+ * 健康事件采集、去重合并、恢复与查询用例。
+ */
 @Service
 public class HealthDiagnosisService {
 
     private static final Logger log = LoggerFactory.getLogger(HealthDiagnosisService.class);
-    private static final String ADMIN_ROLE = "GOVERNANCE_ADMIN";
     private static final Set<String> SOURCE_MODULES = Set.of("A", "B", "E");
-    private static final Set<String> STATUSES = Set.of("OPEN", "RECOVERED");
-    private static final int MAX_PAGE_SIZE = 100;
+    private static final Set<String> STATUSES = Set.of(
+            HealthEventStatus.OPEN.name(), HealthEventStatus.RECOVERED.name());
 
     private final StudentAuthenticator authenticator;
     private final HealthEventRepository repository;
@@ -51,6 +64,17 @@ public class HealthDiagnosisService {
     private final HealthRulePolicy rulePolicy;
     private final Executor diagnosisExecutor;
 
+    /**
+     * 创建 {@link HealthDiagnosisService} 实例并注入所需依赖。
+     *
+     * @param authenticator 入参 {@code authenticator}
+     * @param repository 入参 {@code repository}
+     * @param transactionTemplate 入参 {@code transactionTemplate}
+     * @param objectMapper 入参 {@code objectMapper}
+     * @param clock 入参 {@code clock}
+     * @param properties 入参 {@code properties}
+     * @param diagnosisExecutor 入参 {@code diagnosisExecutor}
+     */
     public HealthDiagnosisService(
             StudentAuthenticator authenticator,
             HealthEventRepository repository,
@@ -71,10 +95,22 @@ public class HealthDiagnosisService {
         this.diagnosisExecutor = diagnosisExecutor;
     }
 
+    /**
+     * 返回当前健康超时停更判定策略。
+     *
+     * @return 处理结果或查询结果
+     */
     public HealthRulePolicy rulePolicy() {
         return rulePolicy;
     }
 
+    /**
+     * 在线程池中校验并落库健康信号，避免阻塞调用线程。
+     *
+     * @param signal 健康异常/恢复信号
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public Optional<HealthEvent> recordSignal(HealthSignal signal) {
         validateSignal(signal);
         try {
@@ -97,12 +133,30 @@ public class HealthDiagnosisService {
         }
     }
 
+    /**
+     * 校验并落库健康信号（调用方已处于事务中）。
+     *
+     * @param signal 健康异常/恢复信号
+     * @return 处理结果或查询结果
+     */
     public Optional<HealthEvent> recordSignalInTransaction(HealthSignal signal) {
         validateSignal(signal);
         Instant detectedAt = clock.instant().truncatedTo(ChronoUnit.MILLIS);
         return transactionTemplate.execute(status -> ingest(signal, detectedAt));
     }
 
+    /**
+     * 分页查询健康事件列表。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param page 页码（从 1 开始，默认 1）
+     * @param pageSize 每页条数（默认 20，最大 100）
+     * @param roomId 教室标识
+     * @param status 状态过滤条件
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     * @throws ApiException 业务校验、鉴权或状态冲突失败时抛出
+     */
     public HealthEventPage listEvents(
             String authorization,
             Integer page,
@@ -112,24 +166,33 @@ public class HealthDiagnosisService {
             String traceId
     ) {
         requireAdmin(authorization);
-        int normalizedPage = page == null ? 1 : page;
-        int normalizedPageSize = pageSize == null ? 20 : pageSize;
+        int normalizedPage = page == null ? DEFAULT_PAGE : page;
+        int normalizedPageSize = pageSize == null ? DEFAULT_PAGE_SIZE : pageSize;
         if (normalizedPage < 1 || normalizedPageSize < 1 || normalizedPageSize > MAX_PAGE_SIZE) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
         if (status != null && !STATUSES.contains(status)) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
-        String roomFilter = roomId == null || roomId.isBlank() ? null : requireText(roomId, 64);
+        String roomFilter = roomId == null || roomId.isBlank()
+                ? null : requireText(roomId, MAX_IDENTIFIER_LENGTH);
         HealthEventPage result = repository.search(roomFilter, status, normalizedPage, normalizedPageSize);
-        log.info("event=health_event_list route=/api/v1/governance/health-events traceId={} status=200 code=0 outcome=SUCCESS",
-                traceId);
+        log.info("event=health_event_list route=/api/v1/governance/health-events traceId={} "
+                + "status=200 code=0 outcome=SUCCESS", traceId);
         return result;
     }
 
+    /**
+     * 查询健康事件详情与日志轨迹。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param eventId 健康事件标识
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 处理结果或查询结果
+     */
     public HealthEventDetailView getEvent(String authorization, String eventId, String traceId) {
         requireAdmin(authorization);
-        requireText(eventId, 64);
+        requireText(eventId, MAX_IDENTIFIER_LENGTH);
         HealthEvent event = repository.findById(eventId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
         return new HealthEventDetailView(
@@ -141,10 +204,11 @@ public class HealthDiagnosisService {
         String healthType = signal.healthType();
         String scopeKey = signal.scopeKey();
         String traceId = normalizeTrace(signal.traceId());
-        boolean recovery = signal.recoveredAt() != null || "RECOVERED".equals(healthType);
+        boolean recovery = signal.recoveredAt() != null
+                || HealthEventStatus.RECOVERED.name().equals(healthType);
         if (recovery) {
             HealthEvent target;
-            if ("RECOVERED".equals(healthType)) {
+            if (HealthEventStatus.RECOVERED.name().equals(healthType)) {
                 List<HealthEvent> actives = repository.findActiveByScope(source, scopeKey);
                 if (actives.isEmpty()) {
                     return Optional.empty();
@@ -166,7 +230,8 @@ public class HealthDiagnosisService {
                 throw new ApiException(ErrorCode.CONFLICT);
             }
             repository.insertLog(target.eventId(), "RECOVER", source,
-                    evidenceJson(signal, traceId, null), "OPEN", "RECOVERED", detectedAt, traceId);
+                    evidenceJson(signal, traceId, null), HealthEventStatus.OPEN.name(),
+                    HealthEventStatus.RECOVERED.name(), detectedAt, traceId);
             return Optional.of(updated);
         }
 
@@ -181,7 +246,8 @@ public class HealthDiagnosisService {
                 throw new ApiException(ErrorCode.CONFLICT);
             }
             repository.insertLog(existing.eventId(), "DEDUP_MERGE", source,
-                    evidenceJson(signal, traceId, "merged"), "OPEN", "OPEN", detectedAt, traceId);
+                    evidenceJson(signal, traceId, "merged"), HealthEventStatus.OPEN.name(),
+                    HealthEventStatus.OPEN.name(), detectedAt, traceId);
             return Optional.of(merged);
         }
 
@@ -195,7 +261,7 @@ public class HealthDiagnosisService {
                 signal.scopeJson(),
                 normalizedRoomId(signal.roomId()),
                 normalizedSeverity(signal.severity()),
-                "OPEN",
+                HealthEventStatus.OPEN.name(),
                 signal.occurredAt(),
                 detectedAt,
                 lastValid,
@@ -204,7 +270,8 @@ public class HealthDiagnosisService {
                 1);
         repository.insertEvent(created);
         repository.insertLog(eventId, "DETECT", source,
-                evidenceJson(signal, traceId, null), null, "OPEN", detectedAt, traceId);
+                evidenceJson(signal, traceId, null), null, HealthEventStatus.OPEN.name(),
+                detectedAt, traceId);
         return Optional.of(created);
     }
 
@@ -215,8 +282,8 @@ public class HealthDiagnosisService {
         if (signal.sourceModule() == null || !SOURCE_MODULES.contains(signal.sourceModule())) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
-        requireText(signal.healthType(), 32);
-        requireText(signal.scopeKey(), 255);
+        requireText(signal.healthType(), MAX_HEALTH_TYPE_LENGTH);
+        requireText(signal.scopeKey(), MAX_SCOPE_KEY_LENGTH);
         String scopeJson = requireText(signal.scopeJson(), Integer.MAX_VALUE);
         try {
             JsonNode scope = objectMapper.readTree(scopeJson);
@@ -225,14 +292,14 @@ public class HealthDiagnosisService {
             }
         } catch (ApiException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
         if (signal.roomId() != null && !signal.roomId().isBlank()) {
-            requireText(signal.roomId(), 64);
+            requireText(signal.roomId(), MAX_IDENTIFIER_LENGTH);
         }
         if (signal.severity() != null && !signal.severity().isBlank()) {
-            requireText(signal.severity(), 16);
+            requireText(signal.severity(), MAX_SEVERITY_LENGTH);
         }
         if (signal.occurredAt() == null) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
@@ -240,7 +307,8 @@ public class HealthDiagnosisService {
         if (signal.recoveredAt() != null && signal.recoveredAt().isBefore(signal.occurredAt())) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
-        if (signal.traceId() != null && !signal.traceId().isBlank() && signal.traceId().length() > 36) {
+        if (signal.traceId() != null && !signal.traceId().isBlank()
+                && signal.traceId().length() > MAX_TRACE_ID_LENGTH) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
     }
@@ -266,7 +334,7 @@ public class HealthDiagnosisService {
         }
         try {
             return objectMapper.writeValueAsString(evidence);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -274,14 +342,14 @@ public class HealthDiagnosisService {
     private JsonNode parseScope(String scopeJson) {
         try {
             return objectMapper.readTree(scopeJson);
-        } catch (Exception e) {
+        } catch (JsonProcessingException e) {
             throw new ApiException(ErrorCode.BAD_REQUEST);
         }
     }
 
     private StudentPrincipal requireAdmin(String authorization) {
         StudentPrincipal principal = authenticator.authenticate(authorization);
-        if (!ADMIN_ROLE.equals(principal.role())) {
+        if (!GovernanceConstants.ROLE_GOVERNANCE_ADMIN.equals(principal.role())) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         return principal;
@@ -299,7 +367,8 @@ public class HealthDiagnosisService {
     }
 
     private String normalizedSeverity(String severity) {
-        return severity == null || severity.isBlank() ? "ERROR" : severity;
+        return severity == null || severity.isBlank()
+                ? GovernanceConstants.DEFAULT_SEVERITY : severity;
     }
 
     private String requireText(String value, int maxLength) {

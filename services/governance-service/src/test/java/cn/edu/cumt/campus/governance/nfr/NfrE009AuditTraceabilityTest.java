@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -35,27 +37,41 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * NfrE009AuditTraceabilityTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("TN-E-009 受理/核实/暂停推荐/修复/诊断审计完整率 100% 验收")
 class NfrE009AuditTraceabilityTest {
 
+    private static final Logger log = LoggerFactory.getLogger(NfrE009AuditTraceabilityTest.class);
+
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final String TICKETS = "/api/v1/governance/tickets";
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655442009";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final HealthDiagnosisService healthDiagnosisService;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
-
-    @Autowired
-    private HealthDiagnosisService healthDiagnosisService;
+    NfrE009AuditTraceabilityTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            HealthDiagnosisService healthDiagnosisService
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.healthDiagnosisService = healthDiagnosisService;
+    }
 
     @BeforeEach
     void resetState() {
@@ -122,7 +138,8 @@ class NfrE009AuditTraceabilityTest {
                 "nfr9-verify");
         String conditionId = verified.get("conditionId").asText();
         postOk(TICKETS + "/" + ticketNo + "/repair",
-                "{\"version\":3,\"conditionId\":\"" + conditionId + "\",\"evidence\":\"修复照片\",\"conclusion\":\"已修复确认\"}",
+                "{\"version\":3,\"conditionId\":\"" + conditionId + "\",\"evidence\":\"修复照片\"," +
+                        "\"conclusion\":\"已修复确认\"}",
                 "nfr9-repair");
         var closeResult = mockMvc.perform(post(TICKETS + "/" + ticketNo + "/close")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -131,8 +148,9 @@ class NfrE009AuditTraceabilityTest {
                         .header("Idempotency-Key", "nfr9-close")
                         .header("X-Trace-Id", TRACE))
                 .andExpect(status().isOk()).andReturn();
-        assertEquals("CLOSED", objectMapper.readTree(closeResult.getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .get("data").get("status").asText());
+        JsonNode closeRoot = objectMapper.readTree(
+                closeResult.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertEquals("CLOSED", closeRoot.get("data").get("status").asText());
 
         Instant now = Instant.now();
         String scopeKey = "B2-A302:cam-audit";
@@ -148,7 +166,8 @@ class NfrE009AuditTraceabilityTest {
         int[] totals = {0, 0};
         List<Map<String, Object>> auditRows = jdbcTemplate.queryForList(
                 "SELECT ticket_no, operator_id, action, before_status, after_status, before_snapshot, after_snapshot, "
-                        + "conclusion, occurred_at, trace_id FROM ticket_audit_log WHERE ticket_no = ? ORDER BY audit_id",
+                        + "conclusion, occurred_at, trace_id FROM ticket_audit_log WHERE ticket_no = ? ORDER BY " +
+                                "audit_id",
                 ticketNo);
         assertEquals(List.of("ACCEPT", "VERIFY", "REPAIR", "CLOSE"),
                 auditRows.stream().map(r -> r.get("action").toString()).toList());
@@ -177,7 +196,8 @@ class NfrE009AuditTraceabilityTest {
         }
 
         Map<String, Object> ticket = jdbcTemplate.queryForMap(
-                "SELECT handler_id, conclusion, close_reason, verified_at, closed_at FROM feedback_ticket WHERE ticket_no = ?",
+                "SELECT handler_id, conclusion, close_reason, verified_at, closed_at FROM feedback_ticket WHERE " +
+                        "ticket_no = ?",
                 ticketNo);
         for (String field : List.of("handler_id", "conclusion", "close_reason", "verified_at", "closed_at")) {
             check("feedback_ticket", ticketNo, field, ticket.get(field), fieldRows, totals);
@@ -186,7 +206,8 @@ class NfrE009AuditTraceabilityTest {
         Map<String, Object> caseRow = jdbcTemplate.queryForMap(
                 "SELECT condition_id, verifier_id, verified_at, repair_confirmed_by, repaired_at, restricted "
                         + "FROM seat_restriction_case WHERE ticket_no = ?", ticketNo);
-        for (String field : List.of("condition_id", "verifier_id", "verified_at", "repair_confirmed_by", "repaired_at")) {
+        for (String field : List.of(
+                "condition_id", "verifier_id", "verified_at", "repair_confirmed_by", "repaired_at")) {
             check("seat_restriction_case", conditionId, field, caseRow.get(field), fieldRows, totals);
         }
 
@@ -241,7 +262,7 @@ class NfrE009AuditTraceabilityTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-009.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-009 fields=" + totals[0] + " present=" + totals[1] + " rate=" + completeness);
+        log.info("TN-E-009 fields={} present={} rate={}", totals[0], totals[1], completeness);
         assertEquals(totals[0], totals[1], "存在审计字段缺失");
         assertEquals(1.0, completeness);
         assertTrue(Files.exists(dir.resolve("tn-e-009.json")));

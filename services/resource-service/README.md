@@ -124,3 +124,34 @@
   - 打包 JAR 连接已迁移的真实 MySQL `campus_resource`：启动日志 `Tomcat started on port 18081` / `Started ResourceServiceApplication in 8.855 seconds`，`GET /actuator/health` → `200 {"status":"UP"}`；
   - H2 常规全量 `mvn test`：**Tests run: 52, Failures: 0, Errors: 0, Skipped: 2**（跳过为需 Docker 的 `MySqlMigrationSchemaTest` 与未设置 `RESOURCE_IT_MYSQL_URL` 的 `RealMySqlStartupVerificationTest`；后者在本机真实 MySQL 环境已实跑通过）；
   - 未执行/未声称：真实 Kafka→D 消费/SSE/回放、Redis、真实 Auth/JWKS/OBS 集群、PL02–PL04、Docker Testcontainers 用例；Kafka 异步链路与第二轮联调仍待 Kafka 就绪后执行。
+
+## Agent 只读业务工具接口（A-API-25 ~ A-API-28）
+
+按方案 A（C 为统一业务 Agent，A/B/D/E 提供只读业务工具），模块 A 新增独立只读工具接口，供统一 Agent 通过 `SERVICE_C` 服务令牌或 `RESOURCE_ADMIN` 令牌调用（不改既有 IF-A / A-API 冻结接口语义，契约见 `contracts/openapi/module-a.yaml` 与 `campus-openapi.yaml`）：
+
+- `GET /api/v1/resource/agent-tools/notices`（A-API-25）：公告只读分页查询，默认仅返回 `status=PUBLISHED`（`SERVICE_C` 仅限 `PUBLISHED`，传其他状态返 `40301` 且不暴露内部 `review_remark`），支持 `date` / `from` / `to` / `slot` / `periodPair` / `buildingId` / `roomId` / `venueCategory` / `status` / `page` / `pageSize`。
+- `GET /api/v1/resource/agent-tools/notices/{noticeId}`（A-API-26）：公告只读详情与结构化 `abnormalSummary`（`SERVICE_C` 仅限读取 `PUBLISHED` 公告详情且不暴露内部 `review_remark`），供 C 模板直接引用。
+- `GET /api/v1/resource/agent-tools/rooms/{roomId}/layout-summary`（A-API-27）：教室已发布布局脱敏摘要，返回 `roomId`、`layoutVersion`、`grid`、`totalSeats`、`aisleCols` 与中性分区统计（`W/M/R` 仅几何方位），**严禁返回 `posId` 或座位级标识**（对齐 `BR-A-004` / `TN-A-005`）。
+- `GET /api/v1/resource/agent-tools/collection-tasks`（A-API-28）：采集任务只读查询（运维/管理视角，字段 `stage`/`targetDate` 与冻结 `A-API-19` 对齐，无 `nextRunAt`、个人信息或 `uploadIdempotencyKey`）。
+
+权限与约束：仅 `SERVICE_C` 与 `RESOURCE_ADMIN` 可访问；其他身份返回 `403/40301`，未认证返回 `401/40101`；严格只读零写入；既有 `IF-A-03` 与 `IF-A-10a` 权限保持不变。
+
+验证：`AgentToolIntegrationTest` 覆盖权限隔离、筛选逻辑、结构化异常摘要、脱敏无 `posId`/无幂等键、零写入与旧接口隔离；详见对应 PR 测试证据。
+
+## 模块 A 管理端专属 Agent（ResourceCopilot 智能核验助手）
+
+在保持方案 A 与冻结契约完全不变的前提下，分支 `feat/a-resource-copilot-agent` 在模块 A 管理端独立实现了「矿大资源公告多模态录入与智能核验助手（ResourceCopilot）」：
+
+- **定位与角色边界**：仅限 `RESOURCE_ADMIN` 访问，不向学生端开放、不与 C 模块学生寻座 Agent 冲突；覆盖四类管理端高频痛点：`PATROL`（待审公告与采集异常巡检）、`DIAGNOSE_NOTICE`（公告明细异常诊断与跨楼栋修复建议）、`SCHEDULE_PARSE`（自然语言调课/停课/临关解析与动作草案）、`NOTICE_INGEST`（公众号图文/通知文本多模态录入草案）。
+- **状态机（FSM，9 态枚举）**：`IDLE → PERCEIVING → PLANNING → EXECUTING_TOOL → VERIFYING → AWAITING_HUMAN_CONFIRM → COMPLETED / DEGRADED_FALLBACK / REJECTED`。
+- **双模式策略规划与 3 秒硬超时降级**：`AgentPlannerPort` 封装 `DeterministicRulePlanner`（确定性规则兜底）与 `OpenAiCompatiblePlannerAdapter`（兼容 OpenAI Chat Completions / 视觉多模态，强制 `3000ms` 硬超时，超时或未配置外部模型时自动降级并明确标记 `DEGRADED_FALLBACK`，绝不阻塞业务）。
+- **6 个只读工具白名单（`AgentToolRegistry`）**：`inspect_pending_queue`、`diagnose_notice_anomalies`、`analyze_capacity_drift`、`inspect_collection_health`、`resolve_classroom_catalog`、`preview_publish_impact`（全程 `@Transactional(readOnly = true)`，不含 `posId`、幂等键及个人凭据）。
+- **强制人机协同确认（HITL）与安全防线**：Agent 仅可生成 `ActionProposal` 动作草案，严禁自主执行任何写库/发布/停用操作；人工确认通过后通过原有受保护 UseCase（`IF-A-07a/b`、`IF-A-08`、`IF-A-09`、`IF-A-10d`）落库并全量写入 `resource_audit_log`。Prompt 注入拦截直接终止会话并记录 `SECURITY` 审计日志。
+- **接口与前端入口**：
+  - `GET /api/v1/resource/copilot/capabilities`
+  - `POST /api/v1/resource/copilot/sessions`、`GET /api/v1/resource/copilot/sessions`、`GET /api/v1/resource/copilot/sessions/{sessionId}`
+  - `POST /api/v1/resource/copilot/sessions/{sessionId}/proposals/{proposalId}/confirm`
+  - `POST /api/v1/resource/copilot/sessions/{sessionId}/proposals/{proposalId}/reject`
+  - 前端路由：`/admin/resource/agent`（`frontend/src/modules/a/views/ResourceCopilotView.vue`）
+- **配置项（均可选，无外部密钥也可全功能运行）**：`RESOURCE_AGENT_ENABLED`（默认 `true`）、`RESOURCE_AGENT_DEFAULT_PLANNER`（默认 `AUTO`）、`RESOURCE_AGENT_WORK_DIR`（默认 `./data/agent`，落盘 `sessions.json`，零 Flyway 迁移侵入）、`RESOURCE_AGENT_LLM_BASE_URL`、`RESOURCE_AGENT_LLM_API_KEY`、`RESOURCE_AGENT_LLM_MODEL`（默认 `gpt-4o-mini`）、`RESOURCE_AGENT_TIMEOUT_MS`（默认 `3000`）、`RESOURCE_AGENT_MAX_STEPS`（默认 `4`）、`RESOURCE_AGENT_PROMPT_VERSION`（默认 `RESOURCE-COPILOT-V1.0`）。
+- **测试覆盖**：`ResourceCopilotAgentTest`（9 组集成/安全/HITL/连续行修正/跨楼栋过滤/模拟超时降级用例）与前端 `copilotRules.test.ts`、`copilotApi.test.ts`。

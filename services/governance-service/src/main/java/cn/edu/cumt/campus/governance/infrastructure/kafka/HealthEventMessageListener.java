@@ -3,9 +3,11 @@ package cn.edu.cumt.campus.governance.infrastructure.kafka;
 import cn.edu.cumt.campus.governance.application.HealthDiagnosisService;
 import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
+import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.HealthEvent;
 import cn.edu.cumt.campus.governance.domain.HealthSignal;
 import cn.edu.cumt.campus.governance.domain.port.InboxRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -20,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -34,6 +37,14 @@ import java.util.Optional;
 public class HealthEventMessageListener {
 
     private static final Logger log = LoggerFactory.getLogger(HealthEventMessageListener.class);
+    private static final String CONSUMER_GROUP_EXPRESSION =
+            "${campus.governance.health.consumer-group:"
+                    + "${spring.kafka.consumer.group-id:campus-e-governance-v1}}";
+    private static final String HEALTH_NOTICE_EVENT_TYPE = "health.notice";
+    private static final String MONITOR_INVALID_EVENT_TYPE = "monitor.invalid";
+    private static final String SOURCE_A = "A";
+    private static final String SOURCE_B = "B";
+    private static final long DEFAULT_AGGREGATE_VERSION = 1L;
 
     private final ObjectMapper objectMapper;
     private final HealthDiagnosisService healthDiagnosisService;
@@ -42,13 +53,23 @@ public class HealthEventMessageListener {
     private final Clock clock;
     private final String consumerGroup;
 
+    /**
+     * 创建 {@link HealthEventMessageListener} 实例并注入所需依赖。
+     *
+     * @param objectMapper 入参 {@code objectMapper}
+     * @param healthDiagnosisService 入参 {@code healthDiagnosisService}
+     * @param inboxRepository 入参 {@code inboxRepository}
+     * @param transactionTemplate 入参 {@code transactionTemplate}
+     * @param clock 入参 {@code clock}
+     * @param consumerGroup 入参 {@code consumerGroup}
+     */
     public HealthEventMessageListener(
             ObjectMapper objectMapper,
             HealthDiagnosisService healthDiagnosisService,
             InboxRepository inboxRepository,
             TransactionTemplate transactionTemplate,
             Clock clock,
-            @Value("${campus.governance.health.consumer-group:${spring.kafka.consumer.group-id:campus-e-governance-v1}}")
+            @Value(CONSUMER_GROUP_EXPRESSION)
             String consumerGroup
     ) {
         this.objectMapper = objectMapper;
@@ -59,30 +80,49 @@ public class HealthEventMessageListener {
         this.consumerGroup = consumerGroup;
     }
 
+    /**
+     * 消费 A health.notice 事件并执行解析、去重与落库。
+     *
+     * @param message Kafka 消息原文
+     */
     @KafkaListener(
             id = "governance-health-notice",
             topics = "${campus.governance.health.topics.health-notice:campus.health.notice.v1}",
-            groupId = "${campus.governance.health.consumer-group:${spring.kafka.consumer.group-id:campus-e-governance-v1}}"
+            groupId = CONSUMER_GROUP_EXPRESSION
     )
     public void onHealthNotice(String message) {
-        process(message, "health.notice", "A");
+        process(message, HEALTH_NOTICE_EVENT_TYPE, SOURCE_A);
     }
 
+    /**
+     * 消费 B monitor.invalid 事件并执行解析、去重与落库。
+     *
+     * @param message Kafka 消息原文
+     */
     @KafkaListener(
             id = "governance-monitor-invalid",
             topics = "${campus.governance.health.topics.monitor-invalid:campus.monitor.invalid.v1}",
-            groupId = "${campus.governance.health.consumer-group:${spring.kafka.consumer.group-id:campus-e-governance-v1}}"
+            groupId = CONSUMER_GROUP_EXPRESSION
     )
     public void onMonitorInvalid(String message) {
-        process(message, "monitor.invalid", "B");
+        process(message, MONITOR_INVALID_EVENT_TYPE, SOURCE_B);
     }
 
+    /**
+     * 解析事件、inbox 去重并在本地事务内写入健康事件。
+     *
+     * @param message Kafka 消息原文
+     * @param expectedEventType 期望的事件类型
+     * @param expectedSource 期望的来源模块
+     * @return 处理结果或查询结果
+     */
     public Optional<HealthEvent> process(String message, String expectedEventType, String expectedSource) {
         ParsedEvent parsed;
         try {
             parsed = parse(message, expectedEventType, expectedSource);
-        } catch (Exception e) {
-            log.warn("Health event parse failed eventType={} error={}", expectedEventType, e.getClass().getSimpleName());
+        } catch (JsonProcessingException e) {
+            log.warn("Health event parse failed eventType={} error={}",
+                    expectedEventType, e.getClass().getSimpleName());
             return Optional.empty();
         }
         if (parsed == null) {
@@ -123,7 +163,8 @@ public class HealthEventMessageListener {
         }
     }
 
-    private ParsedEvent parse(String message, String expectedEventType, String expectedSource) throws Exception {
+    private ParsedEvent parse(String message, String expectedEventType, String expectedSource)
+            throws JsonProcessingException {
         JsonNode root = objectMapper.readTree(message);
         if (root == null || !root.isObject()) {
             log.warn("Health event ignored: not object eventType={}", expectedEventType);
@@ -142,11 +183,11 @@ public class HealthEventMessageListener {
             return null;
         }
         long aggregateVersion = root.path("aggregateVersion").isIntegralNumber()
-                ? root.path("aggregateVersion").asLong() : 1L;
+                ? root.path("aggregateVersion").asLong() : DEFAULT_AGGREGATE_VERSION;
         Instant envelopeOccurredAt = parseInstant(text(root, "occurredAt"));
         HealthSignal signal;
         Instant occurredAt;
-        if ("A".equals(sourceModule)) {
+        if (SOURCE_A.equals(sourceModule)) {
             String healthType = text(payload, "healthType");
             String scopeKey = text(payload, "scopeKey");
             JsonNode scope = payload.get("scope");
@@ -159,12 +200,12 @@ public class HealthEventMessageListener {
                 return null;
             }
             signal = new HealthSignal(
-                    "A",
+                    SOURCE_A,
                     healthType,
                     scopeKey,
                     objectMapper.writeValueAsString(scope),
                     null,
-                    "ERROR",
+                    GovernanceConstants.DEFAULT_SEVERITY,
                     occurredAt,
                     null,
                     parseInstant(text(payload, "recoveredAt")),
@@ -185,12 +226,12 @@ public class HealthEventMessageListener {
             scope.put("roomId", roomId);
             scope.put("cameraId", cameraId);
             signal = new HealthSignal(
-                    "B",
+                    SOURCE_B,
                     healthType,
                     aggregateKey,
                     objectMapper.writeValueAsString(scope),
                     roomId,
-                    "ERROR",
+                    GovernanceConstants.DEFAULT_SEVERITY,
                     occurredAt,
                     parseInstant(text(payload, "lastValidCaptureTime")),
                     parseInstant(text(payload, "recoveredAt")),
@@ -200,7 +241,9 @@ public class HealthEventMessageListener {
             log.warn("Health event ignored: occurredAt missing eventId={}", eventId);
             return null;
         }
-        return new ParsedEvent(eventId, eventType, sourceModule, traceId, aggregateKey, aggregateVersion, occurredAt, signal);
+        return new ParsedEvent(
+                eventId, eventType, sourceModule, traceId, aggregateKey,
+                aggregateVersion, occurredAt, signal);
     }
 
     private static String text(JsonNode node, String field) {
@@ -217,7 +260,7 @@ public class HealthEventMessageListener {
         }
         try {
             return OffsetDateTime.parse(value).toInstant();
-        } catch (RuntimeException e) {
+        } catch (DateTimeParseException e) {
             return null;
         }
     }

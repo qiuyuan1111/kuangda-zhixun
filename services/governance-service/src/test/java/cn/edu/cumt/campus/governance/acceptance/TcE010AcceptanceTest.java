@@ -41,13 +41,15 @@ import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * TcE010AcceptanceTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -61,14 +63,22 @@ class TcE010AcceptanceTest {
     private static final Instant T0 = Instant.parse("2026-12-16T10:00:00Z");
     private static final String TRACE_1 = "550e8400-e29b-41d4-a716-446655441301";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    TcE010AcceptanceTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -233,9 +243,12 @@ class TcE010AcceptanceTest {
                 "{\"from\":\"2026-12-16T00:00:00Z\",\"to\":\"2026-12-17T00:00:00Z\",\"roomId\":\"B2-A302\"}");
         String reportId = created.get("reportId").asText();
         Map<String, Object> task = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_task WHERE report_id = ?", reportId);
+                "SELECT report_id, requester_id, report_scope, template_version, status, snapshot_at, object_key, " +
+                        "file_hash, error_message, created_at, started_at, finished_at, version FROM report_task " +
+                        "WHERE report_id = ?", reportId);
         Map<String, Object> snapshot = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_snapshot WHERE report_id = ?", reportId);
+                "SELECT snapshot_id, report_id, snapshot_at, statistics, source_records, missing_data_notes, " +
+                        "snapshot_hash, created_at FROM report_snapshot WHERE report_id = ?", reportId);
         JsonNode statistics = objectMapper.readTree((String) snapshot.get("statistics"));
         JsonNode sourceRecords = objectMapper.readTree((String) snapshot.get("source_records"));
 
@@ -338,7 +351,8 @@ class TcE010AcceptanceTest {
                 "{\"from\":\"2026-12-16T00:00:00Z\",\"to\":\"2026-12-17T00:00:00Z\",\"roomId\":\"B2-A399\"}");
         String emptyId = empty.get("reportId").asText();
         Map<String, Object> emptySnapshot = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_snapshot WHERE report_id = ?", emptyId);
+                "SELECT snapshot_id, report_id, snapshot_at, statistics, source_records, missing_data_notes, " +
+                        "snapshot_hash, created_at FROM report_snapshot WHERE report_id = ?", emptyId);
         JsonNode emptyStats = objectMapper.readTree((String) emptySnapshot.get("statistics"));
         assertEquals(0, emptyStats.get("tickets").get("total").asInt());
         assertEquals(0, emptyStats.get("healthEvents").get("total").asInt());
@@ -366,7 +380,8 @@ class TcE010AcceptanceTest {
                 "{\"from\":\"2026-12-16T00:00:00Z\",\"to\":\"2026-12-17T00:00:00Z\",\"roomId\":\"B2-A302\"}");
         String partialId = partial.get("reportId").asText();
         Map<String, Object> partialSnapshot = jdbcTemplate.queryForMap(
-                "SELECT * FROM report_snapshot WHERE report_id = ?", partialId);
+                "SELECT snapshot_id, report_id, snapshot_at, statistics, source_records, missing_data_notes, " +
+                        "snapshot_hash, created_at FROM report_snapshot WHERE report_id = ?", partialId);
         JsonNode partialStats = objectMapper.readTree((String) partialSnapshot.get("statistics"));
         assertEquals(1, partialStats.get("tickets").get("total").asInt());
         assertEquals(0, partialStats.get("healthEvents").get("total").asInt());

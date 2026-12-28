@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,11 +36,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * NfrE004RestrictionSyncLatencyTest 自动化测试类。
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DisplayName("TN-E-004 业务同步时效 ≤3 秒验收（E→C/D 限制快照）")
 class NfrE004RestrictionSyncLatencyTest {
+
+    private static final Logger log = LoggerFactory.getLogger(NfrE004RestrictionSyncLatencyTest.class);
 
     private static final String ADMIN_TOKEN = "Bearer test-governance-admin-token";
     private static final String SERVICE_D_TOKEN = "Bearer test-service-d-token";
@@ -47,14 +54,22 @@ class NfrE004RestrictionSyncLatencyTest {
     private static final long MAX_SYNC_MS = 3_000L;
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655442004";
 
-    @Autowired
-    private MockMvc mockMvc;
+    private final MockMvc mockMvc;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    NfrE004RestrictionSyncLatencyTest(
+            MockMvc mockMvc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
+        this.mockMvc = mockMvc;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
 
     @BeforeEach
     void resetState() {
@@ -156,7 +171,8 @@ class NfrE004RestrictionSyncLatencyTest {
 
         Instant repairRequestAt = Instant.now();
         okData(postJson(TICKETS + "/" + ticketNo + "/repair", ADMIN_TOKEN, "nfr4-repair",
-                "{\"version\":3,\"conditionId\":\"" + conditionId + "\",\"evidence\":\"修复照片\",\"conclusion\":\"已修复\"}"));
+                "{\"version\":3,\"conditionId\":\"" + conditionId + "\",\"evidence\":\"修复照片\"," +
+                        "\"conclusion\":\"已修复\"}"));
         JsonNode releasedSnapshot = okData(
                 getJson(RESTRICTIONS + "?roomId=B2-A302&layoutVersion=1", SERVICE_D_TOKEN));
         long releaseSyncMs = Duration.between(repairRequestAt, Instant.now()).toMillis();
@@ -174,7 +190,8 @@ class NfrE004RestrictionSyncLatencyTest {
         assertTrue(releaseSyncMs <= MAX_SYNC_MS);
 
         List<Map<String, Object>> outbox = jdbcTemplate.queryForList(
-                "SELECT event_type, aggregate_version, payload FROM outbox_event ORDER BY created_at ASC, event_id ASC");
+                "SELECT event_type, aggregate_version, payload FROM outbox_event ORDER BY created_at ASC, event_id " +
+                        "ASC");
         assertEquals(2, outbox.size());
         JsonNode releasePayload = objectMapper.readTree(outbox.get(1).get("payload").toString()).get("payload");
         assertEquals(false, releasePayload.get("restricted").asBoolean());
@@ -193,6 +210,6 @@ class NfrE004RestrictionSyncLatencyTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("tn-e-004.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(report));
-        System.out.println("TN-E-004 effectiveMs=" + effectiveSyncMs + " releaseMs=" + releaseSyncMs);
+        log.info("TN-E-004 effectiveMs={} releaseMs={}", effectiveSyncMs, releaseSyncMs);
     }
 }
