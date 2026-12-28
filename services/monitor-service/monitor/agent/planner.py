@@ -8,8 +8,7 @@ from dataclasses import dataclass
 import httpx
 
 from .checks import seat_checks, time_checks
-
-OPENAI_MODEL = "gpt-4.1-mini"
+from .models import OPENAI_MODEL
 
 GUIDE = """你在分析一份教室录像回放。你只选择下一项检查，必须调用一个所提供的工具。
 缺帧、故障优先排查时序。无故障时优先解决可通过画面复查的疑点，关注已有人或物品却转为不确定的情况。

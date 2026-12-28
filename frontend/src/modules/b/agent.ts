@@ -114,9 +114,16 @@ export interface Control {
   hasKey: boolean
   remaining: number
 }
+export interface ModelCatalog {
+  default: string
+  presets: Record<string, string>
+  shutdown: Record<string, string>
+  retired: string[]
+}
 export interface Overview {
   survey: Report
   control: Control
+  modelCatalog: ModelCatalog
   model: string
   indexed: string
 }
@@ -147,6 +154,22 @@ export async function requestAgent<K extends keyof Replies>(
 export async function configureAgent(settings?: Startup) {
   const result = await send<{control: Control}>(settings ? { ...settings, action: 'start' } : { action: 'stop' })
   return result.control
+}
+
+export async function readAgentModels(apiKey?: string) {
+  const result = await send<{models: string[]}>({ action: 'models', apiKey })
+  return result.models
+}
+
+export function modelChoices(catalog: ModelCatalog, visible: string[] | null) {
+  const presets = Object.keys(catalog.presets)
+  const ids = visible ?? presets
+  const eligible = ids.filter(id => !catalog.retired.includes(id))
+  return [
+    { label: '常用模型', ids: presets.filter(id => eligible.includes(id) && !catalog.shutdown[id]) },
+    { label: '其他候选', ids: eligible.filter(id => !presets.includes(id) && !catalog.shutdown[id]) },
+    { label: '即将停用', ids: eligible.filter(id => catalog.shutdown[id]) },
+  ].filter(group => group.ids.length)
 }
 
 async function send<T>(payload: object): Promise<T> {

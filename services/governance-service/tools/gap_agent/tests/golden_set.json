@@ -1,0 +1,33 @@
+{
+  "version": "1.0",
+  "description": "EGCA 黄金集：覆盖 9 类课程要求缺口（AGENT/SA_OOA/ARCH/DETAIL/TEST/DEPLOY/CONSIST/CODE/REPORT）",
+  "items": [
+    {"id": "GS-01", "section": "五", "text": "Agent 须绘制状态图并说明感知—决策—行动", "category": "AGENT", "playbook": "PB-AGENT", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-02", "section": "五", "text": "须明确智能体的权限边界与人工复核机制", "category": "AGENT", "playbook": "PB-AGENT", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-03", "section": "七", "text": "绘制顶层数据流图、0 层图与数据字典", "category": "SA_OOA", "playbook": "PB-SA-OOA", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-04", "section": "七", "text": "用例图与用例规约，含 include、extend 与泛化", "category": "SA_OOA", "playbook": "PB-SA-OOA", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-05", "section": "七", "text": "绘制领域类图与活动图", "category": "SA_OOA", "playbook": "PB-SA-OOA", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-06", "section": "八", "text": "绘制模块结构图（SC 图）并给出模块说明", "category": "ARCH", "playbook": "PB-ARCH", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-07", "section": "八", "text": "划分包图并说明设计原则", "category": "ARCH", "playbook": "PB-ARCH", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-08", "section": "八", "text": "给出设计类图与架构风格比较", "category": "ARCH", "playbook": "PB-ARCH", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-09", "section": "八", "text": "数据库设计须满足 3NF 并给出关系模式", "category": "ARCH", "playbook": "PB-ARCH", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-10", "section": "九", "text": "详细设计须给出 PDL 伪代码与设计模式表", "category": "DETAIL", "playbook": "PB-DETAIL", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-11", "section": "九", "text": "用流程图、N-S 图或 PAD 图描述核心算法", "category": "DETAIL", "playbook": "PB-DETAIL", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-12", "section": "九", "text": "说明异常处理、超时与降级逻辑", "category": "DETAIL", "playbook": "PB-DETAIL", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-13", "section": "九", "text": "给出界面原型与算法复杂度分析", "category": "DETAIL", "playbook": "PB-DETAIL", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-14", "section": "九", "text": "绘制对象状态图与精化顺序图", "category": "DETAIL", "playbook": "PB-DETAIL", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-15", "section": "十一", "text": "编写测试计划并说明测试范围与通过准则", "category": "TEST", "playbook": "PB-TEST", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-16", "section": "十一", "text": "设计白盒测试用例并计算语句覆盖率", "category": "TEST", "playbook": "PB-TEST", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-17", "section": "十一", "text": "运用等价类、边界值与判定表设计黑盒用例", "category": "TEST", "playbook": "PB-TEST", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-18", "section": "十一", "text": "编写测试报告并附缺陷记录表", "category": "TEST", "playbook": "PB-TEST", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-19", "section": "十二", "text": "说明部署环境、版本与部署架构图", "category": "DEPLOY", "playbook": "PB-DEPLOY", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-20", "section": "十二", "text": "交付部署文档与部署包或可访问的演示地址", "category": "DEPLOY", "playbook": "PB-DEPLOY", "priority": "P2", "status": "BLOCKED"},
+    {"id": "GS-21", "section": "四", "text": "文档描述的需求与源代码保持一致", "category": "CONSIST", "playbook": "PB-CONSIST", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-22", "section": "四", "text": "确保文档与系统一致", "category": "CONSIST", "playbook": "PB-CONSIST", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-23", "section": "十", "text": "编码遵循编程规范并提交编程规范说明", "category": "CODE", "playbook": "PB-CODE", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-24", "section": "十", "text": "提供数据库初始化脚本与必要的测试数据", "category": "CODE", "playbook": "PB-CODE", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-25", "section": "十", "text": "提供可执行程序或运行说明", "category": "CODE", "playbook": "PB-CODE", "priority": "P1", "status": "MISSING"},
+    {"id": "GS-26", "section": "六", "text": "撰写软件过程模型选择报告", "category": "REPORT", "playbook": "PB-REPORT", "priority": "P0", "status": "MISSING"},
+    {"id": "GS-27", "section": "三", "text": "汇编课程结业报告并上传文档", "category": "REPORT", "playbook": "PB-REPORT", "priority": "P0", "status": "MISSING"}
+  ]
+}
