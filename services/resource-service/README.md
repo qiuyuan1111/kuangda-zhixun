@@ -145,7 +145,7 @@
 - `GET /api/v1/resource/health/notices`（A-API-29）：支持 `date` / `slot` / `buildingId` / `roomId` / `page` / `pageSize`；返回 `checkedAt` 与教室时段公告健康状态（`HEALTHY` / `NOTICE_EXPIRED` / `NOTICE_MISSING` / `SOURCE_UNAVAILABLE`），不含原件、审核备注或审核人信息。
 - `GET /api/v1/resource/health/collection-tasks`（A-API-30）：支持 `date` / `from` / `to` / `buildingId` / `status` / `latestOnly`（默认 `true`，先按 `(targetDate, buildingId, periodPair)` 取最新任务再按 `status` 过滤）/ `page` / `pageSize`；返回 `checkedAt` 与脱敏采集任务健康摘要（`SUCCESS` / `FETCH_FAILED` / `UPLOAD_FAILED` / `RUNNING`、`lastSuccessAt`、`completedAt`、脱敏 `errorReason`），不含 `uploadIdempotencyKey`、凭据、URL 或文件路径。
 
-权限与约束：**仅允许 `SERVICE_E` 调用**；其余角色（含 `RESOURCE_ADMIN`/`COLLECTOR_SVC`/`SERVICE_B`/`SERVICE_C`/`SERVICE_D`/`STUDENT`）返 `40301`，未认证返 `40101`；严格只读零写入。验证见 `ResourceHealthPatrolIntegrationTest`（`TC-HP-01` ~ `TC-HP-09`）。
+权限与约束：**仅允许 `SERVICE_E` 调用**；其余角色（含 `RESOURCE_ADMIN`/`COLLECTOR_SVC`/`SERVICE_B`/`SERVICE_C`/`SERVICE_D`/`STUDENT`）返 `40301`，未认证返 `40101`；严格只读零写入。验证见 `ResourceHealthPatrolIntegrationTest`（`TC-HP-01` ~ `TC-HP-10`）。
 
 ## 模块 A 管理端专属 Agent（ResourceCopilot 智能核验助手）
 

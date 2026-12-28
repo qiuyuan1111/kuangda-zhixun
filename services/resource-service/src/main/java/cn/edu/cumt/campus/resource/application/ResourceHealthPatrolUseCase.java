@@ -66,8 +66,9 @@ public class ResourceHealthPatrolUseCase {
             "SUCCESS", "FETCH_FAILED", "UPLOAD_FAILED", "RUNNING"
     );
     private static final Set<String> ALLOWED_SOURCE_STATUSES = Set.of(
-            "VALID", "REUSED_HISTORY", "SOURCE_UNAVAILABLE", "NO_DATA", "EXPIRED"
+            "VALID", "HISTORY_REUSED", "SOURCE_UNAVAILABLE", "NO_DATA", "EXPIRED"
     );
+    private static final Set<String> SUCCESS_STAGES = Set.of("UPLOADED", "PARSED");
 
     private static final String STATUS_HEALTHY = "HEALTHY";
     private static final String STATUS_NOTICE_EXPIRED = "NOTICE_EXPIRED";
@@ -82,7 +83,7 @@ public class ResourceHealthPatrolUseCase {
 
     private static final String REASON_SOURCE_UNAVAILABLE = "数据源采集失败，当前无可用公告";
     private static final String REASON_EXPIRED = "公告已超过有效期";
-    private static final String REASON_REUSED_HISTORY = "沿用历史有效公告";
+    private static final String REASON_HISTORY_REUSED = "沿用历史有效公告";
     private static final String REASON_PENDING_ONLY = "存在待审核公告，尚未发布";
     private static final String REASON_MISSING = "当前日期与节次暂无已发布有效公告";
     private static final String REASON_TASK_FALLBACK = "采集任务执行异常，请核查日志";
@@ -177,42 +178,35 @@ public class ResourceHealthPatrolUseCase {
         List<String> targetPairs = rawSlot != null
                 ? List.of(EligibilityPolicy.mapSlotToPeriodPair(rawSlot, slotMeta.slotToPair()))
                 : slotMeta.orderedPairs();
-        Set<String> targetPairSet = Set.copyOf(targetPairs);
 
         Map<String, BuildingEntity> enabledBuildings = new HashMap<>();
-        for (BuildingEntity building : buildingRepository.findAll()) {
-            if (building.isEnabled()) {
-                enabledBuildings.put(building.getBuildingId(), building);
-            }
+        for (BuildingEntity building : buildingRepository.findByEnabledTrue()) {
+            enabledBuildings.put(building.getBuildingId(), building);
         }
 
-        List<ClassroomEntity> classrooms = classroomRepository.findAll().stream()
-                .filter(ClassroomEntity::isEnabled)
+        List<ClassroomEntity> roomCandidates = filterBuilding != null
+                ? classroomRepository.findByBuildingIdAndEnabledTrue(filterBuilding)
+                : classroomRepository.findByEnabledTrue();
+        List<ClassroomEntity> classrooms = roomCandidates.stream()
                 .filter(room -> enabledBuildings.containsKey(room.getBuildingId()))
-                .filter(room -> filterBuilding == null || filterBuilding.equals(room.getBuildingId()))
                 .filter(room -> filterRoom == null || filterRoom.equals(room.getRoomId()))
                 .sorted(Comparator.comparing(ClassroomEntity::getBuildingId)
                         .thenComparing(ClassroomEntity::getRoomId))
                 .toList();
 
         Map<String, NoticeScopeStateEntity> scopeStateMap = new HashMap<>();
-        for (NoticeScopeStateEntity state : scopeStateRepository.findAll()) {
-            if (effectiveDate.equals(state.getTargetDate())
-                    && targetPairSet.contains(state.getPeriodPair())) {
-                String key = scopeKey(state.getCampus(), state.getBuildingId(),
-                        state.getVenueCategory(), state.getPeriodPair());
-                scopeStateMap.put(key, state);
-            }
+        for (NoticeScopeStateEntity state
+                : scopeStateRepository.findByTargetDateAndPeriodPairIn(effectiveDate, targetPairs)) {
+            String key = scopeKey(state.getCampus(), state.getBuildingId(),
+                    state.getVenueCategory(), state.getPeriodPair());
+            scopeStateMap.put(key, state);
         }
 
         Map<String, NoticeEntity> noticesById = new HashMap<>();
         Map<String, NoticeEntity> latestPublishedByScope = new HashMap<>();
         Set<String> pendingScopes = new LinkedHashSet<>();
-        for (NoticeEntity notice : noticeRepository.findAll()) {
-            if (!effectiveDate.equals(notice.getTargetDate())
-                    || !targetPairSet.contains(notice.getPeriodPair())) {
-                continue;
-            }
+        for (NoticeEntity notice
+                : noticeRepository.findByTargetDateAndPeriodPairIn(effectiveDate, targetPairs)) {
             noticesById.put(notice.getNoticeId(), notice);
             String key = scopeKey(notice.getCampus(), notice.getBuildingId(),
                     notice.getVenueCategory(), notice.getPeriodPair());
@@ -272,13 +266,9 @@ public class ResourceHealthPatrolUseCase {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的采集任务状态筛选: " + status);
         }
 
-        List<CollectionTaskEntity> allTasks = taskRepository.findAll();
-        Map<String, Instant> lastSuccessByScope = computeLastSuccessByScope(allTasks);
+        List<CollectionTaskEntity> scopedTasks = queryTasksByDateBounds(date, from, to);
 
-        List<CollectionTaskEntity> filtered = allTasks.stream()
-                .filter(t -> date == null || date.equals(t.getTargetDate()))
-                .filter(t -> from == null || !t.getTargetDate().isBefore(from))
-                .filter(t -> to == null || !t.getTargetDate().isAfter(to))
+        List<CollectionTaskEntity> filtered = scopedTasks.stream()
                 .filter(t -> filterBuilding == null || filterBuilding.equals(t.getBuildingId()))
                 .sorted(Comparator.comparing(CollectionTaskEntity::getUpdatedAt,
                                 Comparator.nullsLast(Comparator.reverseOrder()))
@@ -301,12 +291,25 @@ public class ResourceHealthPatrolUseCase {
             selected = filtered;
         }
 
-        List<Map<String, Object>> itemsAll = new ArrayList<>();
+        List<CollectionTaskEntity> matchedTasks = new ArrayList<>();
+        Set<String> buildingIds = new LinkedHashSet<>();
         for (CollectionTaskEntity task : selected) {
             String mappedStatus = mapStageToStatus(task.getStage());
             if (filterStatus != null && !filterStatus.equals(mappedStatus)) {
                 continue;
             }
+            matchedTasks.add(task);
+            buildingIds.add(task.getBuildingId());
+        }
+
+        Map<String, Instant> lastSuccessByScope = buildingIds.isEmpty()
+                ? Map.of()
+                : computeLastSuccessByScope(
+                        taskRepository.findByBuildingIdInAndStageIn(buildingIds, SUCCESS_STAGES));
+
+        List<Map<String, Object>> itemsAll = new ArrayList<>(matchedTasks.size());
+        for (CollectionTaskEntity task : matchedTasks) {
+            String mappedStatus = mapStageToStatus(task.getStage());
             String scope = task.getBuildingId() + "|" + task.getPeriodPair();
             itemsAll.add(toTaskHealthItem(task, mappedStatus, lastSuccessByScope.get(scope)));
         }
@@ -372,15 +375,15 @@ public class ResourceHealthPatrolUseCase {
                 healthStatus = STATUS_HEALTHY;
                 hasValidNotice = true;
                 expired = false;
-                sourceStatus = "REUSED_HISTORY".equals(stateStatus) ? "REUSED_HISTORY" : "VALID";
-                lastValidAt = updatedAt != null ? updatedAt : publishedAt;
-                reason = "REUSED_HISTORY".equals(sourceStatus) ? REASON_REUSED_HISTORY : null;
+                sourceStatus = "HISTORY_REUSED".equals(stateStatus) ? "HISTORY_REUSED" : "VALID";
+                lastValidAt = latestInstant(publishedAt, updatedAt);
+                reason = "HISTORY_REUSED".equals(sourceStatus) ? REASON_HISTORY_REUSED : null;
             }
         } else {
             healthStatus = STATUS_NOTICE_MISSING;
             hasValidNotice = false;
             expired = false;
-            sourceStatus = "EXPIRED".equals(stateStatus) ? "EXPIRED" : "NO_DATA";
+            sourceStatus = state != null ? stateStatus : "NO_DATA";
             reason = hasPending ? REASON_PENDING_ONLY : REASON_MISSING;
         }
 
@@ -439,9 +442,31 @@ public class ResourceHealthPatrolUseCase {
         return item;
     }
 
-    private Map<String, Instant> computeLastSuccessByScope(List<CollectionTaskEntity> allTasks) {
+    private List<CollectionTaskEntity> queryTasksByDateBounds(LocalDate date,
+                                                              LocalDate from,
+                                                              LocalDate to) {
+        if (date != null) {
+            if ((from != null && date.isBefore(from)) || (to != null && date.isAfter(to))) {
+                return List.of();
+            }
+            return taskRepository.findAllByTargetDate(date);
+        }
+        if (from != null && to != null) {
+            return taskRepository
+                    .findAllByTargetDateGreaterThanEqualAndTargetDateLessThanEqual(from, to);
+        }
+        if (from != null) {
+            return taskRepository.findAllByTargetDateGreaterThanEqual(from);
+        }
+        if (to != null) {
+            return taskRepository.findAllByTargetDateLessThanEqual(to);
+        }
+        return taskRepository.findAll();
+    }
+
+    private Map<String, Instant> computeLastSuccessByScope(List<CollectionTaskEntity> tasks) {
         Map<String, Instant> result = new HashMap<>();
-        for (CollectionTaskEntity task : allTasks) {
+        for (CollectionTaskEntity task : tasks) {
             if (!TASK_STATUS_SUCCESS.equals(mapStageToStatus(task.getStage()))) {
                 continue;
             }

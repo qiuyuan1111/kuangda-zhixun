@@ -384,6 +384,19 @@ class ResourceHealthPatrolIntegrationTest {
 
         mockMvc.perform(get("/api/v1/resource/health/collection-tasks")
                         .param("date", TODAY.toString())
+                        .header("Authorization", SERVICE_E_HEADER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].taskId").value("T-RECOVER"))
+                .andExpect(jsonPath("$.data.items[0].status").value("SUCCESS"))
+                .andExpect(jsonPath("$.data.items[0].healthStatus").value("HEALTHY"))
+                .andExpect(jsonPath("$.data.items[0].errorCode").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].errorReason").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].completedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.items[0].lastSuccessAt").isNotEmpty());
+
+        mockMvc.perform(get("/api/v1/resource/health/collection-tasks")
+                        .param("date", TODAY.toString())
                         .param("status", "FETCH_FAILED")
                         .param("latestOnly", "false")
                         .header("Authorization", SERVICE_E_HEADER))
@@ -436,6 +449,48 @@ class ResourceHealthPatrolIntegrationTest {
                         .header("Authorization", SERVICE_E_HEADER))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(get("/api/v1/resource/health/notices")
+                        .param("slot", "11-12")
+                        .header("Authorization", SERVICE_E_HEADER))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(get("/api/v1/resource/health/collection-tasks")
+                        .param("page", "0")
+                        .header("Authorization", SERVICE_E_HEADER))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(get("/api/v1/resource/health/collection-tasks")
+                        .param("pageSize", "0")
+                        .header("Authorization", SERVICE_E_HEADER))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+    }
+
+    @Test
+    @DisplayName("TC-HP-10 FR-E-009 沿用历史公告：DB HISTORY_REUSED原样透出并附带沿用历史原因")
+    void noticeHealthPreservesHistoryReusedStatus() throws Exception {
+        Instant now = Instant.now();
+        NoticeEntity reused = saveNotice("N-REUSED", "NV-HIST", "B1", TODAY, "3-4", "PUBLISHED",
+                now.minus(1, ChronoUnit.HOURS), now.plus(2, ChronoUnit.HOURS), null, "admin-01");
+        saveScopeState("B1", TODAY, "3-4", reused.getNoticeId(), reused.getNoticeVersion(),
+                "HISTORY_REUSED", reused.getValidFrom(), reused.getValidTo());
+
+        mockMvc.perform(get("/api/v1/resource/health/notices")
+                        .param("date", TODAY.toString())
+                        .param("slot", "S3")
+                        .param("roomId", "B1-A101")
+                        .header("Authorization", SERVICE_E_HEADER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].healthStatus").value("HEALTHY"))
+                .andExpect(jsonPath("$.data.items[0].hasValidNotice").value(true))
+                .andExpect(jsonPath("$.data.items[0].expired").value(false))
+                .andExpect(jsonPath("$.data.items[0].sourceStatus").value("HISTORY_REUSED"))
+                .andExpect(jsonPath("$.data.items[0].reason").value("沿用历史有效公告"))
+                .andExpect(jsonPath("$.data.items[0].lastValidAt").isNotEmpty());
     }
 
     @Test
