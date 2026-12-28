@@ -219,13 +219,61 @@ public class OpenAiCompatiblePlannerAdapter implements AgentPlannerPort {
             String notes = planJson.path("plannerNotes").asText("LLM 工具规划完成");
             Map<String, Object> hints = Map.of();
             if (planJson.has("structuredHints") && planJson.get("structuredHints").isObject()) {
-                hints = objectMapper.convertValue(planJson.get("structuredHints"), MAP_TYPE);
+                JsonNode hintsNode = planJson.get("structuredHints");
+                if ("SCHEDULE_PARSE".equals(mode) && hintsNode.has("scheduleActions")) {
+                    validateScheduleActions(hintsNode.get("scheduleActions"));
+                }
+                hints = objectMapper.convertValue(hintsNode, MAP_TYPE);
             }
             return new AgentModels.PlannerPlan(mode, tools, notes, hints);
         } catch (PlannerUnavailableException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new PlannerUnavailableException("LLM_PARSE_ERROR", "解析大模型结构化规划失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    /**
+     * 校验 LLM 输出的突发调度动作必填字段与布尔类型，防止缺失字段被误解释为 false。
+     */
+    private static void validateScheduleActions(JsonNode actionsNode) throws PlannerUnavailableException {
+        if (!actionsNode.isArray()) {
+            throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                    "scheduleActions 必须为 JSON 数组");
+        }
+        for (int i = 0; i < actionsNode.size(); i++) {
+            JsonNode item = actionsNode.get(i);
+            if (!item.isObject()) {
+                throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                        "scheduleActions[" + i + "] 必须为 JSON 对象");
+            }
+            String targetType = item.path("targetType").asText("").trim().toUpperCase(Locale.ROOT);
+            if ("BUILDING".equals(targetType)) {
+                JsonNode buildingId = item.get("buildingId");
+                JsonNode enabled = item.get("enabled");
+                if (buildingId == null || !buildingId.isTextual() || buildingId.asText().isBlank()) {
+                    throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                            "BUILDING 动作缺少有效的 buildingId");
+                }
+                if (enabled == null || !enabled.isBoolean()) {
+                    throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                            "BUILDING 动作缺少布尔类型 enabled 字段");
+                }
+            } else if ("CLASSROOM".equals(targetType)) {
+                JsonNode roomToken = item.get("roomToken");
+                JsonNode tempClosed = item.get("temporarilyClosed");
+                if (roomToken == null || !roomToken.isTextual() || roomToken.asText().isBlank()) {
+                    throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                            "CLASSROOM 动作缺少有效的 roomToken");
+                }
+                if (tempClosed == null || !tempClosed.isBoolean()) {
+                    throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                            "CLASSROOM 动作缺少布尔类型 temporarilyClosed 字段");
+                }
+            } else {
+                throw new PlannerUnavailableException("LLM_INVALID_SCHEDULE_ACTION",
+                        "scheduleActions[" + i + "] 的 targetType 非法: " + targetType);
+            }
         }
     }
 

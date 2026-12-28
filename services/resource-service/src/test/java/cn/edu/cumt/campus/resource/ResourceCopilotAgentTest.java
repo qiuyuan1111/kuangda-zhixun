@@ -277,7 +277,7 @@ class ResourceCopilotAgentTest {
     @DisplayName("TC-AG-05 (FR-A-18/FR-A-20): 自然语言突发调度拆解为独立提案并支持分别确认/拒绝")
     void parsesNaturalLanguageEmergencyScheduleWithConfirmAndReject() throws Exception {
         String scheduleBody = "{\"mode\":\"SCHEDULE_PARSE\","
-                + "\"instruction\":\"明天下午5-6节博2-B204因四六级考试临时关闭，博4全楼因停电停用\"}";
+                + "\"instruction\":\"博2-B204因四六级考试立即临时关闭，博4全楼因停电立即停用\"}";
         MvcResult run = mockMvc.perform(post("/api/v1/resource/copilot/sessions")
                         .header("Authorization", "Bearer admin-token")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -523,6 +523,155 @@ class ResourceCopilotAgentTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.degraded").value(true))
                 .andExpect(jsonPath("$.data.state").value("DEGRADED_FALLBACK"));
+    }
+
+    @Test
+    @DisplayName("TC-AG-11 (FR-A-18): 显式指定楼栋查无教室时严禁跨楼兜底匹配")
+    void doesNotFallbackAcrossBuildingsWhenExplicitBuildingMissingRoom() throws Exception {
+        String body = "{\"mode\":\"SCHEDULE_PARSE\","
+                + "\"instruction\":\"博4-B204因检修立即临时关闭\"}";
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("COMPLETED"))
+                .andExpect(jsonPath("$.data.proposals.length()").value(0))
+                .andExpect(jsonPath("$.data.diagnosisSummary")
+                        .value(org.hamcrest.Matchers.containsString("B4-B204")));
+
+        assertThat(classroomRepository.findByRoomId("B2-B204").orElseThrow().isTemporarilyClosed()).isFalse();
+    }
+
+    @Test
+    @DisplayName("TC-AG-12 (FR-A-18): 含日期或双节段范围的临关指令拦截生成即时提案")
+    void blocksScheduledDateOrPeriodWindowForImmediateRoomAndBuildingToggles() throws Exception {
+        String body = "{\"mode\":\"SCHEDULE_PARSE\","
+                + "\"instruction\":\"明天下午5-6节博2-B204因四六级考试临时关闭\"}";
+        mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("COMPLETED"))
+                .andExpect(jsonPath("$.data.proposals.length()").value(0))
+                .andExpect(jsonPath("$.data.diagnosisSummary")
+                        .value(org.hamcrest.Matchers.containsString("仅支持立即生效")));
+
+        assertThat(classroomRepository.findByRoomId("B2-B204").orElseThrow().isTemporarilyClosed()).isFalse();
+    }
+
+    @Test
+    @DisplayName("TC-AG-13 (NFR-A-09): 模型缺失布尔启停标志时降级规则引擎避免误反转")
+    void degradesToRulePlannerWhenLlmOmitsScheduleActionBoolean() throws Exception {
+        HttpServer mockLlm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            mockLlm.createContext("/missing-enabled/chat/completions", exchange -> {
+                String resp = "{\"choices\":[{\"message\":{\"content\":"
+                        + "\"{\\\"resolvedMode\\\":\\\"SCHEDULE_PARSE\\\","
+                        + "\\\"plannedTools\\\":[\\\"resolve_classroom_catalog\\\","
+                        + "\\\"preview_publish_impact\\\"],"
+                        + "\\\"structuredHints\\\":{\\\"scheduleActions\\\":["
+                        + "{\\\"targetType\\\":\\\"BUILDING\\\",\\\"buildingId\\\":\\\"B4\\\","
+                        + "\\\"reason\\\":\\\"恢复开放\\\"}]}}\"}}]}";
+                byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+                exchange.close();
+            });
+            mockLlm.createContext("/missing-close/chat/completions", exchange -> {
+                String resp = "{\"choices\":[{\"message\":{\"content\":"
+                        + "\"{\\\"resolvedMode\\\":\\\"SCHEDULE_PARSE\\\","
+                        + "\\\"plannedTools\\\":[\\\"resolve_classroom_catalog\\\","
+                        + "\\\"preview_publish_impact\\\"],"
+                        + "\\\"structuredHints\\\":{\\\"scheduleActions\\\":["
+                        + "{\\\"targetType\\\":\\\"CLASSROOM\\\",\\\"roomToken\\\":\\\"B2-B204\\\","
+                        + "\\\"closeReason\\\":\\\"检修\\\"}]}}\"}}]}";
+                byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+                exchange.close();
+            });
+            mockLlm.start();
+            int port = mockLlm.getAddress().getPort();
+
+            mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                            .header("Authorization", "Bearer admin-token")
+                            .header("X-Agent-Llm-Base-Url", "http://127.0.0.1:" + port + "/missing-enabled")
+                            .header("X-Agent-Llm-Key", "sk-mock-test")
+                            .header("X-Agent-Llm-Model", "mock-gpt")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"mode\":\"SCHEDULE_PARSE\",\"plannerPreference\":\"LLM\","
+                                    + "\"instruction\":\"重新启用博4全楼\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.degraded").value(true))
+                    .andExpect(jsonPath("$.data.degradeReason")
+                            .value(org.hamcrest.Matchers.containsString("LLM_INVALID_SCHEDULE_ACTION")))
+                    .andExpect(jsonPath("$.data.proposals[0].payload.enabled").value(true));
+
+            mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                            .header("Authorization", "Bearer admin-token")
+                            .header("X-Agent-Llm-Base-Url", "http://127.0.0.1:" + port + "/missing-close")
+                            .header("X-Agent-Llm-Key", "sk-mock-test")
+                            .header("X-Agent-Llm-Model", "mock-gpt")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"mode\":\"SCHEDULE_PARSE\",\"plannerPreference\":\"LLM\","
+                                    + "\"instruction\":\"博2-B204因检修立即临时关闭\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.degraded").value(true))
+                    .andExpect(jsonPath("$.data.degradeReason")
+                            .value(org.hamcrest.Matchers.containsString("LLM_INVALID_SCHEDULE_ACTION")))
+                    .andExpect(jsonPath("$.data.proposals[0].payload.temporarilyClosed").value(true));
+        } finally {
+            mockLlm.stop(0);
+        }
+    }
+
+    @Test
+    @DisplayName("TC-AG-14 (FR-A-19): 公告录入显式楼栋与模型识别冲突时禁止跨楼生成草稿")
+    void keepsExplicitAdminBuildingScopeConsistentWhenLlmReturnsDifferentBuilding() throws Exception {
+        HttpServer mockLlm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            mockLlm.createContext("/cross-building/chat/completions", exchange -> {
+                String resp = "{\"choices\":[{\"message\":{\"content\":"
+                        + "\"{\\\"resolvedMode\\\":\\\"NOTICE_INGEST\\\","
+                        + "\\\"plannedTools\\\":[\\\"resolve_classroom_catalog\\\","
+                        + "\\\"analyze_capacity_drift\\\",\\\"preview_publish_impact\\\"],"
+                        + "\\\"structuredHints\\\":{\\\"extractedNotice\\\":{"
+                        + "\\\"buildingId\\\":\\\"B1\\\",\\\"targetDate\\\":\\\"2026-12-27\\\","
+                        + "\\\"periodPair\\\":\\\"3-4\\\",\\\"extractedRooms\\\":["
+                        + "{\\\"rawToken\\\":\\\"B1-C102\\\",\\\"buildingHint\\\":\\\"B1\\\","
+                        + "\\\"roomNo\\\":\\\"C102\\\",\\\"seatCount\\\":144}]}}}\"}}]}";
+                byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+                exchange.close();
+            });
+            mockLlm.start();
+            int port = mockLlm.getAddress().getPort();
+
+            String body = "{\"mode\":\"NOTICE_INGEST\",\"plannerPreference\":\"LLM\","
+                    + "\"buildingId\":\"B2\",\"targetDate\":\"2026-12-27\",\"periodPair\":\"3-4\","
+                    + "\"rawNoticeText\":\"博1-C102（144座）\"}";
+            mockMvc.perform(post("/api/v1/resource/copilot/sessions")
+                            .header("Authorization", "Bearer admin-token")
+                            .header("X-Agent-Llm-Base-Url", "http://127.0.0.1:" + port + "/cross-building")
+                            .header("X-Agent-Llm-Key", "sk-mock-test")
+                            .header("X-Agent-Llm-Model", "mock-gpt")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.proposals.length()").value(0))
+                    .andExpect(jsonPath("$.data.extractedNoticeDraft.buildingId").value("B2"))
+                    .andExpect(jsonPath("$.data.extractedNoticeDraft.unmatchedTokens.length()").value(1))
+                    .andExpect(jsonPath("$.data.diagnosisSummary")
+                            .value(org.hamcrest.Matchers.containsString("楼栋范围冲突")));
+        } finally {
+            mockLlm.stop(0);
+        }
     }
 
     private static BuildingEntity createBuilding(String id, String name, String code) {

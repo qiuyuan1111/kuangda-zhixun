@@ -38,6 +38,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 模块 A 专属智能体编排服务（ResourceCopilot Agent — State/FSM + Pipeline + Strategy + HITL）。
@@ -58,6 +60,14 @@ public class ResourceCopilotOrchestrator {
     private static final int DEFAULT_ACADEMIC_WEEK = 16;
     private static final int MAX_PATROL_NOTICE_PROPOSALS = 3;
     private static final int MAX_PATROL_TOTAL_PROPOSALS = 4;
+    private static final Pattern SCHEDULE_DATE_WINDOW_PATTERN = Pattern.compile(
+            "(明天|明日|后天|下周|本周[一二三四五六日天]|周[一二三四五六日天]|星期[一二三四五六日天]"
+                    + "|20\\d{2}-\\d{2}-\\d{2}|\\d{1,2}月\\d{1,2}[日号])"
+    );
+    private static final Pattern SCHEDULE_PERIOD_WINDOW_PATTERN = Pattern.compile(
+            "((?:1-2|3-4|5-6|7-8|9-10|11-12|[一二三四五六七八九十]+[-—至到][一二三四五六七八九十]+)\\s*节"
+                    + "|(?:上午|下午|晚上|明早|明晚)\\s*(?:\\d|[一二三四五六七八九十]))"
+    );
 
     private final ResourceProperties properties;
     private final DeterministicRulePlanner rulePlanner;
@@ -291,7 +301,7 @@ public class ResourceCopilotOrchestrator {
                 riskLevel = buildDiagnoseProposals(toolOutputs, proposals, summary);
             }
             case "SCHEDULE_PARSE" -> {
-                riskLevel = buildScheduleProposals(toolOutputs, proposals, summary);
+                riskLevel = buildScheduleProposals(cmd, instruction, toolOutputs, proposals, summary);
             }
             case "NOTICE_INGEST" -> {
                 extractedDraft = extractDraftResult(cmd, plan, planCtx, toolOutputs);
@@ -719,18 +729,33 @@ public class ResourceCopilotOrchestrator {
     }
 
     @SuppressWarnings("unchecked")
-    private String buildScheduleProposals(Map<String, Map<String, Object>> outputs,
+    private String buildScheduleProposals(AgentModels.AgentRunCommand cmd,
+                                          String instruction,
+                                          Map<String, Map<String, Object>> outputs,
                                           List<AgentModels.AgentActionProposal> proposals,
                                           StringBuilder summary) {
+        Optional<String> unsupportedWindow = detectUnsupportedScheduleWindow(cmd, instruction);
+        if (unsupportedWindow.isPresent()) {
+            summary.append(String.format(
+                    "检测到定时/时段范围「%s」：IF-A-08（楼栋启停）与 IF-A-09（教室临关/恢复）仅支持立即生效，"
+                            + "不支持预约未来日期或指定双节段。已拦截生成提案，请改写为即时指令后再提交确认。",
+                    unsupportedWindow.get()));
+            return "MEDIUM";
+        }
+
         Map<String, Object> cat = outputs.getOrDefault(AgentToolRegistry.TOOL_RESOLVE_CLASSROOM_CATALOG, Map.of());
         List<Map<String, Object>> buildings = (List<Map<String, Object>>) cat
                 .getOrDefault("matchedBuildings", List.of());
         List<Map<String, Object>> rooms = (List<Map<String, Object>>) cat.getOrDefault("matchedRooms", List.of());
-        List<String> unmatched = (List<String>) cat.getOrDefault("unmatchedTokens", List.of());
+        List<String> unmatched = new ArrayList<>((List<String>) cat.getOrDefault("unmatchedTokens", List.of()));
 
         String risk = "LOW";
+        int skippedInvalid = 0;
         for (Map<String, Object> b : buildings) {
-            boolean reqEnabled = Boolean.TRUE.equals(b.get("requestedEnabled"));
+            if (!(b.get("requestedEnabled") instanceof Boolean reqEnabled)) {
+                skippedInvalid++;
+                continue;
+            }
             String bid = String.valueOf(b.get("buildingId"));
             long roomCount = ((Number) b.get("roomCount")).longValue();
             if (!reqEnabled) {
@@ -751,7 +776,10 @@ public class ResourceCopilotOrchestrator {
         }
 
         for (Map<String, Object> r : rooms) {
-            boolean reqClose = Boolean.TRUE.equals(r.get("requestedTemporarilyClosed"));
+            if (!(r.get("requestedTemporarilyClosed") instanceof Boolean reqClose)) {
+                skippedInvalid++;
+                continue;
+            }
             String rid = String.valueOf(r.get("roomId"));
             if (!"HIGH".equals(risk)) {
                 risk = "MEDIUM";
@@ -776,6 +804,9 @@ public class ResourceCopilotOrchestrator {
             if (!unmatched.isEmpty()) {
                 summary.append("（未匹配标识：").append(String.join("、", unmatched)).append("）");
             }
+            if (skippedInvalid > 0) {
+                summary.append("（忽略 ").append(skippedInvalid).append(" 项缺少布尔启停标志的动作）");
+            }
             summary.append("，请明确教学楼号或房间号后重试。");
             return "LOW";
         }
@@ -784,8 +815,33 @@ public class ResourceCopilotOrchestrator {
         if (!unmatched.isEmpty()) {
             summary.append("；另有未匹配标识：").append(String.join("、", unmatched));
         }
+        if (skippedInvalid > 0) {
+            summary.append("；已忽略 ").append(skippedInvalid).append(" 项字段不完整动作");
+        }
         summary.append("。所有变更均需管理员人工确认后才会生效。");
         return risk;
+    }
+
+    private static Optional<String> detectUnsupportedScheduleWindow(AgentModels.AgentRunCommand cmd,
+                                                                      String instruction) {
+        if (cmd.targetDate() != null) {
+            return Optional.of(cmd.targetDate().toString());
+        }
+        if (cmd.periodPair() != null && !cmd.periodPair().isBlank()) {
+            return Optional.of(cmd.periodPair().trim() + "节");
+        }
+        if (instruction == null || instruction.isBlank()) {
+            return Optional.empty();
+        }
+        Matcher dm = SCHEDULE_DATE_WINDOW_PATTERN.matcher(instruction);
+        if (dm.find()) {
+            return Optional.of(dm.group(1));
+        }
+        Matcher pm = SCHEDULE_PERIOD_WINDOW_PATTERN.matcher(instruction);
+        if (pm.find()) {
+            return Optional.of(pm.group(1));
+        }
+        return Optional.empty();
     }
 
     @SuppressWarnings("unchecked")
@@ -795,44 +851,69 @@ public class ResourceCopilotOrchestrator {
                                               StringBuilder summary) {
         List<Map<String, Object>> matchedRooms = (List<Map<String, Object>>) draft
                 .getOrDefault("matchedRooms", List.of());
-        List<String> unmatched = (List<String>) draft.getOrDefault("unmatchedTokens", List.of());
+        List<String> unmatched = new ArrayList<>((List<String>) draft.getOrDefault("unmatchedTokens", List.of()));
         String buildingId = String.valueOf(draft.get("buildingId"));
         String targetDate = String.valueOf(draft.get("targetDate"));
         String periodPair = String.valueOf(draft.get("periodPair"));
+        String scopeConflict = draft.get("scopeBuildingConflict") == null
+                ? null : String.valueOf(draft.get("scopeBuildingConflict"));
 
-        if (matchedRooms.isEmpty()) {
+        // 提案生成前二次校验每个房间归属楼栋，严禁生成楼栋与明细不一致的草稿
+        List<Map<String, Object>> verifiedRooms = new ArrayList<>();
+        for (Map<String, Object> room : matchedRooms) {
+            Object roomBuildingObj = room.get("buildingId");
+            String roomBuilding = roomBuildingObj == null ? "" : String.valueOf(roomBuildingObj).trim();
+            if (!buildingId.equalsIgnoreCase(roomBuilding)) {
+                String rid = room.get("roomId") == null ? String.valueOf(room.get("rawToken"))
+                        : String.valueOf(room.get("roomId"));
+                unmatched.add(rid + "（归属" + roomBuilding + "，非目标楼栋" + buildingId + "）");
+                continue;
+            }
+            verifiedRooms.add(room);
+        }
+
+        if (verifiedRooms.isEmpty()) {
             summary.append(String.format("未能从输入公告中解析出 %s 的有效实体教室（日期 %s、%s 节）",
                     buildingId, targetDate, periodPair));
-            if (!unmatched.isEmpty()) {
-                summary.append("，未匹配项：").append(String.join("、", unmatched));
+            if (scopeConflict != null && !scopeConflict.isBlank()) {
+                summary.append("；").append(scopeConflict);
             }
-            summary.append("。请补充文本或配置视觉大模型 Key 后重试。");
+            if (!unmatched.isEmpty()) {
+                summary.append("，未匹配/跨楼栋项：").append(String.join("、", unmatched));
+            }
+            summary.append("。请核对所选教学楼或补充文本后重试。");
             return "MEDIUM";
         }
 
         Map<String, Object> capOut = outputs.getOrDefault(AgentToolRegistry.TOOL_ANALYZE_CAPACITY_DRIFT, Map.of());
         int driftCount = capOut.get("driftCount") instanceof Number n ? n.intValue() : 0;
-        String risk = (!unmatched.isEmpty() || driftCount > 0) ? "MEDIUM" : "LOW";
+        boolean hasWarning = !unmatched.isEmpty() || driftCount > 0 || scopeConflict != null;
+        String risk = hasWarning ? "MEDIUM" : "LOW";
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("buildingId", buildingId);
         payload.put("targetDate", targetDate);
         payload.put("periodPair", periodPair);
         payload.put("venueCategory", draft.getOrDefault("venueCategory", "公用多媒体"));
-        payload.put("rooms", matchedRooms);
+        payload.put("rooms", verifiedRooms);
 
         proposals.add(newProposal(
                 "CREATE_NOTICE_DRAFT",
-                String.format("生成 %s %s（%s 节）待审公告草稿（%d 间教室）", targetDate, buildingId, periodPair, matchedRooms.size()),
+                String.format("生成 %s %s（%s 节）待审公告草稿（%d 间教室）",
+                        targetDate, buildingId, periodPair, verifiedRooms.size()),
                 "NOTICE", buildingId + ":" + targetDate + ":" + periodPair, risk,
-                unmatched.isEmpty() ? 0.94 : 0.80,
-                String.format("已从非结构化公告抽取并台账对齐 %d 间教室（未匹配 %d 项，布局容量差 %d 处）；人工确认后将走 IF-A-07a 生成待审草稿（不会跳过终审直接发布）。",
-                        matchedRooms.size(), unmatched.size(), driftCount),
+                unmatched.isEmpty() && scopeConflict == null ? 0.94 : 0.80,
+                String.format("已从非结构化公告抽取并台账对齐 %d 间教室（未匹配 %d 项，布局容量差 %d 处）；"
+                                + "人工确认后将走 IF-A-07a 生成待审草稿（不会跳过终审直接发布）。",
+                        verifiedRooms.size(), unmatched.size(), driftCount),
                 payload
         ));
 
         summary.append(String.format("多模态/文本公告解析完成：识别范围 %s %s %s 节，成功对齐 %d 间台账教室",
-                targetDate, buildingId, periodPair, matchedRooms.size()));
+                targetDate, buildingId, periodPair, verifiedRooms.size()));
+        if (scopeConflict != null && !scopeConflict.isBlank()) {
+            summary.append("；").append(scopeConflict);
+        }
         if (!unmatched.isEmpty()) {
             summary.append("（未匹配疑点：").append(String.join("、", unmatched)).append("）");
         }
@@ -932,10 +1013,14 @@ public class ResourceCopilotOrchestrator {
         base.putAll(fallback);
 
         Map<String, Object> hintNotice = resolveExtractedNoticeHints(plan.structuredHints());
+        String modelBuildingId = null;
         if (hintNotice != null) {
             for (String key : List.of("targetDate", "buildingId", "periodPair", "venueCategory", "extractedRooms")) {
                 Object val = hintNotice.get(key);
                 if (val != null && !(val instanceof String s && s.isBlank())) {
+                    if ("buildingId".equals(key)) {
+                        modelBuildingId = String.valueOf(val).trim();
+                    }
                     base.put(key, val);
                 }
             }
@@ -943,15 +1028,39 @@ public class ResourceCopilotOrchestrator {
         if (cmd.targetDate() != null) {
             base.put("targetDate", cmd.targetDate().toString());
         }
-        if (cmd.buildingId() != null && !cmd.buildingId().isBlank()) {
-            base.put("buildingId", cmd.buildingId().trim());
+        String explicitBuildingId = (cmd.buildingId() != null && !cmd.buildingId().isBlank())
+                ? cmd.buildingId().trim() : null;
+        if (explicitBuildingId != null) {
+            base.put("buildingId", explicitBuildingId);
+            if (modelBuildingId != null && !explicitBuildingId.equalsIgnoreCase(modelBuildingId)) {
+                base.put("scopeBuildingConflict", String.format(
+                        "楼栋范围冲突：管理员指定 %s，模型识别为 %s，已按指定楼栋 %s 过滤并请人工核对",
+                        explicitBuildingId, modelBuildingId, explicitBuildingId));
+            }
         }
         if (cmd.periodPair() != null && !cmd.periodPair().isBlank()) {
             base.put("periodPair", cmd.periodPair().trim());
         }
+
+        String targetBuilding = String.valueOf(base.get("buildingId"));
         Map<String, Object> cat = outputs.getOrDefault(AgentToolRegistry.TOOL_RESOLVE_CLASSROOM_CATALOG, Map.of());
-        base.put("matchedRooms", cat.getOrDefault("matchedRooms", List.of()));
-        base.put("unmatchedTokens", cat.getOrDefault("unmatchedTokens", List.of()));
+        List<Map<String, Object>> rawMatched = (List<Map<String, Object>>) cat
+                .getOrDefault("matchedRooms", List.of());
+        List<String> unmatchedTokens = new ArrayList<>((List<String>) cat
+                .getOrDefault("unmatchedTokens", List.of()));
+        List<Map<String, Object>> validRooms = new ArrayList<>();
+        for (Map<String, Object> room : rawMatched) {
+            String roomBid = room.get("buildingId") == null ? "" : String.valueOf(room.get("buildingId")).trim();
+            if (!targetBuilding.equalsIgnoreCase(roomBid)) {
+                String label = room.get("roomId") == null ? String.valueOf(room.get("rawToken"))
+                        : String.valueOf(room.get("roomId"));
+                unmatchedTokens.add(label + "（归属" + roomBid + "，非目标楼栋" + targetBuilding + "）");
+                continue;
+            }
+            validRooms.add(room);
+        }
+        base.put("matchedRooms", validRooms);
+        base.put("unmatchedTokens", unmatchedTokens);
         return base;
     }
 
@@ -978,14 +1087,15 @@ public class ResourceCopilotOrchestrator {
             }
             Map<String, Object> m = resolveExtractedNoticeHints(plan.structuredHints());
             if (m != null) {
+                // 显式表单范围优先，禁止模型识别结果覆盖管理员已选 buildingId / targetDate / periodPair
                 if (m.get("buildingId") != null && !String.valueOf(m.get("buildingId")).isBlank()) {
-                    args.put("buildingId", m.get("buildingId"));
+                    args.putIfAbsent("buildingId", String.valueOf(m.get("buildingId")).trim());
                 }
                 if (m.get("targetDate") != null && !String.valueOf(m.get("targetDate")).isBlank()) {
-                    args.put("targetDate", m.get("targetDate"));
+                    args.putIfAbsent("targetDate", m.get("targetDate"));
                 }
                 if (m.get("periodPair") != null && !String.valueOf(m.get("periodPair")).isBlank()) {
-                    args.put("periodPair", m.get("periodPair"));
+                    args.putIfAbsent("periodPair", m.get("periodPair"));
                 }
                 if (m.get("extractedRooms") != null) {
                     args.put("extractedRooms", m.get("extractedRooms"));
