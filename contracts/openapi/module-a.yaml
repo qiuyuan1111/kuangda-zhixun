@@ -4895,6 +4895,456 @@ paths:
       - SERVICE_C
       - RESOURCE_ADMIN
       x-review-status: 组长 2026-12-27 授权新增（Agent 只读工具接口，不改既有冻结接口语义）
+  /api/v1/resource/health/notices:
+    get:
+      operationId: A_API_29_healthListNotices
+      tags:
+      - 健康巡检只读接口（FR-E-009）
+      summary: A-API-29 健康巡检只读接口：公告健康状态查询
+      description: 仅允许 SERVICE_E 调用，严格只读零写入。用于模块 E（FR-E-009）主动轮询教室/时段公告有效性、过期、缺失与数据源不可用状态及恢复情况，严禁返回原始公告文件、审核备注或审核人信息。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: date
+        in: query
+        required: false
+        description: 业务日期（YYYY-MM-DD），缺省按 Asia/Shanghai 当日。
+        schema:
+          type: string
+          format: date
+      - name: slot
+        in: query
+        required: false
+        description: 按当前生效开放规则定义的单节或双节段（基线 RULE-2026-V1.0 为 S1~S10 / 1-2~9-10，随开放规则扩展动态生效；未定义节次返回 40001）；缺省返回当前规则定义的当日全部有效双节段。
+        schema:
+          type: string
+          maxLength: 16
+      - name: buildingId
+        in: query
+        required: false
+        description: 可选楼栋编号筛选（仅返回启用楼栋与教室）。
+        schema:
+          type: string
+          maxLength: 16
+      - name: roomId
+        in: query
+        required: false
+        description: 可选教室编号筛选。
+        schema:
+          type: string
+          maxLength: 64
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - $ref: '#/components/parameters/XTraceId'
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      checkedAt:
+                        type: string
+                        format: date-time
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          description: 脱敏教室时段公告健康状态项（不含原件、审核备注或个人字段）。
+                          properties:
+                            roomId:
+                              type: string
+                              maxLength: 64
+                            buildingId:
+                              type: string
+                              maxLength: 16
+                            date:
+                              type: string
+                              format: date
+                            periodPair:
+                              type: string
+                              maxLength: 16
+                            slots:
+                              type: array
+                              items:
+                                type: string
+                            healthStatus:
+                              type: string
+                              enum:
+                              - HEALTHY
+                              - NOTICE_EXPIRED
+                              - NOTICE_MISSING
+                              - SOURCE_UNAVAILABLE
+                            hasValidNotice:
+                              type: boolean
+                            expired:
+                              type: boolean
+                            sourceStatus:
+                              type: string
+                              description: 来源状态：VALID / HISTORY_REUSED / SOURCE_UNAVAILABLE / NO_DATA 直接对齐 notice_scope_state.source_status 冻结列值；EXPIRED 为公告超过 validTo 时的派生响应值（非数据库列值）。
+                              enum:
+                              - VALID
+                              - HISTORY_REUSED
+                              - SOURCE_UNAVAILABLE
+                              - NO_DATA
+                              - EXPIRED
+                            noticeId:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 36
+                            noticeVersion:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 36
+                            publishedAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            validFrom:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            validTo:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            lastValidAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                              description: 最近有效时刻：健康时取 max(publishedAt, updatedAt)，过期时取公告有效期截止时刻 validTo，缺失或数据源不可用且无有效公告时为 null。
+                            updatedAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            reason:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 128
+                          required:
+                          - roomId
+                          - buildingId
+                          - date
+                          - periodPair
+                          - slots
+                          - healthStatus
+                          - hasValidNotice
+                          - expired
+                          - sourceStatus
+                          - noticeId
+                          - noticeVersion
+                          - publishedAt
+                          - validFrom
+                          - validTo
+                          - lastValidAt
+                          - updatedAt
+                          - reason
+                          additionalProperties: false
+                      page:
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - checkedAt
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/parameters/XTraceId'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-29
+      x-db-tables:
+      - building
+      - classroom
+      - notice_scope_state
+      - notice
+      - opening_rule
+      x-allowed-principals:
+      - SERVICE_E
+      x-review-status: 组长 2026-12-28 授权新增（FR-E-009 健康巡检只读接口，不改既有冻结接口语义）
+  /api/v1/resource/health/collection-tasks:
+    get:
+      operationId: A_API_30_healthListCollectionTasks
+      tags:
+      - 健康巡检只读接口（FR-E-009）
+      summary: A-API-30 健康巡检只读接口：采集任务健康状态查询
+      description: 仅允许 SERVICE_E 调用，严格只读零写入。用于模块 E（FR-E-009）主动轮询教务采集任务成功/失败/运行中状态及恢复情况；默认 latestOnly=true 先按 (targetDate, buildingId, periodPair) 取最新任务再按 status 过滤；严禁返回 uploadIdempotencyKey、凭据、原始文件或个人信息。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: date
+        in: query
+        required: false
+        description: 可选精确业务日期（YYYY-MM-DD）。
+        schema:
+          type: string
+          format: date
+      - name: from
+        in: query
+        required: false
+        description: 可选起始业务日期（YYYY-MM-DD，含当日）。
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: 可选结束业务日期（YYYY-MM-DD，含当日；不得早于 from）。
+        schema:
+          type: string
+          format: date
+      - name: buildingId
+        in: query
+        required: false
+        description: 可选楼栋编号筛选。
+        schema:
+          type: string
+          maxLength: 16
+      - name: status
+        in: query
+        required: false
+        description: 可选任务状态筛选；与 latestOnly=true 联用时先按范围取最新任务再按此状态过滤。
+        schema:
+          type: string
+          enum:
+          - SUCCESS
+          - FETCH_FAILED
+          - UPLOAD_FAILED
+          - RUNNING
+      - name: latestOnly
+        in: query
+        required: false
+        description: 默认 true；为 true 时先按 (targetDate, buildingId, periodPair) 取最新任务，再应用 status 筛选。
+        schema:
+          type: boolean
+          default: true
+      - $ref: '#/components/parameters/PageParam'
+      - $ref: '#/components/parameters/PageSizeParam'
+      - $ref: '#/components/parameters/XTraceId'
+      responses:
+        '200':
+          description: 成功（code=0）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                    description: 业务状态码，0 表示成功
+                  message:
+                    type: string
+                    example: ok
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: object
+                    properties:
+                      checkedAt:
+                        type: string
+                        format: date-time
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          description: 脱敏采集任务健康摘要（不含 uploadIdempotencyKey、凭据、URL 或文件路径）。
+                          properties:
+                            taskId:
+                              type: string
+                              maxLength: 36
+                            roundId:
+                              type: string
+                              maxLength: 32
+                            targetDate:
+                              type: string
+                              format: date
+                            buildingId:
+                              type: string
+                              maxLength: 16
+                            periodPair:
+                              type: string
+                              maxLength: 16
+                            sourceType:
+                              type: string
+                              enum:
+                              - ACADEMIC_EXCEL
+                              - WECHAT_IMAGE
+                            stage:
+                              type: string
+                              enum:
+                              - REGISTERED
+                              - FETCHING
+                              - FETCH_RETRYING
+                              - FETCH_FAILED
+                              - UPLOADING
+                              - UPLOAD_FAILED
+                              - UPLOADED
+                              - PARSED
+                            status:
+                              type: string
+                              enum:
+                              - SUCCESS
+                              - FETCH_FAILED
+                              - UPLOAD_FAILED
+                              - RUNNING
+                            healthStatus:
+                              type: string
+                              enum:
+                              - HEALTHY
+                              - COLLECTION_FAILED
+                            fallbackStrategy:
+                              type: string
+                              enum:
+                              - NONE
+                              - REUSED_HISTORY
+                              - SOURCE_UNAVAILABLE
+                            fetchAttemptCount:
+                              type: integer
+                              minimum: 0
+                            uploadAttemptCount:
+                              type: integer
+                              minimum: 0
+                            scheduledAt:
+                              type: string
+                              format: date-time
+                            updatedAt:
+                              type: string
+                              format: date-time
+                            completedAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                            lastSuccessAt:
+                              type:
+                              - string
+                              - 'null'
+                              format: date-time
+                              description: 同 (buildingId, periodPair) 跨 targetDate 的最近一次成功采集完成时间（stage ∈ {UPLOADED, PARSED}），供模块 E 作为停更基线（lastValidAt）；从未成功时为 null。
+                            errorCode:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 32
+                            errorReason:
+                              type:
+                              - string
+                              - 'null'
+                              maxLength: 128
+                          required:
+                          - taskId
+                          - roundId
+                          - targetDate
+                          - buildingId
+                          - periodPair
+                          - sourceType
+                          - stage
+                          - status
+                          - healthStatus
+                          - fallbackStrategy
+                          - fetchAttemptCount
+                          - uploadAttemptCount
+                          - scheduledAt
+                          - updatedAt
+                          - completedAt
+                          - lastSuccessAt
+                          - errorCode
+                          - errorReason
+                          additionalProperties: false
+                      page:
+                        type: integer
+                        minimum: 1
+                      pageSize:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                      total:
+                        type: integer
+                        minimum: 0
+                    required:
+                    - checkedAt
+                    - items
+                    - page
+                    - pageSize
+                    - total
+                    additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/parameters/XTraceId'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-interface-id: A-API-30
+      x-db-tables:
+      - collection_task
+      x-allowed-principals:
+      - SERVICE_E
+      x-review-status: 组长 2026-12-28 授权新增（FR-E-009 健康巡检只读接口，不改既有冻结接口语义）
 components:
   securitySchemes:
     bearerAuth:
