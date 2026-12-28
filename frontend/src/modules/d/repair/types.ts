@@ -58,7 +58,12 @@ export function ticketStatusLabel(status: string | null | undefined): string {
 export const MAX_REPAIR_DESCRIPTION_CHARS = 500
 export const MAX_REPAIR_INPUT_CHARS = 500
 
-export type RepairIntent = 'EMPTY' | 'CREATE_DRAFT' | 'CLARIFY' | 'PREFERENCE_ONLY' | 'NO_REPAIR'
+export type RepairIntent =
+  | 'EMPTY'
+  | 'CREATE_DRAFT'
+  | 'CLARIFY'
+  | 'PREFERENCE_ONLY'
+  | 'NO_REPAIR'
 
 /** AG-04 语义解析统一输出；允许分类为空，不允许无事实补写描述。 */
 export interface IssueUnderstanding {

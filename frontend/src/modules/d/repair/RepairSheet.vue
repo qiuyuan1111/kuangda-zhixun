@@ -33,6 +33,8 @@ const props = defineProps<{
   actionError?: string
   /** 无活动草稿时仅展示“我的上报记录”，用于页面刷新后进入本人进度。 */
   historyOnly?: boolean
+  modelConfigured?: boolean
+  modelEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +51,7 @@ const emit = defineEmits<{
   (event: 'undo-avoid'): void
   (event: 'discard-draft'): void
   (event: 'refresh-mine'): void
+  (event: 'toggle-model'): void
 }>()
 
 const sheet = ref<HTMLElement>()
@@ -104,6 +107,17 @@ const canDiscard = computed(() => {
 const currentTicketNo = computed(
   () => active.value?.submission.ticketNo ?? props.view.myTickets[0]?.ticketNo ?? null,
 )
+const modelHint = computed(() => {
+  if (!props.modelConfigured) return '本地规则整理'
+  return props.modelEnabled
+    ? '模型增强已开启：仅发送脱敏单句，失败自动回退'
+    : '本地规则整理；可在选座助手中开启模型增强'
+})
+const analysisSourceLabel = computed(() => {
+  if (active.value?.analysisSource === 'ADAPTER') return '模型整理，待核对'
+  if (active.value?.analysisSource === 'FALLBACK_RULE') return '模型暂不可用，已用本地规则'
+  return ''
+})
 
 function formatTime(value: string | null | undefined): string {
   return value && Number.isFinite(Date.parse(value)) ? formatDateTime(value) : '—'
@@ -136,8 +150,11 @@ function onEscape(event: KeyboardEvent) {
   if (event.key === 'Escape') emit('close')
 }
 
+let previousOverflow = ''
+
 onMounted(async () => {
   document.addEventListener('keydown', onEscape)
+  previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   await nextTick()
   sheet.value?.focus()
@@ -145,7 +162,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onEscape)
-  document.body.style.overflow = ''
+  document.body.style.overflow = previousOverflow
 })
 </script>
 
@@ -164,7 +181,7 @@ onBeforeUnmount(() => {
       >
         <header class="sheet-head">
           <div>
-            <p class="eyebrow">{{ active ? '现场报修 · 智能整理' : '本人进度 · 我的反馈' }}</p>
+            <p class="eyebrow">{{ active ? '现场报修' : '本人进度' }}</p>
             <h2 id="repair-sheet-title">{{ active ? '位置有问题' : '我的上报记录' }}</h2>
           </div>
           <div class="head-actions">
@@ -243,9 +260,16 @@ onBeforeUnmount(() => {
                   active.analysisBusy ? '正在整理…' : '识别并整理'
                 }}
               </button>
-              <small class="muted"
-                >规则优先；可选模型仅接收脱敏文本，失败/超时自动回退手填。不会发送座位键或身份。</small
-              >
+              <button
+                v-if="modelConfigured"
+                type="button"
+                class="model-mini-toggle"
+                :class="{ on: modelEnabled }"
+                data-testid="repair-model-toggle"
+                :aria-pressed="Boolean(modelEnabled)"
+                @click="emit('toggle-model')"
+              >{{ modelEnabled ? '模型增强 开' : '模型增强 关' }}</button>
+              <small class="muted">{{ modelHint }}</small>
             </div>
 
             <p v-if="active.analysisError" class="alert compact-alert" role="alert">
@@ -253,6 +277,7 @@ onBeforeUnmount(() => {
             </p>
 
             <div v-if="active.clarification" class="clarify-card" role="status">
+              <span v-if="analysisSourceLabel" class="analysis-source" :class="{ fallback: active.analysisSource === 'FALLBACK_RULE' }">{{ analysisSourceLabel }}</span>
               <p><Glyph name="Warning" :size="15" />{{ active.clarification }}</p>
               <div class="quick-types">
                 <button
@@ -267,9 +292,10 @@ onBeforeUnmount(() => {
                   {{ problemTypeLabel(type) }}
                 </button>
               </div>
-              <small>可手选分类、补充具体事实，或暂不上报只换座/关闭。</small>
+              <small>可直接选分类，或只换座不报修。</small>
             </div>
             <p v-else-if="active.parserNotice" class="notice-line" role="status">
+              <span v-if="analysisSourceLabel" class="analysis-source" :class="{ fallback: active.analysisSource === 'FALLBACK_RULE' }">{{ analysisSourceLabel }}</span>
               <Glyph name="Check" :size="14" />{{ active.parserNotice }}
             </p>
 
@@ -313,7 +339,7 @@ onBeforeUnmount(() => {
             <p class="desc-help" :class="{ warn: !active.draftReady }">
               {{
                 active.draftReady
-                  ? '提交前会自动去除手机号、学号等无关个人信息；只保留现场事实。'
+                  ? '提交前会去除手机号、学号等个人信息。'
                   : active.draftValidationMessage
               }}
             </p>
@@ -327,7 +353,7 @@ onBeforeUnmount(() => {
               />
               <span>
                 <b>换座时尽量保留同伴位置</b>
-                <small>只作为换座求解偏好，不写入报修内容，也不写入长期坐法记忆。</small>
+                <small>只用于换座规划，不写入报修内容。</small>
               </span>
             </label>
           </section>
@@ -336,10 +362,7 @@ onBeforeUnmount(() => {
             <div class="decision-block">
               <div class="decision-copy">
                 <h3><span class="step-no">①</span>只换座：避开原座</h3>
-                <p>
-                  把原座加入本次任务避开集合，同行 Agent
-                  立即重算并优先保留同伴；不创建工单，不改变四态与平台限制。
-                </p>
+                <p>仅加入本次避开并重算座位，不创建工单。</p>
               </div>
               <div class="decision-actions">
                 <button
@@ -374,18 +397,14 @@ onBeforeUnmount(() => {
                 {{ avoidUnavailableReason || '当前未启用连座规划，仅可上报或返回普通座位图。' }}
               </small>
               <small v-else-if="avoided" class="muted decision-note">
-                撤销只移除本地避开标记，不撤销工单，也不解除平台限制；平台解除限制后也不会强制恢复已采用的旧方案。
+                撤销仅移除避开标记，不影响工单或平台限制。
               </small>
             </div>
 
             <div class="decision-block report-block">
               <div class="decision-copy">
                 <h3><span class="step-no">②</span>只上报：确认并上报</h3>
-                <p>
-                  D 签发 10 分钟上下文，应用复核原座/草稿/页面后以当前登录学生身份提交 E 建单。<b
-                    >仅点击“确认并上报”后才会发请求。</b
-                  >
-                </p>
+                <p>确认后以当前学生身份提交；仅点击按钮才会发请求。</p>
               </div>
               <div
                 v-if="status === 'ACCEPTED'"
@@ -410,10 +429,7 @@ onBeforeUnmount(() => {
                   {{ active.originalLabel }} · {{ problemTypeLabel(active.type) }} · 创建
                   {{ formatTime(active.submission.createdAt) }}
                 </p>
-                <p class="muted small">
-                  建单只表示 E 已收到反馈，不代表座位已锁定；能否选座以 D
-                  最新快照与平台限制推送为准。
-                </p>
+                <p class="muted small">已收到反馈，不代表座位已锁定。</p>
               </div>
 
               <div v-else-if="status === 'UNKNOWN'" class="unknown-card" role="alert">
@@ -442,9 +458,7 @@ onBeforeUnmount(() => {
                     <Glyph name="Refresh" :size="15" />重试同一请求
                   </button>
                 </div>
-                <small class="muted"
-                  >结果不明时不会另起新单；重试沿用同一身份、同一建单幂等键、同一上下文与内容。</small
-                >
+                <small class="muted">重试沿用同一请求，不会重复建单。</small>
               </div>
 
               <template v-else>
@@ -486,9 +500,7 @@ onBeforeUnmount(() => {
           <div class="mine-head">
             <div>
               <h3><Glyph name="Tickets" :size="16" />我的上报记录</h3>
-              <small class="muted"
-                >仅查询当前登录学生本人；进度来自 E 服务，不用于判定能否选座。</small
-              >
+              <small class="muted">仅显示当前学生的上报记录。</small>
             </div>
             <button
               type="button"
@@ -501,7 +513,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="view.mineError" class="alert compact-alert" role="alert">{{ view.mineError }}</p>
           <p v-if="!view.myTickets.length && !view.mineLoading" class="muted mine-empty">
-            还没有本人上报记录；仅查看、只换座、取消或放弃草稿都不会创建工单。
+            暂无本人上报记录。
           </p>
           <ul v-else class="ticket-list">
             <li
@@ -531,9 +543,7 @@ onBeforeUnmount(() => {
           <button type="button" class="link-btn" @click="emit('close')">
             收起，稍后继续（保留草稿）
           </button>
-          <span class="muted small"
-            >确认上报与接受换座互不替代；Agent 不会自动提交工单或锁座。</span
-          >
+          <span class="muted small">上报与换座相互独立，不会自动提交或锁座。</span>
         </footer>
       </section>
     </div>
@@ -544,7 +554,7 @@ onBeforeUnmount(() => {
 .repair-overlay {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: 2400;
   background: #0b252080;
   backdrop-filter: blur(2px);
   display: flex;
@@ -1233,5 +1243,37 @@ onBeforeUnmount(() => {
   .type-option {
     min-height: 48px;
   }
+}
+
+.model-mini-toggle {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid #d9e5e1;
+  background: #fff;
+  color: #526c65;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.model-mini-toggle.on {
+  border-color: #a6d4c4;
+  background: #edf8f3;
+  color: #075c49;
+}
+.analysis-source {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #eaf4fb;
+  color: #275f8f;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.analysis-source.fallback {
+  background: #fff2dd;
+  color: #8a4a09;
 }
 </style>
