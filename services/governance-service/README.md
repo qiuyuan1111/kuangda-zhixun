@@ -209,20 +209,6 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 
 验证方式：`mvn test`（JDK 21，H2 + 本地桩）共 124 项用例通过；`tools/nfr/*.py` 通过 `python -m py_compile` 语法检查，`tools/nfr/*.mjs` 通过 `node --check` 语法检查。
 
-## Agent 只读业务工具接口（E-API-22 ~ E-API-26）
-
-按组长 Agent 体系设计（C 为统一业务 Agent，A/B/D/E 提供只读业务工具），E 模块新增独立只读工具接口，供统一 Agent 通过 `SERVICE_C` 服务令牌或 `GOVERNANCE_ADMIN` 令牌调用（不改既有 E-API/IF-E 冻结接口语义，契约见 `contracts/openapi/module-e.yaml` 与 `campus-openapi.yaml`）：
-
-- `GET /api/v1/governance/agent-tools/tickets`（E-API-22）：工单只读分页查询，参数 `page/pageSize/roomId/status/type`，响应结构与 E-API-08 一致。
-- `GET /api/v1/governance/agent-tools/tickets/{ticketNo}`（E-API-23）：工单只读详情（摘要、审计与证据），响应结构与 E-API-09 一致。
-- `GET /api/v1/governance/agent-tools/health-events`（E-API-24）：健康事件只读分页查询，参数 `page/pageSize/roomId/status`，响应结构与 E-API-20 一致。
-- `GET /api/v1/governance/agent-tools/health-events/{eventId}`（E-API-25）：健康事件只读详情与日志，响应结构与 E-API-21 一致。
-- `GET /api/v1/governance/agent-tools/report-scope`（E-API-26）：只读解析结构化范围或自然语言 `prompt` 为规范化报告范围（`from/to/roomId/prompt`），**不创建报告任务、不写库、不导出文件**；报告导出仍由 `GOVERNANCE_ADMIN` 通过 IF-E-07a 人工确认，符合《编程规范说明》12.1 人工复核要求。
-
-权限与约束：仅 `SERVICE_C` 与 `GOVERNANCE_ADMIN` 可访问；`STUDENT`、`SERVICE_D`、`EXTERNAL` 等返回 403/40301，未认证返回 401/40101；所有工具只读，不修改工单、健康事件、报告任务、快照或私有存储。工具接口与既有管理端接口隔离，既有接口权限保持不变。
-
-验证：`AgentToolIntegrationTest` 覆盖 SERVICE_C/管理员只读访问、越权 401/403、报告范围自然语言解析及零写入断言；全量 `mvn test` 见 PR 证据。
-
 ## 结题缺口补齐 Agent（EGCA，tools/gap_agent）
 
 模块 E 的结题验收辅助工具（Python 3.12，不参与 `mvn test`）：解析课程结业报告要求 docx、扫描工作区文档/仓库/证据，生成缺口台账与 Playbook 草稿，执行章节/引用/防造假/契约一致性自检，并受 L0-L3 人工门禁约束。详见 `tools/gap_agent/README.md`；验证方式：在 `tools/gap_agent/` 下执行 `python -m pytest tests -q`。
