@@ -231,6 +231,9 @@ export interface ParsedPreferenceText {
   patch: GuidePreferencePatch
   groupSize?: number
   seatedCount?: number
+  gap?: number
+  reseatCount?: number
+  clarification?: string
   matched: boolean
   rest: string
 }

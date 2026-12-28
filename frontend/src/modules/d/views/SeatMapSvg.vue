@@ -155,15 +155,40 @@ function revealFocus() {
   const right = Math.max(...rects.map(rect => rect.right))
   const top = Math.min(...rects.map(rect => rect.top))
   const bottom = Math.max(...rects.map(rect => rect.bottom))
-  if (left < bounds.left || right > bounds.right) {
-    box.scrollLeft += (left + right) / 2 - bounds.left - bounds.width / 2
+  let visLeft = Math.max(bounds.left, 0)
+  let visTop = Math.max(bounds.top, 0)
+  let visRight = Math.min(bounds.right, window.innerWidth || bounds.right)
+  let visBottom = Math.min(bounds.bottom, window.innerHeight || bounds.bottom)
+  const drawer = document.querySelector<HTMLElement>('[data-testid="guide-drawer"]')
+  if (drawer) {
+    const drawerRect = drawer.getBoundingClientRect()
+    if (drawerRect.width > 0 && drawerRect.height > 0) {
+      if (drawerRect.left > visLeft && drawerRect.left < visRight) visRight = Math.min(visRight, drawerRect.left)
+      if (drawerRect.top > visTop && drawerRect.top < visBottom) visBottom = Math.min(visBottom, drawerRect.top)
+    }
   }
-  if (top < bounds.top || bottom > bounds.bottom) {
-    box.scrollTop += (top + bottom) / 2 - bounds.top - bounds.height / 2
+  if (visRight - visLeft < 40) {
+    visLeft = bounds.left
+    visRight = bounds.right
+  }
+  if (visBottom - visTop < 40) {
+    visTop = bounds.top
+    visBottom = bounds.bottom
+  }
+  if (left < visLeft || right > visRight) {
+    box.scrollLeft += (left + right) / 2 - (visLeft + visRight) / 2
+  }
+  if (top < visTop || bottom > visBottom) {
+    box.scrollTop += (top + bottom) / 2 - (visTop + visBottom) / 2
   }
 }
 
-watch(() => (props.focusKeys ?? []).join('|'), () => { void nextTick(revealFocus) }, { flush: 'post' })
+watch(() => (props.focusKeys ?? []).join('|'), () => {
+  void nextTick(() => {
+    revealFocus()
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(revealFocus)
+  })
+}, { flush: 'post' })
 
 function choose(seat: SeatPoint) {
   if (selectable.value) emit('select', seat)
