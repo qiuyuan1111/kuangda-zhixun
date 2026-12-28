@@ -65,9 +65,6 @@ class Component:
   b=s.brokers
   app,pw=s.accounts[mod]['app'];migration,mig=s.accounts[mod]['migration']
   env={k:v for k,v in os.environ.items() if k.upper() in {'WINDIR','SYSTEMROOT','TEMP','TMP','PATH','USERPROFILE','APPDATA','LOCALAPPDATA','COMSPEC','SYSTEMDRIVE','PROGRAMDATA'}}
-  env.update({k:v for k,v in os.environ.items() if k.upper().startswith('ASR_')})
-  if os.environ.get('LLM_API_KEY','').strip():
-   env.update({k:v for k,v in os.environ.items() if k.upper().startswith(('AGENT_','LLM_'))})
   env.update(SERVER_ADDRESS='127.0.0.1',SERVER_PORT=str(38380+num),SERVER_TOMCAT_THREADS_MAX='28',SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE='8',
    SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE='1',MYSQL_HOST='127.0.0.1',MYSQL_PORT=str(s.portdb),
    RESOURCE_BASE_URL=HOST+'38381',MONITOR_BASE_URL=HOST+'38382',GOVERNANCE_BASE_URL=HOST+'38385',
@@ -90,6 +87,9 @@ class Component:
    env.update(SEATMAP_KAFKA_LAYOUT_CHANGED_GROUP='campus-d-layout-lab',SEATMAP_FEEDBACK_CONTEXT_KEY=s.signing,SEATMAP_SERVICE_TOKEN=s.services['D'],SEATMAP_KAFKA_LISTENER_AUTO_STARTUP='true',
     SEATMAP_HEALTH_DB_ENABLED='true',SEATMAP_HEALTH_REDIS_ENABLED='true',SEATMAP_UPSTREAM_BUDGET='PT3S')
   if num==3:
+   env.update({k:v for k,v in os.environ.items() if k.upper().startswith('ASR_')})
+   if os.environ.get('LLM_API_KEY','').strip():
+    env.update({k:v for k,v in os.environ.items() if k.upper().startswith(('AGENT_','LLM_'))})
    data={'campus':{'search':{'auth':{'tokens':{s.tokens['STUDENT']:dict(role='STUDENT',operatorId='student01')}}}}}
    env.update(UPSTREAM_RESOURCE_URL=HOST+'38381',UPSTREAM_MONITOR_URL=HOST+'38382',UPSTREAM_GOVERNANCE_URL=HOST+'38385',UPSTREAM_SERVICE_TOKEN=s.services['C'],
      GEO_ENABLED='false',CACHE_HOT_NEAR_TTL_SECONDS='0',CACHE_HOT_FAR_TTL_SECONDS='0',CACHE_ELIGIBILITY_TTL_SECONDS='0',CACHE_RESTRICTION_TTL_SECONDS='0',

@@ -22,7 +22,7 @@ def load_dotenv(path: Path) -> None:
     """Load simple KEY=VALUE pairs from the repo .env without overriding shell values."""
     if not path.is_file():
         return
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -33,16 +33,26 @@ def load_dotenv(path: Path) -> None:
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
-        if key and key not in os.environ:
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key and value and key not in os.environ:
             os.environ[key] = value
 
 
-load_dotenv(ROOT / ".env")
+def env_port(name: str, default: int) -> int:
+    """Read a positive port from the environment, falling back on empty/invalid values."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 URL = "http://127.0.0.1:5396/"
 REMOTE = ROOT / "services" / "monitor-service" / "remote"
-MYSQL_PORT = int(os.environ.get("LOCAL_MYSQL_PORT", "13306"))
-REDIS_PORT = int(os.environ.get("LOCAL_REDIS_PORT", "16379"))
-KAFKA_PORT = int(os.environ.get("LOCAL_KAFKA_PORT", "19092"))
 PROJECT = "campus-local-" + hashlib.sha1(str(ROOT.resolve()).encode("utf-8")).hexdigest()[:8]
 
 
@@ -116,7 +126,11 @@ def compose_up() -> None:
     if docker("up", "-d", "--wait") != 0:
         if docker("up", "-d") != 0:
             raise RuntimeError("docker compose 启动失败。")
-    for name, port in (("MySQL", MYSQL_PORT), ("Redis", REDIS_PORT), ("Kafka", KAFKA_PORT)):
+    for name, port in (
+        ("MySQL", env_port("LOCAL_MYSQL_PORT", 13306)),
+        ("Redis", env_port("LOCAL_REDIS_PORT", 16379)),
+        ("Kafka", env_port("LOCAL_KAFKA_PORT", 19092)),
+    ):
         for _ in range(120):
             try:
                 with socket.create_connection(("127.0.0.1", port), 0.5):
@@ -185,6 +199,7 @@ def build() -> None:
 
 
 def start() -> None:
+    load_dotenv(ROOT / ".env")
     build()
     compose_up()
     cloud_health()
