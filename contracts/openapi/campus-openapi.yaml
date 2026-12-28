@@ -4215,16 +4215,21 @@ paths:
       x-review-status: 已批准并冻结（规范对齐，V0.2）
   /api/v1/monitor/health/rooms:
     get:
-      operationId: B_health_rooms
+      operationId: B_HEALTH_01
       tags: [B]
       summary: E 巡检授权教室的监测健康状态
       description: >-
         仅限 SERVICE_E，通过 B_QUERY_POLICY.health 的教室与 scope 双重授权。
-        不传 roomId 时返回全部已授权教室的启用机位，每机位一条。无机位返回空数组，越权返回 403。
-        只看最新 LIVE/SIMULATED 会话，不查询录像、座位和人员信息。空闲、等待首帧不代表故障。
+        不传 roomId 时返回全部已授权教室的启用机位，每机位一条。已授权但无启用机位时返回 HTTP 200，data 为 []。
+        例如，仅授权 B3-B101 时，查询 B3-B102 或其他未授权编号均返回 HTTP 403（40301），不区分教室是否存在。
+        只看最新 LIVE/SIMULATED 会话。仅从座位观测记录提取最近观测时间和最近有效观测时间，
+        不返回座位位置、座位状态、人员信息或录像。空闲、等待首帧不代表故障。
         显式故障优先，超过 90 秒无新观测时按会话开始、最近观测和恢复时刻的最大值判定 STALE。
         恢复只表示故障解除，不代表座位有效。轮询与 monitor.invalid 按同一故障去重。
       x-interface-id: B-HEALTH-01
+      x-review-status: 待组长复审（FR-E-009）
+      x-business-rules: []
+      x-db-tables: [camera, monitoring_session, monitoring_task, monitoring_event, seat_observation]
       x-allowed-principals: [SERVICE_E]
       x-requirements: [FR-E-009]
       security:
