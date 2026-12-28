@@ -4,6 +4,7 @@ import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScope
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -15,4 +16,7 @@ public interface NoticeScopeStateRepository extends JpaRepository<NoticeScopeSta
             String campus, String buildingId, String venueCategory, LocalDate targetDate, String periodPair);
 
     List<NoticeScopeStateEntity> findByTargetDateAndPeriodPair(LocalDate targetDate, String periodPair);
+
+    List<NoticeScopeStateEntity> findByTargetDateAndPeriodPairIn(
+            LocalDate targetDate, Collection<String> periodPairs);
 }
