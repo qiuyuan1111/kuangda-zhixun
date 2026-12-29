@@ -1256,3 +1256,24 @@ describe('R-T04 / 页面切换、迟到响应与失效清理', () => {
     expect(session.getView().active!.originalLabel).toBe('刷新后的原座')
   })
 })
+
+it('同座不同提案与普通反馈各自持有任务，迟到回执只更新原提案', async () => {
+  const late = deferred<{ ticketNo: string; status: 'PENDING'; createdAt: string }>()
+  const { session } = makeSession({ createFeedback: () => late.promise })
+  const first = { ...SEAT_A, proposalId: 1 }
+  const second = { ...SEAT_A, proposalId: 2 }
+  readyDraft(session, first, 'FACILITY', '插座松了')
+  const confirmation = session.confirmAndReport(okValidator)
+  await flush()
+  expect(session.getView().active?.submission.status).toBe('SENDING')
+  readyDraft(session, second, 'FACILITY', '照明灯不亮')
+  late.resolve({ ticketNo: TICKET, status: 'PENDING', createdAt: iso(NOW) })
+  expect((await confirmation).ok).toBe(true)
+  expect(session.getView().active).toMatchObject({
+    proposalId: 2, description: '照明灯不亮', submission: { status: 'EDITING', ticketNo: null },
+  })
+  expect(session.openForSeat(SEAT_A)?.submission.status).toBe('EDITING')
+  expect(session.openForSeat(first)?.submission.ticketNo).toBe(TICKET)
+  expect(session.openForSeat(second)?.description).toBe('照明灯不亮')
+  expect(session.getView().tasksCount).toBe(3)
+})

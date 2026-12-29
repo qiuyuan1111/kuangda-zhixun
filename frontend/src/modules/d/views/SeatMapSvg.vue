@@ -7,6 +7,7 @@ import {
   TARGET_SIZE, type DisplayState, type SeatPoint,
 } from '../rules'
 import type { MapPlanOverlay } from '../planOverlay'
+import type { PowerPointView } from '../agent/v3/types'
 
 const props = defineProps<{
   seats: SeatPoint[]
@@ -17,15 +18,48 @@ const props = defineProps<{
   avoidedKeys?: string[]
   seatedKeys?: string[]
   focusKeys?: string[]
+  powerPoints?: PowerPointView[]
+  powerVisible?: boolean
+  selectedPowerPointId?: string | null
+  powerSeatKeys?: string[]
 }>()
-const emit = defineEmits<{ select: [seat: SeatPoint] }>()
+const emit = defineEmits<{ select: [seat: SeatPoint]; 'power-click': [point: PowerPointView] }>()
 const selectable = computed(() => props.interactive && !props.replay)
 const summary = computed(() => seatSummary(props.seats))
 const layout = computed(() => layoutSeats(props.seats))
+const powerSeatSet = computed(() => new Set(props.replay ? [] : props.powerSeatKeys ?? []))
+const visiblePowerPoints = computed(() => {
+  if (props.replay || !props.powerVisible) return []
+  return (props.powerPoints ?? []).filter((point) => Boolean(point))
+})
+const BACK_WALL_HEIGHT = 84
+const canvasHeight = computed(() => layout.value.height + (visiblePowerPoints.value.length > 0 ? BACK_WALL_HEIGHT : 0))
+const powerMarks = computed(() => {
+  const itemsByKey = new Map(layout.value.items.map((seat) => [seat.seatKey, seat]))
+  return visiblePowerPoints.value.map((point) => {
+    const seat = point.frontSeatKey ? itemsByKey.get(point.frontSeatKey) ?? null : null
+    const rawX = seat ? seat.cx : Math.min(layout.value.width - 30, Math.max(30, point.x * layout.value.width))
+    const cx = Math.min(layout.value.width - 26, Math.max(26, rawX))
+    const labelText = point.side === 'LEFT' ? '中间座区后墙左端' : '中间座区后墙右端'
+    return {
+      point,
+      cx,
+      cy: layout.value.height + 24,
+      shortLabel: `${point.shortLabel}插座`,
+      fullLabel: labelText,
+      accessibleLabel: `${labelText}插座参考位置，${point.statusLabel}；${point.frontStateLabel}；${point.correctionLabel ?? '未纠正'}。点击查看位置依据、附近可选席和现场处置。`,
+      tone: !point.active || point.correction ? 'off' : point.fieldPending ? 'pending' : 'verified',
+    }
+  })
+})
 const marks = computed(() => layout.value.items.map(seat => {
   const state = DISPLAY_STATE_ORDER.includes(seat.displayState) ? seat.displayState : 'UNCONFIRMED'
   const presentation = seatPresentation(props.replay ? { ...seat, restricted: false } : seat)
-  return { seat, state, ...presentation }
+  const powerSeat = powerSeatSet.value.has(seat.seatKey)
+  const accessibleLabel = powerSeat
+    ? `${presentation.accessibleLabel}，靠电源候选席（参考位置正前方，到场确认）`
+    : presentation.accessibleLabel
+  return { seat, state, ...presentation, powerSeat, accessibleLabel }
 }))
 const focus = ref<DisplayState | null>(null)
 const zoom = ref(1)
@@ -50,8 +84,8 @@ const overlayRects = computed(() => {
       const pad = 22
       const x = Math.min(...xs) - pad
       const y = Math.min(...ys) - pad
-      const text = `${plan.label}${plan.segments.length > 1 ? ` ${index + 1}/${plan.segments.length}` : ''} · ${plan.kindLabel}`
-      const textWidth = Math.max(40, [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 10.5 : 6), 0) + 12)
+      const text = plan.segments.length > 1 ? `${plan.label} · ${segment.length}席` : plan.label
+      const textWidth = Math.max(22, [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 11 : 6), 0) + 10)
       out.push({
         key: `${plan.id}-${index}`,
         x,
@@ -63,7 +97,7 @@ const overlayRects = computed(() => {
         textWidth,
         tone: plan.tone,
         mode: plan.mode.toLowerCase(),
-        tagY: y >= 22 ? y - 5 : y + 17,
+        tagY: Math.max(8, y),
       })
     })
   }
@@ -241,6 +275,8 @@ async function setZoom(value: number) {
             <rect v-for="seat in layout.items" :key="seat.seatKey" rx="1" width="3" height="4"
               :x="seat.cx * 100 / layout.width - 1.5" :y="seat.cy * 100 / layout.height - 2"
               :fill="seat.seatKey === selectedKey ? '#073d32' : '#95b1a6'"/>
+            <circle v-for="item in powerMarks" :key="'mini-' + item.point.id" :cx="item.cx * 100 / layout.width" cy="96" r="3.2"
+              :fill="item.point.correction ? '#b45309' : '#0b6d5a'" stroke="white" stroke-width="1.2" />
             <rect v-bind="region" fill="#16ab7f25" stroke="#006d59" stroke-width="2" vector-effect="non-scaling-stroke" />
           </svg>
         </button>
@@ -256,15 +292,15 @@ async function setZoom(value: number) {
         </div>
       </div>
       <div class="scroll" ref="viewport" @scroll.passive="syncRegion" tabindex="0" role="region" aria-label="可滚动座位图">
-        <svg class="canvas" :width="layout.width * zoom" :height="layout.height * zoom"
-          :viewBox="'0 0 ' + layout.width + ' ' + layout.height"
+        <svg class="canvas" :width="layout.width * zoom" :height="canvasHeight * zoom"
+          :viewBox="'0 0 ' + layout.width + ' ' + canvasHeight"
           :role="selectable ? 'group' : 'img'" :aria-label="replay ? '历史座位分布' : '座位分布'">
           <g v-if="overlayRects.length && !replay" class="agent-overlays" pointer-events="none" aria-hidden="true">
             <g v-for="item in overlayRects" :key="item.key" :class="['agent-plan', 'tone-' + item.tone, 'mode-' + item.mode]">
               <rect class="plan-frame" :x="item.x" :y="item.y" :width="item.width" :height="item.height" rx="15"/>
-              <g :transform="'translate(' + (item.x + 5) + ' ' + item.tagY + ')'">
-                <rect class="plan-tag-bg" x="0" y="-12" :width="item.textWidth" height="19" rx="6"/>
-                <text class="plan-tag-text" x="6" y="2">{{ item.text }}</text>
+              <g :transform="'translate(' + Math.min(item.x + 3, layout.width - item.textWidth) + ' ' + item.tagY + ')'">
+                <rect class="plan-tag-bg" x="0" y="-7" :width="item.textWidth" height="14" rx="5"/>
+                <text class="plan-tag-text" x="5" y="4">{{ item.text }}</text>
               </g>
             </g>
           </g>
@@ -301,6 +337,37 @@ async function setZoom(value: number) {
             <g v-else-if="!replay && seatedSet.has(mark.seat.seatKey)" class="agent-badge" transform="translate(-13 13)">
               <circle r="8.5" fill="#006d59" stroke="white" stroke-width="1.5"/>
               <path d="M-3.8 0.2L-1 3L4 -3" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+            <g v-if="mark.powerSeat" class="power-seat-badge" transform="translate(13 13)" data-testid="seat-power-badge">
+              <rect x="-8.5" y="-8.5" width="17" height="17" rx="5" fill="#145b4d" stroke="white" stroke-width="1.6"/>
+              <text text-anchor="middle" y="3.6" fill="white" font-size="10.5" font-weight="750">电</text>
+            </g>
+          </g>
+          <g v-if="powerMarks.length > 0" class="power-wall" :transform="'translate(0 ' + layout.height + ')'" data-testid="power-wall">
+            <line x1="0" y1="2" :x2="layout.width" y2="2" class="back-wall-line" />
+            <text x="8" y="15" class="back-wall-label">后墙 · 插座参考位置（仅图上关系，到场确认）</text>
+            <g v-for="item in powerMarks" :key="item.point.id"
+              class="power-point" :class="['tone-' + item.tone, { chosen: selectedPowerPointId === item.point.id }]"
+              :transform="'translate(' + item.cx + ' 24)'"
+              role="button" tabindex="0"
+              :aria-label="item.accessibleLabel" :aria-pressed="selectedPowerPointId === item.point.id"
+              data-testid="power-point" :data-power-side="item.point.side"
+              @click.stop="emit('power-click', item.point)"
+              @keydown.enter.stop.prevent="emit('power-click', item.point)"
+              @keydown.space.stop.prevent="emit('power-click', item.point)">
+              <title>{{ item.accessibleLabel }}</title>
+              <rect class="power-hit" x="-22" y="-22" width="44" height="44" fill="transparent" />
+              <rect class="power-body" x="-17" y="-17" width="34" height="34" rx="10" />
+              <g class="power-icon" aria-hidden="true">
+                <path d="M-6 -9V-4M6 -9V-4" />
+                <rect x="-9" y="-5" width="18" height="11" rx="4" />
+                <path d="M0 6V11" />
+                <path v-if="item.point.correction" d="M-11 11L11 -11" stroke-width="2.6" />
+              </g>
+              <text class="power-short" text-anchor="middle" y="31">{{ item.shortLabel }}</text>
+              <text class="power-full" text-anchor="middle" y="46">{{ item.fullLabel }}</text>
+              <text v-if="item.point.correction" class="power-corr" text-anchor="middle" y="58">已纠正</text>
+              <text v-else-if="item.point.fieldPending" class="power-corr warn" text-anchor="middle" y="58">待现场确认</text>
             </g>
           </g>
         </svg>
@@ -357,6 +424,28 @@ async function setZoom(value: number) {
 .seat.agent-seated .ring {stroke: #006d59; stroke-width: 3.5; fill: #cdeee1}
 .seat.agent-focus .ring {stroke: #c97912; stroke-width: 4; stroke-dasharray: none}
 .seat.pick.chosen.agent-focus .ring {stroke: #083e34}
+.power-seat-badge, .power-seat-badge * {pointer-events: none}
+.back-wall-line {stroke: #a9c4ba; stroke-width: 1.5; stroke-dasharray: 5 4}
+.back-wall-label {fill: #55726a; font-size: 10.5px; font-weight: 600}
+.power-point {outline: none; cursor: pointer}
+.power-hit {pointer-events: all}
+.power-body {fill: #f3faf7; stroke: #0b6d5a; stroke-width: 2}
+.power-point.tone-pending .power-body {fill: #fff8ea; stroke: #a45e0c}
+.power-point.tone-off .power-body {fill: #f4f1ec; stroke: #8a6a45; stroke-dasharray: 4 3}
+.power-point.chosen .power-body, .power-point:focus-visible .power-body {stroke-width: 3.5; fill: #d9f3e8}
+.power-point:focus-visible .power-hit {stroke: #083e34; stroke-width: 2.5; stroke-dasharray: 4 2}
+.power-icon path, .power-icon rect {fill: none; stroke: #0a5d4e; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round}
+.power-point.tone-pending .power-icon path, .power-point.tone-pending .power-icon rect {stroke: #8a4b09}
+.power-point.tone-off .power-icon path, .power-point.tone-off .power-icon rect {stroke: #7a5c3a}
+.power-short {fill: #0a4f43; font-size: 11px; font-weight: 750}
+.power-full {fill: #45665e; font-size: 9.5px; font-weight: 600}
+.power-corr {fill: #8a4b09; font-size: 9px; font-weight: 700}
+.power-corr.warn {fill: #8a5a18}
+@media (forced-colors: active) {
+  .power-body {stroke: CanvasText; fill: Canvas}
+  .power-icon path, .power-icon rect {stroke: CanvasText}
+  .power-short, .power-full, .power-corr {fill: CanvasText}
+}
 @media (max-width: 1060px) and (min-width: 901px), (max-width: 675px) {
   .legend {grid-template-columns: repeat(2, minmax(0, 1fr))}
   .toolbar {display: flex; justify-content: space-between; gap: 5px}

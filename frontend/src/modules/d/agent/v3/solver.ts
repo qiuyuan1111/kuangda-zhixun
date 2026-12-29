@@ -11,6 +11,7 @@ import type {
   GuidePreferences,
   GuideSeat,
   GuideSeat as Cell,
+  PowerSide,
   RegionPreference,
 } from './types'
 
@@ -25,7 +26,28 @@ export type SolveWaitReason =
   | 'REGION_CONFLICT'
   | 'HARD_REGION_EMPTY'
   | 'HARD_NEIGHBOR_EMPTY'
+  | 'HARD_POWER_EMPTY'
+  | 'NO_POWER_DATA'
+  | 'NEED_POWER_POSITION_CONSENT'
   | 'GAP_TOO_LARGE'
+
+export interface PowerSolvePoint {
+  id: string
+  side: Exclude<PowerSide, 'ANY'>
+  frontCellId: string | null
+  nearCellIds: ReadonlyArray<string>
+  /** 现场“线够不到”等配对纠正：该点对这些座位不计紧靠/附近。 */
+  blockedCellIds?: ReadonlyArray<string>
+}
+
+export interface PowerSolveConfig {
+  points: ReadonlyArray<PowerSolvePoint>
+  requireCount: number
+  mode: 'soft' | 'hard'
+  side: PowerSide
+  /** 持久化需求总数（用于说明还缺几处紧靠位置），默认等于 requireCount。 */
+  requestedCount?: number
+}
 
 export interface SolvedPlan {
   signature: string
@@ -40,7 +62,16 @@ export interface SolvedPlan {
   overlap: number
   retainedCellIds: string[]
   distance: number
+  powerMatched: number
+  powerRequired: number
+  powerTightCellIds: string[]
+  powerTightSides: Array<Exclude<PowerSide, 'ANY'>>
+  powerNearCount: number
+  powerNote: string
+  powerSeatCellIds: string[]
 }
+
+export type CompareKind = 'region_vs_neighbor' | 'region_vs_connect' | 'power_vs_connect' | 'power_vs_region'
 
 export interface SolveResult {
   kind: 'plans' | 'compare' | 'ask_cross_region' | 'ask_split' | 'ask_non_adjacent' | 'wait'
@@ -51,6 +82,7 @@ export interface SolveResult {
   waitReason: SolveWaitReason | null
   gap: number
   regionRelaxed: boolean
+  compareKind?: CompareKind
 }
 
 export interface SolveInput {
@@ -61,6 +93,29 @@ export interface SolveInput {
   preferences: GuidePreferences
   anchors: ReadonlyArray<string>
   nearCellId?: string | null
+  power?: PowerSolveConfig | null
+}
+
+const solverStatsState = {
+  solves: 0,
+  durationMs: 0,
+  maxStates: 0,
+  baselineStates: 0,
+  maskedStates: 0,
+  runs: 0,
+}
+
+export function resetSolverStats(): void {
+  solverStatsState.solves = 0
+  solverStatsState.durationMs = 0
+  solverStatsState.maxStates = 0
+  solverStatsState.baselineStates = 0
+  solverStatsState.maskedStates = 0
+  solverStatsState.runs = 0
+}
+
+export function getSolverStats(): typeof solverStatsState {
+  return { ...solverStatsState }
 }
 
 interface CostState {
@@ -68,7 +123,93 @@ interface CostState {
   overlap: number
   regionMismatch: number
   distance: number
+  nearCount: number
   indices: number[]
+}
+
+interface ActivePowerPoint {
+  id: string
+  side: Exclude<PowerSide, 'ANY'>
+  frontCellId: string | null
+  nearCellIds: Set<string>
+  blocked: Set<string>
+}
+
+export function activePowerPoints(power?: PowerSolveConfig | null): ActivePowerPoint[] {
+  if (!power || power.requireCount <= 0) return []
+  const side = power.side
+  return power.points
+    .filter((point) => side === 'ANY' || point.side === side)
+    .filter((point) => point.frontCellId !== null)
+    .slice(0, 2)
+    .map((point) => ({
+      id: point.id,
+      side: point.side,
+      frontCellId: point.frontCellId,
+      nearCellIds: new Set(point.nearCellIds),
+      blocked: new Set(point.blockedCellIds ?? []),
+    }))
+}
+
+function popcount2(mask: number): number {
+  return (mask & 1 ? 1 : 0) + (mask & 2 ? 1 : 0)
+}
+
+export function powerSummaryFor(power: PowerSolveConfig | null | undefined, cellIds: ReadonlyArray<string>): {
+  matched: number
+  required: number
+  tightCellIds: string[]
+  tightSides: Array<Exclude<PowerSide, 'ANY'>>
+  nearCount: number
+  note: string
+} {
+  if (!power || power.requireCount <= 0) {
+    return { matched: 0, required: 0, tightCellIds: [], tightSides: [], nearCount: 0, note: '' }
+  }
+  const points = activePowerPoints(power)
+  const selected = new Set(cellIds)
+  const hit = points.filter((point) =>
+    point.frontCellId !== null && selected.has(point.frontCellId) && !point.blocked.has(point.frontCellId),
+  )
+  const required = Math.max(0, Math.min(power.requireCount, power.requestedCount ?? power.requireCount))
+  const matched = Math.min(required, hit.length)
+  const tightCellIds = [...new Set(hit.map((point) => point.frontCellId!).filter(Boolean))]
+  const tightSides = hit.map((point) => point.side)
+  const nearCells = new Set<string>()
+  for (const point of points) {
+    for (const id of point.nearCellIds) {
+      if (selected.has(id) && !point.blocked.has(id) && !tightCellIds.includes(id)) nearCells.add(id)
+    }
+  }
+  const nearCount = nearCells.size
+  const sideLabel = tightSides.length > 0
+    ? `（${tightSides.map((side) => side === 'LEFT' ? '左端' : '右端').join('、')}）`
+    : ''
+  let note: string
+  if (matched >= required && required > 0) {
+    note = `紧靠参考位置 ${matched} 人${sideLabel}` + (nearCount > 0 ? `，另有 ${nearCount} 席在附近` : '')
+  } else if (points.length === 0) {
+    note = `还缺 ${required} 处紧靠参考位置（没有可用的参考位置资料）`
+  } else if (matched === 0) {
+    note = `未紧靠任何参考位置，还缺 ${required} 处紧靠位置（参考位置只表示图上关系，不保证能用）`
+  } else {
+    note = `紧靠参考位置 ${matched}/${required} 人${sideLabel}，还缺 ${required - matched} 处紧靠位置（不估计实际插孔容量）`
+  }
+  return { matched, required, tightCellIds, tightSides, nearCount, note }
+}
+
+function applyPowerPlanSummary(input: SolveInput, plan: Omit<SolvedPlan, 'powerMatched' | 'powerRequired' | 'powerTightCellIds' | 'powerTightSides' | 'powerNearCount' | 'powerNote' | 'powerSeatCellIds'>): SolvedPlan {
+  const summary = powerSummaryFor(input.power, plan.cellIds)
+  return {
+    ...plan,
+    powerMatched: summary.matched,
+    powerRequired: summary.required,
+    powerTightCellIds: summary.tightCellIds,
+    powerTightSides: summary.tightSides,
+    powerNearCount: summary.nearCount,
+    powerNote: summary.note,
+    powerSeatCellIds: [...summary.tightCellIds],
+  }
 }
 
 function rowMajorIds(board: GuideBoard, ids: ReadonlyArray<string>): string[] {
@@ -108,7 +249,45 @@ export function planSegments(board: GuideBoard, cellIds: ReadonlyArray<string>):
   })
 }
 
-function compareCost(a: CostState, b: CostState, priority: GuidePreferences['goalPriority']): number {
+export type GroupCostOrder = 'default' | 'power' | 'connect-first'
+
+function comparePowerOrder(
+  a: CostState,
+  b: CostState,
+  order: 'power' | 'connect-first',
+  required: number,
+  maskA: number,
+  maskB: number,
+): number {
+  const matchedA = Math.min(required, popcount2(maskA))
+  const matchedB = Math.min(required, popcount2(maskB))
+  if (order === 'power') {
+    if (matchedA !== matchedB) return matchedB - matchedA
+    if (a.overlap !== b.overlap) return b.overlap - a.overlap
+    if (a.segments !== b.segments) return a.segments - b.segments
+    if (a.nearCount !== b.nearCount) return b.nearCount - a.nearCount
+  } else {
+    if (a.segments !== b.segments) return a.segments - b.segments
+    if (matchedA !== matchedB) return matchedB - matchedA
+    if (a.overlap !== b.overlap) return b.overlap - a.overlap
+    if (a.nearCount !== b.nearCount) return b.nearCount - a.nearCount
+  }
+  if (a.regionMismatch !== b.regionMismatch) return a.regionMismatch - b.regionMismatch
+  if (a.distance !== b.distance) return a.distance - b.distance
+  const len = Math.min(a.indices.length, b.indices.length)
+  for (let i = 0; i < len; i += 1) {
+    if (a.indices[i] !== b.indices[i]) return a.indices[i]! - b.indices[i]!
+  }
+  return a.indices.length - b.indices.length
+}
+
+function compareCost(
+  a: CostState,
+  b: CostState,
+  priority: GuidePreferences['goalPriority'],
+  powerOrder?: { order: 'power' | 'connect-first'; required: number; maskA: number; maskB: number },
+): number {
+  if (powerOrder) return comparePowerOrder(a, b, powerOrder.order, powerOrder.required, powerOrder.maskA, powerOrder.maskB)
   if (priority === 'keep') {
     if (a.overlap !== b.overlap) return b.overlap - a.overlap
     if (a.segments !== b.segments) return a.segments - b.segments
@@ -152,7 +331,7 @@ function makePlan(input: SolveInput, cellIds: string[], region: RegionPreference
   const regionText = singleId && region !== 'ANY' && !regionMatch
     ? `区域外·${regionParts.join('、')}`
     : regionParts.join('、') || regionLabel(region)
-  return {
+  return applyPowerPlanSummary(input, {
     signature: `G:${sorted.join('|')}`,
     cellIds: sorted,
     seatKeys: sorted.map((id) => board.byId.get(id)!.seatKey),
@@ -165,7 +344,7 @@ function makePlan(input: SolveInput, cellIds: string[], region: RegionPreference
     overlap: retained.length,
     retainedCellIds: retained,
     distance,
-  }
+  })
 }
 
 function evaluateCell(input: SolveInput, cellId: string, neighborsEnabled: boolean): { region: boolean; neighbor: boolean } {
@@ -196,7 +375,96 @@ function compareSingle(
   return compareCellsRowMajor(ca, cb)
 }
 
+function solveSinglePower(input: SolveInput): SolveResult | null {
+  const power = input.power
+  if (!power || power.requireCount <= 0) return null
+  const { board, selectable, preferences } = input
+  const ids = [...selectable].filter((id) => board.byId.has(id))
+  if (ids.length === 0) return null
+  if (preferences.neighborBothEmpty && preferences.neighborLevel === 'hard' && !board.trustedAdjacency && !preferences.allowNonAdjacent) {
+    return null
+  }
+  const hardRegion = preferences.regionLevel === 'hard' && preferences.region !== 'ANY'
+  let pool = hardRegion ? ids.filter((id) => regionMatches(preferences.region, board.byId.get(id)!, board)) : ids
+  if (hardRegion && pool.length === 0) return null
+  const neighborActive = preferences.neighborBothEmpty && board.trustedAdjacency
+  const hardNeighbor = neighborActive && preferences.neighborLevel === 'hard'
+  if (hardNeighbor) {
+    const neighborPool = pool.filter((id) => neighborInfo(board, id).bothEmpty)
+    if (neighborPool.length === 0) return null
+    pool = neighborPool
+  }
+  const points = activePowerPoints(power)
+  const matchOf = (id: string) => points.find((point) => point.frontCellId === id && !point.blocked.has(id))
+  const nearOf = (id: string) => points.some((point) => point.nearCellIds.has(id) && !point.blocked.has(id))
+  const anchors = new Set(input.anchors)
+  const nearId = input.nearCellId ?? null
+  const tightPool = pool.filter((id) => Boolean(matchOf(id)))
+  if (power.mode === 'hard' && tightPool.length === 0) {
+    return {
+      kind: 'wait', primary: null, backup: null, planA: null, planB: null,
+      waitReason: 'HARD_POWER_EMPTY', gap: Math.max(0, input.need - ids.length), regionRelaxed: false,
+    }
+  }
+  const sortPower = (list: string[]) => [...list].sort((a, b) => {
+    const ma = matchOf(a) ? 1 : 0
+    const mb = matchOf(b) ? 1 : 0
+    if (ma !== mb) return mb - ma
+    const na = nearOf(a) ? 1 : 0
+    const nb = nearOf(b) ? 1 : 0
+    if (na !== nb) return nb - na
+    const ra = regionMatches(preferences.region, board.byId.get(a)!, board) ? 1 : 0
+    const rb = regionMatches(preferences.region, board.byId.get(b)!, board) ? 1 : 0
+    if (preferences.region !== 'ANY' && ra !== rb) return rb - ra
+    if (neighborActive) {
+      const ba = neighborInfo(board, a).bothEmpty ? 1 : 0
+      const bb = neighborInfo(board, b).bothEmpty ? 1 : 0
+      if (ba !== bb) return bb - ba
+    }
+    return compareSingle(board, a, b, anchors, nearId, preferences.goalPriority)
+  })
+  const regionMatchesSoft = preferences.region !== 'ANY' && !hardRegion
+  // 先过滤必须紧靠的硬条件，区域软偏好只能在可行席位中排序。
+  const feasible = power.mode === 'hard' ? pool.filter((id) => Boolean(matchOf(id))) : pool
+  let rankedPool = feasible
+  if (regionMatchesSoft) {
+    const inRegion = feasible.filter((id) => regionMatches(preferences.region, board.byId.get(id)!, board))
+    if (inRegion.length > 0) rankedPool = inRegion
+    else if (!preferences.allowCrossRegion) {
+      const outsideHasTight = pool.some((id) => Boolean(matchOf(id)))
+      if (outsideHasTight) {
+        return {
+          kind: 'ask_cross_region', primary: null, backup: null, planA: null, planB: null,
+          waitReason: 'NEED_CROSS_REGION', gap: Math.max(0, input.need - ids.length), regionRelaxed: false,
+        }
+      }
+    }
+  }
+  if (rankedPool.length === 0) {
+    return {
+      kind: 'wait', primary: null, backup: null, planA: null, planB: null,
+      waitReason: power.mode === 'hard' ? 'HARD_POWER_EMPTY' : 'NO_COMBINATION',
+      gap: Math.max(0, input.need - ids.length),
+      regionRelaxed: false,
+    }
+  }
+  const ordered = sortPower(rankedPool)
+  const primaryId = ordered[0]!
+  const backupId = ordered.find((id) => id !== primaryId)
+  return {
+    kind: 'plans',
+    primary: makePlan(input, [primaryId], preferences.region, nearId),
+    backup: backupId ? makePlan(input, [backupId], preferences.region, nearId) : null,
+    planA: null, planB: null, waitReason: null, gap: 0,
+    regionRelaxed: regionMatchesSoft && !regionMatches(preferences.region, board.byId.get(primaryId)!, board),
+  }
+}
+
 function solveSingle(input: SolveInput): SolveResult {
+  if (input.power && input.power.requireCount > 0) {
+    const powered = solveSinglePower(input)
+    if (powered) return powered
+  }
   const { board, selectable, preferences } = input
   const ids = [...selectable].filter((id) => board.byId.has(id))
   const trusted = board.trustedAdjacency
@@ -438,6 +706,7 @@ function bestGroupPlanFromPool(
   input: SolveInput,
   pool: ReadonlyArray<string>,
   allowSplit: boolean,
+  powerOrder?: 'power' | 'connect-first',
 ): SolvedPlan | null {
   const { board, selectable, preferences } = input
   const k = input.need
@@ -446,28 +715,61 @@ function bestGroupPlanFromPool(
   const cells = ids.map((id) => board.byId.get(id)!)
   const anchors = new Set(input.anchors)
   const nearId = input.nearCellId ?? null
-  interface State {
-    segments: number
-    overlap: number
-    regionMismatch: number
-    distance: number
-    indices: number[]
+  const power = input.power ?? null
+  const powerPoints = powerOrder ? activePowerPoints(power) : []
+  const maskEnabled = powerOrder !== undefined && powerPoints.length > 0
+  const required = power ? Math.max(0, power.requireCount) : 0
+  const keyOf = (j: number, prev: number, mask: number) => `${j}|${prev}|${mask}`
+  const parseKey = (key: string): [number, number, number] => {
+    const [jRaw, prevRaw, maskRaw] = key.split('|')
+    return [Number(jRaw), Number(prevRaw), Number(maskRaw ?? 0)]
   }
-  const keyOf = (j: number, prev: number) => `${j}|${prev}`
-  let states = new Map<string, State>()
-  states.set(keyOf(0, 0), { segments: 0, overlap: 0, regionMismatch: 0, distance: 0, indices: [] })
+  let states = new Map<string, CostState>()
+  states.set(keyOf(0, 0, 0), { segments: 0, overlap: 0, regionMismatch: 0, distance: 0, nearCount: 0, indices: [] })
+  let maxStates = states.size
   for (let index = 0; index < cells.length; index += 1) {
     const cell = cells[index]!
-    const next = new Map<string, State>()
-    const put = (key: string, candidate: State) => {
+    const next = new Map<string, CostState>()
+    const put = (key: string, candidate: CostState) => {
       const existing = next.get(key)
-      if (!existing || compareCost(candidate, existing, preferences.goalPriority) < 0) next.set(key, candidate)
+      if (!existing) {
+        next.set(key, candidate)
+        return
+      }
+      const [, , maskA] = parseKey(key)
+      const [, , maskB] = parseKey(key)
+      void maskB
+      const orderInfo = powerOrder && maskEnabled
+        ? { order: powerOrder, required, maskA, maskB: maskA }
+        : undefined
+      if (compareCost(candidate, existing, preferences.goalPriority, orderInfo) < 0) next.set(key, candidate)
+    }
+    // put 比较同 key 状态时两端掩码一致，不需要额外 mask 参数；跨掩码比较在 put 外按 key 相同处理。
+    const putWith = (candidateKey: string, candidate: CostState, existingKey?: string) => {
+      const existing = next.get(candidateKey)
+      if (!existing) {
+        next.set(candidateKey, candidate)
+        return
+      }
+      const [, , maskA] = parseKey(candidateKey)
+      const [, , maskB] = parseKey(existingKey ?? candidateKey)
+      const orderInfo = powerOrder && maskEnabled
+        ? { order: powerOrder, required, maskA, maskB }
+        : undefined
+      if (compareCost(candidate, existing, preferences.goalPriority, orderInfo) < 0) next.set(candidateKey, candidate)
+    }
+    void put
+    let cellMask = 0
+    let nearHit = 0
+    if (maskEnabled) {
+      powerPoints.forEach((point, pointIndex) => {
+        if (point.frontCellId === cell.id && !point.blocked.has(cell.id)) cellMask |= (1 << pointIndex)
+        if (point.nearCellIds.has(cell.id) && !point.blocked.has(cell.id)) nearHit = 1
+      })
     }
     for (const [key, state] of states) {
-      const [jRaw, prevRaw] = key.split('|')
-      const j = Number(jRaw)
-      const prev = Number(prevRaw)
-      put(keyOf(j, 0), { ...state, indices: [...state.indices] })
+      const [j, prev, mask] = parseKey(key)
+      putWith(keyOf(j, 0, mask), { ...state, indices: [...state.indices] })
       if (j >= k) continue
       const adjacent = prev === 1 && index > 0 && board.trustedAdjacency &&
         cells[index - 1]!.row === cell.row && cell.col === cells[index - 1]!.col + 1
@@ -475,27 +777,49 @@ function bestGroupPlanFromPool(
       if (!allowSplit && newSegments > 1) continue
       const mismatch = regionMatches(preferences.region, cell, board) ? 0 : 1
       const dist = nearId ? cellDistance(board, cell.id, nearId) : 0
-      put(keyOf(j + 1, 1), {
+      const newMask = maskEnabled ? (mask | cellMask) : 0
+      putWith(keyOf(j + 1, 1, newMask), {
         segments: newSegments,
         overlap: state.overlap + (anchors.has(cell.id) ? 1 : 0),
         regionMismatch: state.regionMismatch + mismatch,
         distance: state.distance + dist,
+        nearCount: state.nearCount + nearHit,
         indices: [...state.indices, index],
       })
     }
     states = next
+    if (states.size > maxStates) maxStates = states.size
   }
-  let best: State | null = null
-  for (const prev of [0, 1]) {
-    const candidate = states.get(keyOf(k, prev))
-    if (candidate && (!best || compareCost(candidate, best, preferences.goalPriority) < 0)) best = candidate
+  solverStatsState.maxStates = Math.max(solverStatsState.maxStates, maxStates)
+  if (maskEnabled) solverStatsState.maskedStates = Math.max(solverStatsState.maskedStates, maxStates)
+  else solverStatsState.baselineStates = Math.max(solverStatsState.baselineStates, maxStates)
+  let best: CostState | null = null
+  let bestMask = 0
+  for (const [key, candidate] of states) {
+    const [j, , mask] = parseKey(key)
+    if (j !== k) continue
+    if (maskEnabled && power?.mode === 'hard') {
+      if (Math.min(required, popcount2(mask)) < required) continue
+    }
+    const orderInfo = powerOrder && maskEnabled
+      ? { order: powerOrder, required, maskA: mask, maskB: bestMask }
+      : undefined
+    if (!best || compareCost(candidate, best, preferences.goalPriority, orderInfo) < 0) {
+      best = candidate
+      bestMask = mask
+    }
   }
   if (!best) return null
   return makePlan(input, best.indices.map((index) => ids[index]!), preferences.region, nearId)
 }
 
-function bestGroupPlan(input: SolveInput, pool: ReadonlyArray<string>, allowSplit: boolean): SolvedPlan | null {
-  return bestGroupPlanFromPool(input, pool, allowSplit)
+function bestGroupPlan(
+  input: SolveInput,
+  pool: ReadonlyArray<string>,
+  allowSplit: boolean,
+  powerOrder?: 'power' | 'connect-first',
+): SolvedPlan | null {
+  return bestGroupPlanFromPool(input, pool, allowSplit, powerOrder)
 }
 
 function groupBackup(input: SolveInput, primary: SolvedPlan, pool: ReadonlyArray<string>, allowSplit: boolean): SolvedPlan | null {
@@ -512,6 +836,115 @@ function groupBackup(input: SolveInput, primary: SolvedPlan, pool: ReadonlyArray
     return a.cellIds.join('|').localeCompare(b.cellIds.join('|'))
   })
   return candidates[0] ?? null
+}
+
+function solveGroupPower(
+  input: SolveInput,
+  ids: ReadonlyArray<string>,
+  hardRegion: boolean,
+  regionPool: ReadonlyArray<string>,
+): SolveResult | null {
+  const power = input.power
+  if (!power || power.requireCount <= 0) return null
+  const { board, preferences, need } = input
+  const empty = { planA: null, planB: null }
+  const wait = (reason: SolveWaitReason, gap = 0): SolveResult => ({
+    kind: 'wait', primary: null, backup: null, ...empty, waitReason: reason, gap, regionRelaxed: false,
+  })
+  const plans = (primary: SolvedPlan, backup: SolvedPlan | null, regionRelaxed: boolean): SolveResult => ({
+    kind: 'plans', primary,
+    backup: backup && primary.segmentCount === 1 && backup.segmentCount === 1 && backup.signature !== primary.signature ? backup : null,
+    ...empty, waitReason: null, gap: 0, regionRelaxed,
+  })
+  const askSplit = (plan: SolvedPlan, regionRelaxed = false): SolveResult => ({
+    kind: 'ask_split', primary: plan, backup: null, ...empty, waitReason: 'NEED_SPLIT_CONSENT', gap: 0, regionRelaxed,
+  })
+  const compare = (kind: CompareKind, planA: SolvedPlan, planB: SolvedPlan): SolveResult => ({
+    kind: 'compare', primary: null, backup: null, planA, planB,
+    waitReason: 'REGION_CONFLICT', gap: 0, regionRelaxed: false, compareKind: kind,
+  })
+  const matchedOf = (plan: SolvedPlan) => plan.powerMatched
+  const solvePool = (pool: ReadonlyArray<string>): { result: SolveResult | null; plan: SolvedPlan | null } => {
+    if (preferences.allowSplit) {
+      const powerPlan = bestGroupPlan(input, pool, true, 'power')
+      if (!powerPlan) return { result: null, plan: null }
+      if (power.mode === 'hard' && matchedOf(powerPlan) < power.requireCount) return { result: null, plan: null }
+      return { result: null, plan: powerPlan }
+    }
+    const single = bestGroupPlan(input, pool, false, 'power')
+    const split = preferences.splitForbidden ? null : bestGroupPlan(input, pool, true, 'power')
+    if (single && power.mode === 'hard' && matchedOf(single) < power.requireCount) {
+      // 连续方案不满足必须紧靠要求，但分段方案可能满足：仍需征得拆分同意。
+      if (split && matchedOf(split) >= power.requireCount) return { result: askSplit(split), plan: null }
+      return { result: null, plan: null }
+    }
+    if (split && matchedOf(split) >= 1 && (!single || (matchedOf(split) > matchedOf(single) && (power.mode === 'soft' || matchedOf(split) >= power.requireCount)))) {
+      return { result: askSplit(split), plan: null }
+    }
+    if (single) return { result: null, plan: single }
+    if (split) {
+      if (power.mode === 'hard' && matchedOf(split) < power.requireCount) return { result: null, plan: null }
+      return { result: askSplit(split), plan: null }
+    }
+    return { result: null, plan: null }
+  }
+  const finalize = (pool: ReadonlyArray<string>, plan: SolvedPlan, regionRelaxed: boolean): SolveResult => {
+    if (preferences.allowSplit) {
+      const connectPlan = bestGroupPlan(input, pool, true, 'connect-first')
+      if (
+        connectPlan &&
+        connectPlan.signature !== plan.signature &&
+        connectPlan.powerMatched >= 1 &&
+        power.mode !== 'hard' &&
+        (connectPlan.powerMatched !== plan.powerMatched || connectPlan.segmentCount !== plan.segmentCount)
+      ) {
+        return compare('power_vs_connect', plan, connectPlan)
+      }
+      let backup: SolvedPlan | null = null
+      if (connectPlan && connectPlan.signature !== plan.signature && connectPlan.powerMatched === plan.powerMatched) backup = connectPlan
+      return plans(plan, backup, regionRelaxed)
+    }
+    return plans(plan, null, regionRelaxed)
+  }
+
+  if (hardRegion) {
+    const { result, plan } = solvePool(regionPool)
+    if (result) return result
+    if (plan) return finalize(regionPool, plan, false)
+    return power.mode === 'hard' ? wait('HARD_POWER_EMPTY') : wait('NO_COMBINATION')
+  }
+
+  const hasRegion = preferences.region !== 'ANY'
+  const regionCandidates = hasRegion ? ids.filter((id) => regionMatches(preferences.region, board.byId.get(id)!, board)) : ids
+  if (hasRegion && regionCandidates.length >= need) {
+    const regionTry = solvePool(regionCandidates)
+    if (regionTry.result) return regionTry.result
+    if (regionTry.plan) {
+      const regionPlan = regionTry.plan
+      if (!preferences.allowCrossRegion) {
+        const allTry = solvePool(ids)
+        if (allTry.plan && allTry.plan.powerMatched > regionPlan.powerMatched && allTry.plan.powerMatched >= 1) {
+          return compare('power_vs_region', regionPlan, allTry.plan)
+        }
+      }
+      return finalize(regionCandidates, regionPlan, false)
+    }
+  }
+  if (hasRegion && !preferences.allowCrossRegion) {
+    const allTry = solvePool(ids)
+    if (allTry.result) return allTry.result
+    if (allTry.plan) {
+      return {
+        kind: 'ask_cross_region', primary: null, backup: null, ...empty,
+        waitReason: 'NEED_CROSS_REGION', gap: 0, regionRelaxed: false,
+      }
+    }
+    return power.mode === 'hard' ? wait('HARD_POWER_EMPTY') : wait('NO_COMBINATION')
+  }
+  const allTry = solvePool(ids)
+  if (allTry.result) return allTry.result
+  if (allTry.plan) return finalize(ids, allTry.plan, hasRegion)
+  return power.mode === 'hard' ? wait('HARD_POWER_EMPTY') : wait('NO_COMBINATION', 0)
 }
 
 function solveGroup(input: SolveInput): SolveResult {
@@ -539,6 +972,10 @@ function solveGroup(input: SolveInput): SolveResult {
       kind: 'wait', primary: null, backup: null, planA: null, planB: null,
       waitReason: 'HARD_REGION_EMPTY', gap: Math.max(0, need - regionPool.length), regionRelaxed: false,
     }
+  }
+  if (input.power && input.power.requireCount > 0) {
+    const powered = solveGroupPower(input, ids, hardRegion, regionPool)
+    if (powered) return powered
   }
   const empty = { planA: null, planB: null }
   const withPlans = (primary: SolvedPlan, backup: SolvedPlan | null, regionRelaxed: boolean): SolveResult => ({
@@ -573,7 +1010,7 @@ function solveGroup(input: SolveInput): SolveResult {
     }
     const single = bestGroupPlan(input, pool, false)
     if (single) return { result: planWithBackup(single, pool, false), hasPlan: true }
-    const split = bestGroupPlan(input, pool, true)
+    const split = preferences.splitForbidden ? null : bestGroupPlan(input, pool, true)
     if (split) return { result: askSplit(split), hasPlan: true }
     return { result: emptyWait(), hasPlan: false }
   }
@@ -590,12 +1027,30 @@ function solveGroup(input: SolveInput): SolveResult {
 
   const hasRegion = preferences.region !== 'ANY'
   const regionCandidates = hasRegion ? ids.filter((id) => regionMatches(preferences.region, board.byId.get(id)!, board)) : ids
+  if (hasRegion && preferences.regionLevel === 'soft' && preferences.allowSplit && !preferences.allowCrossRegion && regionCandidates.length >= need) {
+    // 软区域偏好下：本区可排但需要分段，而放宽区域后存在同排连续方案 → 同时给出两种取舍。
+    const regionPlan = bestGroupPlan(input, regionCandidates, true)
+    if (regionPlan && regionPlan.segmentCount > 1) {
+      const anyPrefs = { ...preferences, region: 'ANY' as RegionPreference }
+      const connectPlan = bestGroupPlan({ ...input, preferences: anyPrefs }, ids, false)
+      const outside = connectPlan && connectPlan.cellIds.every((id) => !regionMatches(preferences.region, board.byId.get(id)!, board))
+      if (connectPlan && outside && connectPlan.signature !== regionPlan.signature) {
+        return {
+          kind: 'compare', primary: null, backup: null,
+          // ANY 仅用于搜索。比较卡与跨区预览仍须按用户原偏好标记区域。
+          planA: regionPlan, planB: makePlan(input, connectPlan.cellIds, preferences.region),
+          waitReason: 'REGION_CONFLICT', gap: 0, regionRelaxed: false,
+          compareKind: 'region_vs_connect',
+        }
+      }
+    }
+  }
   if (hasRegion && regionCandidates.length > 0) {
     const { result, hasPlan } = attempt(regionCandidates)
     if (hasPlan && result.kind !== 'wait') {
       if (result.kind === 'plans' && result.primary) {
-        const backup = groupBackup(input, result.primary, regionCandidates, preferences.allowSplit) ??
-          (preferences.allowCrossRegion ? groupBackup(input, result.primary, ids, true) : null)
+        const backup = result.backup ?? groupBackup(input, result.primary, regionCandidates, preferences.allowSplit) ??
+          (preferences.allowCrossRegion ? groupBackup(input, result.primary, ids, preferences.allowSplit) : null)
         return withPlans(result.primary, backup, false)
       }
       return result
@@ -612,7 +1067,7 @@ function solveGroup(input: SolveInput): SolveResult {
         waitReason: 'NEED_CROSS_REGION', gap: 0, regionRelaxed: false,
       }
     }
-    if (!preferences.allowSplit) {
+    if (!preferences.allowSplit && !preferences.splitForbidden) {
       const split = bestGroupPlan(input, ids, true)
       if (split) return askSplit(split)
     }
@@ -636,7 +1091,14 @@ export function solveGuide(input: SolveInput): SolveResult {
       waitReason: null, gap: 0, regionRelaxed: false,
     }
   }
-  return input.need === 1 ? solveSingle(input) : solveGroup(input)
+  const started = Date.now()
+  solverStatsState.solves += 1
+  solverStatsState.runs += 1
+  try {
+    return input.need === 1 ? solveSingle(input) : solveGroup(input)
+  } finally {
+    solverStatsState.durationMs += Date.now() - started
+  }
 }
 
 export function bruteForceGroupBest(
@@ -666,6 +1128,7 @@ export function bruteForceGroupBest(
         overlap: selected.filter((id) => anchorSet.has(id)).length,
         regionMismatch: selected.filter((id) => !regionMatches(preferences.region, board.byId.get(id)!, board)).length,
         distance: 0,
+        nearCount: 0,
         indices: [...chosen],
       }
       if (!best || compareCost(cost, best.cost, preferences.goalPriority) < 0) best = { cost, ids: selected }

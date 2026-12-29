@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import GuideExplanation from './GuideExplanation.vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '@/api/client'
 import { useSessionStore } from '@/stores/session'
 import Glyph from '@/studio/Glyph.vue'
@@ -7,13 +8,13 @@ import {
   REGION_OPTIONS,
   SeatGuideAgent,
   createSeatGuideAgent,
-  loadGuideMemory,
-  saveGuideMemory,
-  type GuideMemory,
   type GuidePlanView,
   type GuideQuestionOptionId,
+  type GuideSeatExplainView,
   type GuideTraceEntry,
   type GuideView,
+  type PowerPointView,
+  type PowerSide,
   type PriorityLevel,
   type RegionPreference,
 } from '../agent/v3'
@@ -55,21 +56,25 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'close'): void
-  (event: 'map-state', value: { plans: MapPlanOverlay[]; avoided: string[]; seated: string[]; focus: string[] }): void
+  (event: 'map-state', value: {
+    plans: MapPlanOverlay[]
+    avoided: string[]
+    seated: string[]
+    focus: string[]
+    powerPoints: PowerPointView[]
+    powerVisible: boolean
+    selectedPowerPointId: string | null
+    powerSeatKeys: string[]
+  }): void
 }>()
 
 const session = useSessionStore()
-const storage = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
-
-function createAgent(memory?: GuideMemory): SeatGuideAgent {
+// 团队会话只提供角色，无法区分两名学生。已确认记忆只在当前抽屉实例内跨任务保留。
+function createAgent(): SeatGuideAgent {
   return createSeatGuideAgent({
     roomId: props.roomId,
     date: props.date,
     slot: props.slot,
-    memory: memory ?? loadGuideMemory(storage),
-    onMemoryChange: (next: GuideMemory) => {
-      saveGuideMemory(storage, next)
-    },
   })
 }
 
@@ -80,6 +85,7 @@ let latestCapture = ref<string | null>(null)
 
 function syncAgent() {
   agentView.value = agent.getView()
+  if (seatExplain.value && seatExplain.value.revision !== agentView.value.revision) seatExplain.value = null
 }
 
 const modelEnabled = ref(false)
@@ -208,6 +214,18 @@ const actionError = ref('')
 const focusKeys = ref<string[]>([])
 const compactMode = ref(false)
 const locateLabel = ref('')
+const powerVisible = ref(true)
+const selectedPowerPointId = ref<string | null>(null)
+const seatExplain = ref<GuideSeatExplainView | null>(null)
+const repairLocationNote = ref('')
+const powerCountInput = ref(String(agentView.value.objective.powerCount || 1))
+watch(() => agentView.value.objective.powerCount, (value) => {
+  powerCountInput.value = String(value || 1)
+})
+watch(() => props.selectedSeat?.seatKey ?? null, (seatKey) => {
+  agent.noteSelectedCell(seatKey ? agent.cellIdForSeatKey(seatKey) : null)
+  seatExplain.value = null
+})
 let traceExpanded = ref(false)
 
 watch(() => agentView.value.objective.groupSize, (value) => {
@@ -352,6 +370,7 @@ function openRepairForSelected() {
   })
   if (!opened) return
   repairActionError.value = ''
+  repairLocationNote.value = ''
   syncRepair()
   repairOpen.value = true
   void repairSession.refreshMine().then(syncRepair)
@@ -394,22 +413,49 @@ function onRepairToggleKeepPeers(value: boolean) {
   }
 }
 
+function syncRepairProposalOutcome() {
+  const active = repairView.value.active
+  const proposal = agentView.value.proposals.repair
+  if (!active || !proposal || active.proposalId !== proposal.proposalId ||
+      active.originalSeatKey !== proposal.referenceSeatKey) return
+  if (active.submission.status === 'ACCEPTED' && active.submission.ticketNo) {
+    agent.markRepairProposalReceipt(active.submission.ticketNo)
+    syncAgent()
+  } else if (active.submission.status === 'UNKNOWN') {
+    if (!proposal.submitted) agent.markRepairProposalSubmitted()
+    agent.notifyRepairPending()
+    syncAgent()
+  }
+}
+
 async function confirmRepairReport() {
   repairActionError.value = ''
-  await repairSession.confirmAndReport((binding) => validateRepairBinding(binding))
+  const sessionAtStart = repairSession
+  const taskId = repairView.value.active?.id
+  await sessionAtStart.confirmAndReport((binding) => validateRepairBinding(binding))
+  if (sessionAtStart !== repairSession) return
   syncRepair()
+  if (taskId === repairView.value.active?.id) syncRepairProposalOutcome()
 }
 
 async function retryRepairUnknown() {
   repairActionError.value = ''
-  await repairSession.retryUnknown()
+  const sessionAtStart = repairSession
+  const taskId = repairView.value.active?.id
+  await sessionAtStart.retryUnknown()
+  if (sessionAtStart !== repairSession) return
   syncRepair()
+  if (taskId === repairView.value.active?.id) syncRepairProposalOutcome()
 }
 
 async function verifyRepairUnknown() {
   repairActionError.value = ''
-  await repairSession.verifyUnknown()
+  const sessionAtStart = repairSession
+  const taskId = repairView.value.active?.id
+  await sessionAtStart.verifyUnknown()
+  if (sessionAtStart !== repairSession) return
   syncRepair()
+  if (taskId === repairView.value.active?.id) syncRepairProposalOutcome()
 }
 
 async function refreshRepairMine() {
@@ -471,10 +517,72 @@ function applyLocalPreference(text: string, modelFallback: boolean): boolean {
     return false
   }
   prefError.value = ''
-  prefMessage.value = modelFallback ? '模型暂不可用，已用本地规则' : ''
+  if (agentView.value.whatIf?.active) prefMessage.value = modelFallback ? '模型暂不可用，已用本地规则生成试算预览（未改动当前任务）' : '已生成只读试算预览（未改动当前任务）'
+  else if (parsed.rememberRequest) prefMessage.value = '已展示将保存的偏好变化，确认后才会记住'
+  else if (parsed.revertPreview) prefMessage.value = '已关闭试算预览并复核当前方案'
+  else if (parsed.undoPreference) prefMessage.value = '已撤回最近一次本轮偏好修改'
+  else if (parsed.justLikeThat) prefMessage.value = '已保持当前选择；报修仍需单独点击“确认并上报”'
+  else prefMessage.value = modelFallback ? '模型暂不可用，已用本地规则' : ''
   groupInput.value = String(agentView.value.objective.groupSize)
   seatedInput.value = String(agentView.value.objective.seatedCount)
   return true
+}
+
+// 快捷需求只走本地解析，沿用手输的约束、撤销和确认流程。
+const quickRequests = computed(() => {
+  const goal = objective.value
+  const group = goal.groupSize === 4 && goal.region === 'RIGHT' && !goal.seatedCount
+    ? { id: 'left', label: '试算左侧', text: '那要是换到左边，能坐一起吗？' }
+    : { id: 'group', label: '4 人靠右', text: '四个人，尽量坐右边，最好坐同一排' }
+  const power = goal.powerMode === 'off'
+    ? { id: 'power', label: '靠近插座', text: '我想靠插座' }
+    : { id: 'no-power', label: '取消充电', text: '取消充电' }
+  const neighbor = goal.neighborBothEmpty
+    ? { id: 'any-neighbor', label: '邻座不限', text: '旁边可以有人' }
+    : { id: 'quiet', label: '两侧留空', text: '最好旁边没人' }
+  const together = goal.groupSize > 2 && !goal.seatedCount
+    ? { id: 'pair', label: '试算 2 人', text: '如果只剩两个人呢' }
+    : { id: 'together', label: '优先同排', text: '优先同排' }
+  return [group, power, goal.needCount === 1 ? neighbor : together]
+})
+
+function applyQuickRequest(text: string) {
+  actionError.value = ''
+  prefError.value = ''
+  modelTestError.value = ''
+  modelTestNotice.value = ''
+  applyLocalPreference(text, false)
+}
+
+const conditionSummary = computed(() => {
+  const goal = objective.value
+  const parts: string[] = []
+  if (goal.region !== 'ANY') parts.push((goal.regionLevel === 'hard' ? '必须' : '') + goal.regionLabel)
+  if (goal.neighborBothEmpty) parts.push(goal.neighborLevel === 'hard' ? '两侧必须空' : '两侧留空')
+  if (goal.powerMode !== 'off') {
+    const side = goal.powerSide === 'ANY' ? '' : goal.powerSide === 'LEFT' ? '左端' : '右端'
+    parts.push(`${goal.powerCount} 人${goal.powerMode === 'hard' ? '必须' : ''}靠${side}插座`)
+  }
+  if (goal.needCount > 1 && !goal.allowSplit) parts.push('不分排')
+  if (goal.needCount > 1 && goal.goalPriority === 'keep') parts.push('优先原位')
+  return parts.join(' · ')
+})
+
+function planLocation(plan: GuidePlanView): string {
+  if (!agentView.value.trustedAdjacency) return plan.regionText
+  const rows = [...new Set(plan.segments.map(segment => segment.row))]
+  return rows.length ? `第 ${rows.join('、')} 排 · ${plan.regionText}` : plan.regionText
+}
+
+function planShape(plan: GuidePlanView): string {
+  if (plan.cellCount === 1) {
+    const order = plan.seatKeys[0] && agent.seatOrderInRow(plan.seatKeys[0])
+    return order ? `1 席 · 左起第 ${order} 个` : '单座 · 1 席'
+  }
+  if (!agentView.value.trustedAdjacency) return `${plan.cellCount} 席（不保证相邻）`
+  return plan.segmentCount > 1
+    ? `分排 ${plan.segments.map(segment => segment.length).join('+')}`
+    : `同排连续 ${plan.cellCount} 席`
 }
 
 async function onPreferenceSubmit() {
@@ -490,8 +598,8 @@ async function onPreferenceSubmit() {
   }
   cancelPreferenceModel()
   resetPendingPreference()
-  if (!(modelEnabled.value && modelStatus.value.configured)) {
-    applyLocalPreference(text, false)
+  if (agent.shouldHandleLocally(text) || !(modelEnabled.value && modelStatus.value.configured)) {
+    if (applyLocalPreference(text, false)) prefText.value = ''
     return
   }
   const requestId = ++preferenceModelSeq
@@ -543,6 +651,7 @@ function onApplyModelSuggestion(): void {
     ...(preview.suggestedSeatedCount !== undefined ? { seatedCount: preview.suggestedSeatedCount } : {}),
     ...(preview.gap !== undefined ? { gap: preview.gap } : {}),
     ...(preview.reseatCount !== undefined ? { reseatCount: preview.reseatCount } : {}),
+    ...(preview.power ? { power: preview.power } : {}),
     patch: preview.patch,
     clarification: preview.clarification,
   })
@@ -707,7 +816,14 @@ function onAllowSplitToggle(event: Event) {
 
 function onToggleRemember(event: Event) {
   const target = event.target as HTMLInputElement
-  const result = agent.setRemember(target.checked)
+  if (target.checked) {
+    target.checked = false
+    agent.requestMemoryReview()
+    syncAgent()
+    prefMessage.value = '请核对偏好，确认后仅在本页记住'
+    return
+  }
+  const result = agent.setRemember(false)
   if (!result.ok) {
     actionError.value = result.message ?? '无法更新记忆设置'
     return
@@ -818,6 +934,312 @@ function onRestartTask() {
   syncAgent()
 }
 
+// ------------------------------ V4.1 插座、试算与分项确认 ------------------------------
+
+const powerView = computed(() => agentView.value.power)
+const selectedPowerPoint = computed(() => powerView.value.points.find((point) => point.id === selectedPowerPointId.value) ?? null)
+const selectedPowerNearby = computed(() => {
+  const point = selectedPowerPoint.value
+  if (!point) return []
+  return props.seats
+    .map((seat) => ({ seat, relation: powerView.value.relationsByCell[agent.cellIdForSeatKey(seat.seatKey) ?? ''] }))
+    .filter((item) => item.relation && item.relation.pointId === point.id && item.relation.relation !== 'none')
+    .map((item) => ({
+      seat: item.seat,
+      key: item.seat.seatKey,
+      relation: item.relation!.relation,
+      relationLabel: item.relation!.label,
+      state: seatPresentation(item.seat).label,
+      eligible: isFeedbackEligible(item.seat),
+    }))
+})
+const pointSelectableCount = computed(() => selectedPowerNearby.value.filter((item) => item.eligible).length)
+const selectedSeatRelation = computed(() => {
+  const cellId = selectedCellId()
+  if (!cellId) return ''
+  return powerView.value.relationsByCell[cellId]?.label ?? '不在插座参考位置'
+})
+const powerSeatKeys = computed(() => {
+  const view = agentView.value
+  const keys = new Set<string>()
+  const plans = view.whatIf?.active
+    ? (view.whatIf.comparison?.plans?.length ? view.whatIf.comparison.plans : view.whatIf.plans)
+    : view.comparison?.plans?.length
+      ? view.comparison.plans
+      : [view.primary, view.backup].filter((plan): plan is GuidePlanView => Boolean(plan))
+  for (const plan of plans) for (const key of plan.powerSeatKeys ?? []) keys.add(key)
+  return [...keys]
+})
+const activePowerModeLabel = computed(() => {
+  const view = agentView.value
+  if (view.objective.powerMode === 'off') return '不要求靠插座'
+  return view.objective.powerMode === 'hard' ? '必须紧靠参考位置' : '优先靠近参考位置'
+})
+const whatIfActive = computed(() => Boolean(agentView.value.whatIf?.active))
+const previewPanel = ref<HTMLElement | null>(null)
+watch(whatIfActive, active => {
+  if (!active || !previewPanel.value) return
+  previewPanel.value.focus({ preventScroll: true })
+  previewPanel.value.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+
+const whatIfPlanList = computed(() => {
+  const what = agentView.value.whatIf
+  if (!what) return []
+  if (what.comparison?.plans?.length) return what.comparison.plans
+  return what.plans
+})
+const repairProposal = computed(() => agentView.value.proposals.repair)
+const reseatProposal = computed(() => agentView.value.proposals.reseat)
+const decisionLogShown = computed(() => [...agentView.value.decisionLog].reverse().slice(0, 24))
+const powerAskCount = computed(() => agentView.value.askPowerCount || powerView.value.demand.askCount)
+
+function handlePowerPointClick(point: PowerPointView) {
+  selectedPowerPointId.value = point.id
+  agent.notePowerPointClick(point.id)
+  syncAgent()
+}
+
+function onClosePowerPoint() {
+  selectedPowerPointId.value = null
+}
+
+function onTogglePowerLayer() {
+  powerVisible.value = !powerVisible.value
+}
+
+function onSelectPointForPower(point: PowerPointView) {
+  selectedPowerPointId.value = point.id
+  agent.notePowerPointClick(point.id)
+  const need = agentView.value.objective.needCount
+  if (need <= 0) {
+    actionError.value = '全员已坐好；请先点“有 1 人要换座”再设置插座需求。'
+    return
+  }
+  actionError.value = ''
+  const mode = agentView.value.objective.powerMode === 'off' ? 'soft' : agentView.value.objective.powerMode
+  const result = agent.updatePreferences({
+    powerMode: mode, powerAssignment: 'ME', powerCount: Math.min(1, need), powerSide: point.side,
+  })
+  if (!result.ok) {
+    actionError.value = result.message ?? '无法设置插座条件'
+    return
+  }
+  syncAgent()
+  prefMessage.value = `已按${point.shortLabel}参考位置优先找座（到场仍需确认插拔电）`
+}
+
+function onTogglePowerDemand() {
+  actionError.value = ''
+  const obj = agentView.value.objective
+  if (obj.powerMode === 'off') {
+    if (obj.needCount <= 0) {
+      actionError.value = '全员已坐好；请先点“有 1 人要换座”再设置充电需求。'
+      return
+    }
+    const result = agent.updatePreferences({ powerMode: 'soft', powerAssignment: 'ME', powerCount: Math.min(1, obj.needCount), powerSide: obj.powerSide })
+    if (!result.ok) { actionError.value = result.message ?? '无法更新充电条件'; return }
+  } else {
+    const result = agent.updatePreferences({ powerMode: 'off', powerCount: 0 })
+    if (!result.ok) { actionError.value = result.message ?? '无法关闭充电条件'; return }
+  }
+  syncAgent()
+}
+
+function onPowerMode(mode: 'soft' | 'hard') {
+  actionError.value = ''
+  if (agentView.value.objective.powerMode === 'off') { actionError.value = '请先点“靠近插座”开启本轮需求。'; return }
+  const result = agent.updatePreferences({ powerMode: mode })
+  if (!result.ok) { actionError.value = result.message ?? '无法更新插座优先级'; return }
+  syncAgent()
+}
+
+function onPowerSide(side: PowerSide) {
+  actionError.value = ''
+  if (agentView.value.objective.powerMode === 'off') { actionError.value = '请先点“靠近插座”开启本轮需求。'; return }
+  const result = agent.updatePreferences({ powerSide: side })
+  if (!result.ok) { actionError.value = result.message ?? '无法更新插座端'; return }
+  syncAgent()
+}
+
+function onPowerCountApply() {
+  actionError.value = ''
+  const raw = powerCountInput.value.trim()
+  if (!/^\d+$/.test(raw)) {
+    actionError.value = '需要靠电源的人数必须为不小于 0 的整数'
+    powerCountInput.value = String(agentView.value.objective.powerCount)
+    return
+  }
+  const value = Number(raw)
+  const obj = agentView.value.objective
+  const result = agent.updatePreferences({
+    powerMode: value === 0 ? 'off' : obj.powerMode === 'off' ? 'soft' : obj.powerMode,
+    powerAssignment: value === obj.needCount && value > 1 ? 'ALL' : 'SPECIFIED',
+    powerCount: value,
+  })
+  if (!result.ok) {
+    actionError.value = result.message ?? '无法更新充电人数'
+    powerCountInput.value = String(agentView.value.objective.powerCount)
+    return
+  }
+  syncAgent()
+}
+
+function onPowerCorrect(kind: 'IN_USE' | 'NO_POWER' | 'MISSING' | 'CABLE_SHORT', pointId?: string) {
+  actionError.value = ''
+  const targetId = pointId ?? selectedPowerPointId.value ?? undefined
+  const cellId = kind === 'CABLE_SHORT' ? selectedCellId() ?? undefined : undefined
+  const changed = agent.correctPowerPoint(kind, { ...(targetId ? { pointId: targetId } : {}), ...(cellId ? { cellId } : {}) })
+  syncAgent()
+  if (!changed) actionError.value = agent.getLastError() ?? agentView.value.clarification ?? '请先点选左端或右端的插座图标，再说明现场情况。'
+}
+
+function onUndoCorrection(pointId?: string) {
+  actionError.value = ''
+  const result = agent.undoPointCorrection(pointId)
+  syncAgent()
+  if (!result.ok) actionError.value = result.message ?? '没有可撤销的现场纠正'
+}
+
+const canConfirmReference = computed(() => {
+  const proposal = repairProposal.value
+  const cellId = selectedCellId()
+  return proposal && !proposal.submitted && cellId && proposal.referenceCellId !== cellId &&
+    (proposal.type === 'FACILITY' || proposal.requiresReference) &&
+    repairView.value.active?.proposalId !== proposal.proposalId
+})
+
+function onConfirmReference() {
+  const proposal = repairProposal.value
+  const cellId = selectedCellId()
+  if (!proposal || !cellId || !canConfirmReference.value) return
+  const result = agent.confirmRepairReference(cellId, proposal.proposalId)
+  actionError.value = result.ok ? '' : result.message ?? '请重新核对定位座位。'
+  syncAgent()
+}
+
+function openRepairFromProposal() {
+  const proposal = agentView.value.proposals.repair
+  if (!proposal) return
+  if (!proposal.referenceSeatKey || !props.layoutVersion || !props.pageId) {
+    actionError.value = proposal.note || '请先在座位图上点选一个合法的原座作为定位参照。'
+    return
+  }
+  const seat = props.seats.find((item) => item.seatKey === proposal.referenceSeatKey)
+  if (!seat) { actionError.value = '定位参照座位不在当前页面，请重新点选原座。'; return }
+  const cellId = agent.cellIdForSeatKey(seat.seatKey) ?? proposal.referenceCellId ?? `xy:${seat.x.toFixed(6)}:${seat.y.toFixed(6)}`
+  const opened = repairSession.openForSeat({
+    proposalId: proposal.proposalId,
+    seatKey: seat.seatKey,
+    cellId,
+    label: proposal.type === 'FACILITY' ? (proposal.faultPointLabel ? '后墙插座定位参照座' : '设施定位参照座') : '原故障座',
+    pageId: props.pageId,
+    layoutVersion: props.layoutVersion,
+    roomId: props.roomId,
+    date: props.date,
+    slot: props.slot,
+  })
+  if (!opened) { actionError.value = '无法打开报修草稿，请重新点选原座。'; return }
+  if (!opened.description && opened.submission.status === 'EDITING') {
+    repairSession.selectType(proposal.type)
+    repairSession.setInputText(proposal.description)
+    repairSession.setDescription(proposal.description)
+  }
+  repairLocationNote.value = proposal.note
+  repairActionError.value = ''
+  syncRepair()
+  repairOpen.value = true
+  void repairSession.refreshMine().then(syncRepair)
+}
+
+function openRepairProposalSheet() {
+  if (!repairView.value.active || repairView.value.active.proposalId !== repairProposal.value?.proposalId ||
+      repairView.value.active.originalSeatKey !== repairProposal.value?.referenceSeatKey) openRepairFromProposal()
+  else repairOpen.value = true
+}
+
+function onPointRepair(point: PowerPointView) {
+  actionError.value = ''
+  const result = agent.proposePowerRepair(point.id, '松动')
+  syncAgent()
+  if (!result.ok) { actionError.value = result.message ?? '无法整理插座报修草稿'; return }
+  openRepairFromProposal()
+}
+
+function onAcceptReseatProposal() {
+  actionError.value = ''
+  const result = agent.acceptReseatProposal()
+  syncAgent()
+  if (!result.ok) actionError.value = result.message ?? '换座提案已失效'
+}
+
+function onDismissReseatProposal() {
+  agent.dismissReseatProposal()
+  syncAgent()
+}
+
+function onDismissRepairProposal() {
+  agent.dismissRepairProposal()
+  syncAgent()
+}
+
+function onExplainSeat() {
+  actionError.value = ''
+  const cellId = selectedCellId()
+  if (!cellId) { actionError.value = '请先在座位图上点选一个座位，再查看原因。'; return }
+  const result = agent.explainSeat(cellId)
+  if (!result) { actionError.value = '当前座位无法在本页定位，请刷新后重试。'; return }
+  seatExplain.value = result
+}
+
+function onTryExplainSuggestion() {
+  const suggestion = seatExplain.value?.suggestion
+  if (!suggestion) return
+  actionError.value = ''
+  const result = agent.previewPatchWhatIf(suggestion.patch, suggestion.label.replace(/^试试这个条件：/, ''))
+  syncAgent()
+  if (!result.ok) actionError.value = result.message ?? '试算失败，请稍后重试'
+}
+
+function onUseWhatIf() {
+  actionError.value = ''
+  const result = agent.applyWhatIf(false)
+  syncAgent()
+  if (!result.ok) actionError.value = result.message ?? '无法应用试算条件'
+}
+
+function onAdoptWhatIf() {
+  actionError.value = ''
+  const result = agent.applyWhatIf(true)
+  syncAgent()
+  if (!result.ok) actionError.value = result.message ?? '无法采用试算方案'
+  else focusKeys.value = []
+}
+
+function onCloseWhatIf() {
+  agent.closeWhatIf()
+  syncAgent()
+}
+
+function onConfirmMemoryProposal() {
+  actionError.value = ''
+  const result = agent.confirmMemoryProposal()
+  syncAgent()
+  if (!result.ok) actionError.value = result.message ?? '无法保存偏好记忆'
+}
+
+function onRejectMemoryProposal() {
+  agent.rejectMemoryProposal()
+  syncAgent()
+}
+
+function onUndoPreference() {
+  actionError.value = ''
+  const result = agent.applyPreferenceText('撤回刚才的偏好')
+  syncAgent()
+  if (!result.matched) actionError.value = agent.getLastError() ?? '当前没有可撤回的本轮偏好'
+}
+
 const comparisonPlans = computed(() =>
   agentView.value.state === 'COMPARING' ? agentView.value.comparison?.plans ?? [] : [],
 )
@@ -844,36 +1266,7 @@ function traceTime(at: string): string {
 }
 
 function planKindText(plan: GuidePlanView): string {
-  if (!agentView.value.trustedAdjacency && plan.cellCount > 1) {
-    return `按区域 ${plan.cellCount} 席（不保证相邻） · ${plan.regionText}`
-  }
-  const shape = plan.segmentCount > 1
-    ? `分排 ${plan.segments.map((segment) => segment.length).join('+')}`
-    : plan.cellCount === 1
-      ? '单座'
-      : `同排连续 ${plan.cellCount} 席`
-  return `${shape} · ${plan.regionText}`
-}
-
-function planShapeText(plan: GuidePlanView): string {
-  if (!agentView.value.trustedAdjacency && plan.cellCount > 1) return '不保证相邻'
-  if (plan.cellCount === 1) return '单座'
-  return plan.segmentCount > 1 ? `分排 ${planSegmentText(plan)}` : '同排连续'
-}
-
-function planSegmentText(plan: GuidePlanView): string {
-  return plan.segmentCount > 1
-    ? plan.segments.map((segment) => segment.length).join('+')
-    : `同排连续 ${plan.cellCount} 席`
-}
-
-function planRoleBadge(plan: GuidePlanView): string {
-  if (plan.role === 'BACKUP') return '备'
-  if (plan.role === 'ADOPTED' || plan.status === 'accepted') return '采'
-  if (plan.role === 'A') return 'A'
-  if (plan.role === 'B') return 'B'
-  if (plan.status === 'pending' || plan.role === 'PENDING') return '待'
-  return '首'
+  return `${plan.cellCount === 1 ? '单座' : planShape(plan)} · ${plan.regionText}`
 }
 
 function planRoleTitle(plan: GuidePlanView): string {
@@ -887,12 +1280,18 @@ function planRoleTitle(plan: GuidePlanView): string {
 
 function planTradeoff(plan: GuidePlanView): string {
   if (!agentView.value.trustedAdjacency && plan.cellCount > 1) return '按区域安排，不保证相邻'
-  const neighborWanted = agentView.value.objective.neighborBothEmpty
-  if (neighborWanted && plan.neighborSatisfied && !plan.regionMatches) return '满足邻座两侧空闲，跨出偏好区域'
-  if (neighborWanted && !plan.neighborSatisfied && plan.regionMatches) return '保留偏好区域，邻座条件未满足'
-  if (plan.neighborSatisfied) return '位于偏好区域且两侧邻座均空闲'
-  if (plan.regionMatches) return '位于偏好区域内'
-  return '跨出偏好区域'
+  switch (agentView.value.comparison?.kind) {
+    case 'region_vs_connect':
+      return plan.regionMatches ? '留在偏好区域，分排坐' : '跨出原偏好区域，坐在一起'
+    case 'region_vs_neighbor':
+      return plan.regionMatches ? '保留偏好区域，但邻座条件未满足' : '满足邻座两侧空闲，跨出原偏好区域'
+    case 'power_vs_region':
+      return plan.regionMatches ? '留在偏好区域' : '跨出原偏好区域，优先靠近插座'
+    case 'power_vs_connect':
+      return plan.segmentCount === 1 ? '优先坐在一起' : '优先靠近插座'
+    default:
+      return plan.explanationReason
+  }
 }
 
 function optionLabel(id: GuideQuestionOptionId): string {
@@ -937,6 +1336,19 @@ const planOverlays = computed<MapPlanOverlay[]>(() => {
     kindLabel: planKindText(plan),
     segments: planOverlaySegments(plan),
   })
+  if (view.whatIf?.active && view.whatIf.plans.length > 0) {
+    const plans = view.whatIf.comparison?.plans?.length ? view.whatIf.comparison.plans : view.whatIf.plans
+    if (plans.length === 1) {
+      const only = plans[0]!
+      return validPlan(only) ? [overlay(only, 'WHATIF', '试算', 'pending', 'PENDING')] : []
+    }
+    const list: MapPlanOverlay[] = []
+    const a = plans[0]
+    const b = plans[1]
+    if (validPlan(a)) list.push(overlay(a, 'WHATIF-A', '试A', 'a', 'COMPARISON'))
+    if (validPlan(b)) list.push(overlay(b, 'WHATIF-B', '试B', 'b', 'COMPARISON'))
+    return list
+  }
   if (view.state === 'COMPARING' && view.comparison) {
     const list: MapPlanOverlay[] = []
     const a = view.comparison.plans.find((item) => item.role === 'A')
@@ -966,7 +1378,7 @@ const planOverlays = computed<MapPlanOverlay[]>(() => {
 
 function emitMapState() {
   if (!props.open) {
-    emit('map-state', { plans: [], avoided: [], seated: [], focus: [] })
+    emit('map-state', { plans: [], avoided: [], seated: [], focus: [], powerPoints: [], powerVisible: false, selectedPowerPointId: null, powerSeatKeys: [] })
     return
   }
   emit('map-state', {
@@ -974,10 +1386,14 @@ function emitMapState() {
     avoided: [...agentView.value.avoidedSeatKeys],
     seated: [...agentView.value.seatedSeatKeys],
     focus: [...focusKeys.value],
+    powerPoints: powerView.value.points,
+    powerVisible: powerVisible.value,
+    selectedPowerPointId: selectedPowerPointId.value,
+    powerSeatKeys: powerSeatKeys.value,
   })
 }
 
-watch([agentView, focusKeys, planOverlays, () => props.open], emitMapState)
+watch([agentView, focusKeys, planOverlays, () => props.open, powerVisible, selectedPowerPointId, powerSeatKeys], emitMapState)
 emitMapState()
 
 const resultKicker = computed(() => {
@@ -1047,6 +1463,9 @@ function resetUiState() {
   seatedError.value = ''
   actionError.value = ''
   focusKeys.value = []
+  selectedPowerPointId.value = null
+  seatExplain.value = null
+  repairLocationNote.value = ''
   resetPendingPreference()
   cancelPreferenceModel()
   repairOpen.value = false
@@ -1091,19 +1510,38 @@ function onKeydown(event: KeyboardEvent) {
   else emit('close')
 }
 
+const drawerElement = ref<HTMLElement | null>(null)
+let previousOverflow: string | null = null
+function releaseScroll() {
+  if (previousOverflow !== null) document.body.style.overflow = previousOverflow
+  previousOverflow = null
+}
+
 watch(() => props.open, (open) => {
-  if (typeof document !== 'undefined') document.body.style.overflow = open ? 'hidden' : ''
   if (open) {
+    previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    void nextTick(() => drawerElement.value?.focus({ preventScroll: true }))
     void refreshModelStatus()
     void repairSession.refreshMine().then(syncRepair)
   } else {
+    releaseScroll()
+    repairOpen.value = false
+    cancelPreferenceModel()
     focusKeys.value = []
     compactMode.value = false
     locateLabel.value = ''
+    selectedPowerPointId.value = null
+    seatExplain.value = null
   }
-})
+}, { immediate: true })
 
 onMounted(() => {
+  if (props.layoutVersion !== null) {
+    syncSnapshot({ layoutVersion: props.layoutVersion, seats: props.seats, latestCaptureTime: props.latestCaptureTime })
+    if (props.selectedSeat) agent.noteSelectedCell(agent.cellIdForSeatKey(props.selectedSeat.seatKey))
+    if (props.connection !== 'connected') handleStreamLost()
+  }
   staleTimer = window.setInterval(checkStale, 500)
   document.addEventListener('keydown', onKeydown)
 })
@@ -1113,16 +1551,18 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
   cancelPreferenceModel()
   if (repairModelAbort) repairModelAbort.abort()
-  if (typeof document !== 'undefined') document.body.style.overflow = ''
+  releaseScroll()
 })
 
-defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, handleClosed })
+defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, handleClosed, handlePowerPointClick })
 </script>
 
 <template>
   <Teleport to="body">
     <aside
       v-if="open"
+      ref="drawerElement"
+      tabindex="-1"
       class="guide-drawer"
       :class="{ compact: compactMode }"
       role="dialog"
@@ -1158,11 +1598,10 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             </svg>
           </span>
           <div>
-            <h2>智选同行</h2>
-            <small>选座助手</small>
+            <h2>选座助手</h2>
           </div>
         </div>
-        <span class="state-pill" :class="'tone-' + agentView.stateTone" role="status" data-testid="agent-state"><i />{{ agentView.stateLabel }}</span>
+        <span class="state-pill" :class="'tone-' + agentView.stateTone" role="status" data-testid="agent-state"><i />{{ whatIfActive ? '仅预览' : agentView.stateLabel }}</span>
         <button type="button" class="drawer-close" aria-label="关闭选座助手" data-testid="guide-close" @click="emit('close')">
           <Glyph name="Close" :size="18" />
         </button>
@@ -1175,31 +1614,28 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
 
         <section class="task-card" aria-label="选座任务卡">
           <div class="pref-block">
-            <div class="model-bar" data-testid="model-bar">
-              <template v-if="modelStatus.configured">
-                <span class="model-status" :class="{ on: modelEnabled }" data-testid="model-status">
-                  <i />{{ modelEnabled ? '模型增强 · 已开启' : '可用模型增强' }}
-                </span>
-                <div class="model-actions">
-                  <button
-                    type="button"
-                    class="model-link"
-                    data-testid="model-test"
-                    :disabled="modelTesting"
-                    title="发送固定无隐私测试句，可能消耗模型服务额度"
-                    @click="onTestModel"
-                  >{{ modelTesting ? '测试中…' : '测试连接' }}</button>
-                  <button
-                    type="button"
-                    class="model-link"
-                    :class="{ on: modelEnabled }"
-                    data-testid="model-toggle"
-                    :aria-pressed="modelEnabled"
-                    @click="onToggleModel"
-                  >{{ modelEnabled ? '关闭模型' : '开启模型' }}</button>
-                </div>
-              </template>
-              <span v-else class="model-status" data-testid="model-status"><i />本地规则</span>
+            <div v-if="modelStatus.configured" class="model-bar" data-testid="model-bar">
+              <span class="model-status" :class="{ on: modelEnabled }" data-testid="model-status">
+                <i />{{ modelEnabled ? '模型增强 · 已开启' : '可用模型增强' }}
+              </span>
+              <div class="model-actions">
+                <button
+                  type="button"
+                  class="model-link"
+                  data-testid="model-test"
+                  :disabled="modelTesting"
+                  title="发送固定无隐私测试句，可能消耗模型服务额度"
+                  @click="onTestModel"
+                >{{ modelTesting ? '测试中…' : '测试连接' }}</button>
+                <button
+                  type="button"
+                  class="model-link"
+                  :class="{ on: modelEnabled }"
+                  data-testid="model-toggle"
+                  :aria-pressed="modelEnabled"
+                  @click="onToggleModel"
+                >{{ modelEnabled ? '关闭模型' : '开启模型' }}</button>
+              </div>
             </div>
             <p v-if="modelStatus.configured && modelEnabled" class="model-consent">仅发送脱敏后的单句，请勿输入敏感信息。</p>
             <p v-if="modelTestNotice" class="ok-note" role="status" data-testid="model-test-result">{{ modelTestNotice }}</p>
@@ -1212,10 +1648,25 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
                 type="text"
                 maxlength="120"
                 autocomplete="off"
-                placeholder="例如：我想坐教室右边，最好旁边没人"
+                placeholder="例如，四个人想坐一起"
                 @keydown.enter.prevent="onPreferenceSubmit"
               />
-              <button type="button" class="btn primary compact" data-testid="apply-preference" :disabled="preferenceBusy" @click="onPreferenceSubmit">应用</button>
+              <button type="button" class="btn primary compact" data-testid="apply-preference" :disabled="preferenceBusy" @click="onPreferenceSubmit">找座</button>
+            </div>
+            <div
+              v-if="!pendingPreference && !agentView.whatIf?.active && !['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED', 'SEATED'].includes(agentView.state)"
+              class="quick-requests"
+              role="group"
+              aria-label="快捷选座需求"
+            >
+              <button
+                v-for="request in quickRequests"
+                :key="request.id"
+                type="button"
+                :data-testid="'quick-' + request.id"
+                :disabled="preferenceBusy"
+                @click="applyQuickRequest(request.text)"
+              >{{ request.label }}</button>
             </div>
             <p v-if="prefError" class="error-text" role="alert" data-testid="pref-error">{{ prefError }}</p>
             <p v-if="prefMessage" class="ok-note" role="status" data-testid="pref-message">{{ prefMessage }}</p>
@@ -1240,122 +1691,177 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             </div>
           </div>
 
-          <div class="pref-block">
-            <div class="pref-title"><span>同行人数</span></div>
-            <div class="group-row" role="group" aria-label="快捷人数">
-              <button
-                v-for="size in [1, 2, 3, 4]"
-                :key="size"
-                type="button"
-                class="group-chip"
-                :class="{ chosen: objective.groupSize === size }"
-                :aria-pressed="objective.groupSize === size"
-                :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
-                :data-testid="'group-' + size"
-                @click="onGroupPreset(size)"
-              >{{ size }} 人</button>
-            </div>
-            <div class="inline-field">
-              <label for="drawer-group-custom" class="sr-only">更多人数</label>
-              <input
-                id="drawer-group-custom"
-                v-model="groupInput"
-                type="text"
-                inputmode="numeric"
-                autocomplete="off"
-                placeholder="更多人数，如 5"
-                :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
-                @keydown.enter.prevent="onGroupInputApply"
-              />
-              <button type="button" class="btn compact" data-testid="apply-group" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onGroupInputApply">设置</button>
-            </div>
-            <p v-if="groupError" class="error-text" role="alert" data-testid="group-error">{{ groupError }}</p>
-          </div>
+          <p v-if="objective.powerMode !== 'off' && powerView.available" class="power-caution">插座为参考位置，能否充电需到场确认</p>
+          <p v-if="powerAskCount && !agentView.clarification" class="error-text" data-testid="power-ask-count">{{ agentView.clarification ?? '还没坐好的人里，有几位需要靠电源？' }}</p>
+          <p v-if="objective.powerMode !== 'off' && !powerView.available" class="error-text" data-testid="power-no-data">{{ powerView.reason }}</p>
+          <details class="guide-settings" data-testid="guide-settings">
+            <summary>
+              <span class="condition-text">
+                <span class="group-badge" data-testid="group-badge">{{ objective.groupSize }} 人同行 · 还需 {{ objective.needCount }} 席</span>
+                <span v-if="conditionSummary" class="condition-value" data-testid="condition-summary">{{ conditionSummary }}</span>
+              </span>
+              <span class="edit-settings"><span class="edit-closed">调整条件</span><span class="edit-open">收起条件</span></span>
+            </summary>
+            <div class="settings-body">
+              <span v-if="!modelStatus.configured" class="model-status" data-testid="model-status"><i />本地规则</span>
+              <div class="pref-block">
+                <div class="pref-title"><span>同行人数</span></div>
+                <div class="group-row" role="group" aria-label="快捷人数">
+                  <button
+                    v-for="size in [1, 2, 3, 4]"
+                    :key="size"
+                    type="button"
+                    class="group-chip"
+                    :class="{ chosen: objective.groupSize === size }"
+                    :aria-pressed="objective.groupSize === size"
+                    :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
+                    :data-testid="'group-' + size"
+                    @click="onGroupPreset(size)"
+                  >{{ size }} 人</button>
+                </div>
+                <div class="inline-field">
+                  <label for="drawer-group-custom" class="sr-only">更多人数</label>
+                  <input
+                    id="drawer-group-custom"
+                    v-model="groupInput"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    placeholder="更多人数，如 5"
+                    :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
+                    @keydown.enter.prevent="onGroupInputApply"
+                  />
+                  <button type="button" class="btn compact" data-testid="apply-group" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onGroupInputApply">设置</button>
+                </div>
+                <p v-if="groupError" class="error-text" role="alert" data-testid="group-error">{{ groupError }}</p>
+              </div>
 
-          <div class="pref-block">
-            <div class="pref-title">
-              <span>到场进度</span>
-              <b v-if="objective.groupSize > 1 || objective.seatedCount > 0">已坐好 {{ objective.seatedCount }} / {{ objective.groupSize }} 人</b>
-            </div>
-            <div class="inline-field">
-              <label for="drawer-seated-count" class="sr-only">已坐好人数</label>
-              <input
-                id="drawer-seated-count"
-                v-model="seatedInput"
-                type="text"
-                inputmode="numeric"
-                autocomplete="off"
-                placeholder="已坐好人数，如 3"
-                :disabled="['IDLE', 'SUSPENDED', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
-                @keydown.enter.prevent="onSeatedInputApply"
-              />
-              <button type="button" class="btn compact" data-testid="apply-seated" :disabled="['IDLE', 'SUSPENDED', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onSeatedInputApply">更新</button>
-            </div>
-            <p v-if="seatedError" class="error-text" role="alert" data-testid="seated-error">{{ seatedError }}</p>
-            <div class="seated-actions">
-              <button type="button" class="btn compact" data-testid="finish-seated" :disabled="['IDLE', 'SUSPENDED', 'LAYOUT_UNSUPPORTED', 'ENDED', 'SEATED'].includes(agentView.state)" @click="onFinishSeated">全员已坐好</button>
-              <button v-if="agentView.state === 'SEATED' || objective.seatedCount > 0" type="button" class="btn compact" data-testid="request-reseat" @click="onRequestReseat(1)">有 1 人要换座</button>
-            </div>
-          </div>
+              <div class="pref-block">
+                <div class="pref-title">
+                  <span>到场进度</span>
+                  <b v-if="objective.groupSize > 1 || objective.seatedCount > 0">已坐好 {{ objective.seatedCount }} / {{ objective.groupSize }} 人</b>
+                </div>
+                <div class="inline-field">
+                  <label for="drawer-seated-count" class="sr-only">已坐好人数</label>
+                  <input
+                    id="drawer-seated-count"
+                    v-model="seatedInput"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    placeholder="已坐好人数，如 3"
+                    :disabled="['IDLE', 'SUSPENDED', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
+                    @keydown.enter.prevent="onSeatedInputApply"
+                  />
+                  <button type="button" class="btn compact" data-testid="apply-seated" :disabled="['IDLE', 'SUSPENDED', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onSeatedInputApply">更新</button>
+                </div>
+                <p v-if="seatedError" class="error-text" role="alert" data-testid="seated-error">{{ seatedError }}</p>
+                <div class="seated-actions">
+                  <button type="button" class="btn compact" data-testid="finish-seated" :disabled="['IDLE', 'SUSPENDED', 'LAYOUT_UNSUPPORTED', 'ENDED', 'SEATED'].includes(agentView.state)" @click="onFinishSeated">全员已坐好</button>
+                  <button v-if="agentView.state === 'SEATED' || objective.seatedCount > 0" type="button" class="btn compact" data-testid="request-reseat" @click="onRequestReseat(1)">有 1 人要换座</button>
+                </div>
+              </div>
 
-          <div class="pref-block">
-            <div class="pref-title"><span>区域偏好</span><b>{{ objective.regionLabel }}（{{ objective.regionLevel === 'hard' ? '必须' : '尽量' }}）</b></div>
-            <div class="select-row">
-              <label for="drawer-region-select" class="sr-only">偏好区域</label>
-              <select
-                id="drawer-region-select"
-                data-testid="region-select"
-                :value="objective.region"
-                :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
-                @change="onRegionChange"
-              >
-                <option v-for="option in REGION_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-              </select>
-              <div class="seg-toggle" role="group" aria-label="区域优先级">
-                <button type="button" :class="{ chosen: objective.regionLevel === 'soft' }" :aria-pressed="objective.regionLevel === 'soft'" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onRegionLevel('soft')">尽量</button>
-                <button type="button" :class="{ chosen: objective.regionLevel === 'hard' }" :aria-pressed="objective.regionLevel === 'hard'" :disabled="objective.region === 'ANY' || ['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onRegionLevel('hard')">必须</button>
+              <div class="pref-block">
+                <div class="pref-title"><span>区域偏好</span><b>{{ objective.regionLabel }}（{{ objective.regionLevel === 'hard' ? '必须' : '尽量' }}）</b></div>
+                <div class="select-row">
+                  <label for="drawer-region-select" class="sr-only">偏好区域</label>
+                  <select
+                    id="drawer-region-select"
+                    data-testid="region-select"
+                    :value="objective.region"
+                    :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
+                    @change="onRegionChange"
+                  >
+                    <option v-for="option in REGION_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+                  </select>
+                  <div class="seg-toggle" role="group" aria-label="区域优先级">
+                    <button type="button" :class="{ chosen: objective.regionLevel === 'soft' }" :aria-pressed="objective.regionLevel === 'soft'" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onRegionLevel('soft')">尽量</button>
+                    <button type="button" :class="{ chosen: objective.regionLevel === 'hard' }" :aria-pressed="objective.regionLevel === 'hard'" :disabled="objective.region === 'ANY' || ['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onRegionLevel('hard')">必须</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pref-block">
+                <div class="pref-title"><span>邻座要求</span><b>{{ objective.neighborBothEmpty ? `旁边没人（${objective.neighborLevel === 'hard' ? '必须' : '尽量'}）` : '邻座不限' }}</b></div>
+                <div class="select-row">
+                  <button
+                    type="button"
+                    class="toggle-btn"
+                    :class="{ on: objective.neighborBothEmpty }"
+                    :aria-pressed="objective.neighborBothEmpty"
+                    data-testid="neighbor-toggle"
+                    :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
+                    @click="onNeighborToggle"
+                  >
+                    <span class="toggle-box"><Glyph v-if="objective.neighborBothEmpty" name="Check" :size="12" /></span>
+                    <span>旁边没人（两侧均空）</span>
+                  </button>
+                  <div class="seg-toggle" role="group" aria-label="邻座优先级">
+                    <button type="button" :class="{ chosen: objective.neighborLevel === 'soft' }" :aria-pressed="objective.neighborLevel === 'soft'" :disabled="!objective.neighborBothEmpty || ['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onNeighborLevel('soft')">尽量</button>
+                    <button type="button" :class="{ chosen: objective.neighborLevel === 'hard' }" :aria-pressed="objective.neighborLevel === 'hard'" :disabled="!objective.neighborBothEmpty || ['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onNeighborLevel('hard')">必须</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pref-block power-block" data-testid="power-block">
+                <div class="pref-title"><span>充电与插座</span><b>{{ activePowerModeLabel }}</b></div>
+                <div class="power-controls">
+                  <button type="button" class="toggle-btn" :class="{ on: powerVisible }" :aria-pressed="powerVisible" data-testid="toggle-power-layer" @click="onTogglePowerLayer">
+                    <span>{{ powerVisible ? '隐藏插座' : '显示插座' }}</span>
+                  </button>
+                  <button type="button" class="toggle-btn" :class="{ on: objective.powerMode !== 'off' }" :aria-pressed="objective.powerMode !== 'off'" data-testid="power-demand-toggle" @click="onTogglePowerDemand">
+                    <span class="toggle-box"><Glyph v-if="objective.powerMode !== 'off'" name="Check" :size="12" /></span>
+                    <span>靠近插座（按图上位置）</span>
+                  </button>
+                </div>
+                <div class="power-point-list" role="group" aria-label="插座参考点">
+                  <button v-for="point in powerView.points" :key="point.id" type="button" class="point-chip" :class="{ chosen: selectedPowerPointId === point.id, off: !point.active }" :data-testid="'power-chip-' + point.side.toLowerCase()" @click="handlePowerPointClick(point)">
+                    {{ point.shortLabel }}插座 · {{ point.correction ? '已纠正' : point.fieldPending ? '待现场确认' : '已核对' }}
+                  </button>
+                </div>
+                <div class="power-controls">
+                  <div class="seg-toggle" role="group" aria-label="靠近插座优先级">
+                    <button type="button" :class="{ chosen: objective.powerMode === 'soft' }" :disabled="objective.powerMode === 'off'" data-testid="power-mode-soft" @click="onPowerMode('soft')">尽量</button>
+                    <button type="button" :class="{ chosen: objective.powerMode === 'hard' }" :disabled="objective.powerMode === 'off'" data-testid="power-mode-hard" @click="onPowerMode('hard')">必须</button>
+                  </div>
+                </div>
+                <div class="power-side-row" role="group" aria-label="插座端点">
+                  <button type="button" :class="{ chosen: objective.powerSide === 'ANY' }" :disabled="objective.powerMode === 'off'" data-testid="power-side-any" @click="onPowerSide('ANY')">任意端</button>
+                  <button type="button" :class="{ chosen: objective.powerSide === 'LEFT' }" :disabled="objective.powerMode === 'off'" data-testid="power-side-left" @click="onPowerSide('LEFT')">左端</button>
+                  <button type="button" :class="{ chosen: objective.powerSide === 'RIGHT' }" :disabled="objective.powerMode === 'off'" data-testid="power-side-right" @click="onPowerSide('RIGHT')">右端</button>
+                </div>
+                <div class="inline-field power-count-field">
+                  <label for="drawer-power-count" class="sr-only">需要靠近电源的人数</label>
+                  <input id="drawer-power-count" v-model="powerCountInput" type="text" inputmode="numeric" autocomplete="off" placeholder="需靠电源人数" :disabled="objective.powerMode === 'off'" data-testid="power-count-input" @keydown.enter.prevent="onPowerCountApply" />
+                  <button type="button" class="btn compact" data-testid="power-count-apply" :disabled="objective.powerMode === 'off'" @click="onPowerCountApply">更新人数</button>
+                </div>
+              </div>
+
+              <div class="pref-block">
+                <div class="pref-title"><span>多人取舍</span></div>
+                <div class="kind-toggles" role="group" aria-label="多人取舍优先级">
+                  <button type="button" class="kind-toggle" :class="{ on: objective.goalPriority === 'connect' }" :aria-pressed="objective.goalPriority === 'connect'" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onGoalPriority('connect')">
+                    <span class="toggle-box"><Glyph v-if="objective.goalPriority === 'connect'" name="Check" :size="12" /></span>
+                    <span><b>优先同排连座</b></span>
+                  </button>
+                  <button type="button" class="kind-toggle" :class="{ on: objective.goalPriority === 'keep' }" :aria-pressed="objective.goalPriority === 'keep'" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onGoalPriority('keep')">
+                    <span class="toggle-box"><Glyph v-if="objective.goalPriority === 'keep'" name="Check" :size="12" /></span>
+                    <span><b>优先保留原位置</b></span>
+                  </button>
+                </div>
+                <label class="remember-row split-check">
+                  <input type="checkbox" :checked="objective.allowSplit" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @change="onAllowSplitToggle" />
+                  <span>允许多排分段（如 2+2）</span>
+                </label>
               </div>
             </div>
-          </div>
-
-          <div class="pref-block">
-            <div class="pref-title"><span>邻座要求</span><b>{{ objective.neighborBothEmpty ? `旁边没人（${objective.neighborLevel === 'hard' ? '必须' : '尽量'}）` : '邻座不限' }}</b></div>
-            <div class="select-row">
-              <button
-                type="button"
-                class="toggle-btn"
-                :class="{ on: objective.neighborBothEmpty }"
-                :aria-pressed="objective.neighborBothEmpty"
-                data-testid="neighbor-toggle"
-                :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)"
-                @click="onNeighborToggle"
-              >
-                <span class="toggle-box"><Glyph v-if="objective.neighborBothEmpty" name="Check" :size="12" /></span>
-                <span>旁边没人（两侧均空）</span>
-              </button>
-              <div class="seg-toggle" role="group" aria-label="邻座优先级">
-                <button type="button" :class="{ chosen: objective.neighborLevel === 'soft' }" :aria-pressed="objective.neighborLevel === 'soft'" :disabled="!objective.neighborBothEmpty || ['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onNeighborLevel('soft')">尽量</button>
-                <button type="button" :class="{ chosen: objective.neighborLevel === 'hard' }" :aria-pressed="objective.neighborLevel === 'hard'" :disabled="!objective.neighborBothEmpty || ['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onNeighborLevel('hard')">必须</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="pref-block">
-            <div class="pref-title"><span>多人取舍</span></div>
-            <div class="kind-toggles" role="group" aria-label="多人取舍优先级">
-              <button type="button" class="kind-toggle" :class="{ on: objective.goalPriority === 'connect' }" :aria-pressed="objective.goalPriority === 'connect'" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onGoalPriority('connect')">
-                <span class="toggle-box"><Glyph v-if="objective.goalPriority === 'connect'" name="Check" :size="12" /></span>
-                <span><b>优先同排连座</b></span>
-              </button>
-              <button type="button" class="kind-toggle" :class="{ on: objective.goalPriority === 'keep' }" :aria-pressed="objective.goalPriority === 'keep'" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @click="onGoalPriority('keep')">
-                <span class="toggle-box"><Glyph v-if="objective.goalPriority === 'keep'" name="Check" :size="12" /></span>
-                <span><b>优先保留原位置</b></span>
-              </button>
-            </div>
-            <label class="remember-row split-check">
-              <input type="checkbox" :checked="objective.allowSplit" :disabled="['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED'].includes(agentView.state)" @change="onAllowSplitToggle" />
-              <span>允许多排分段（如 2+2）</span>
-            </label>
+          </details>
+          <div v-if="agentView.pointCorrections.length" class="correction-strip" data-testid="correction-strip">
+            <span v-for="item in agentView.pointCorrections" :key="item.pointId" class="correction-chip">
+              {{ item.label }}
+              <button type="button" class="link-btn" @click="onUndoCorrection(item.pointId)">撤销</button>
+            </span>
           </div>
         </section>
 
@@ -1368,6 +1874,56 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             <button type="button" class="btn compact" :class="{ on: selectedAvoided }" data-testid="toggle-avoid-selected" :disabled="!canToggleAvoid" @click="onToggleAvoidSelected">{{ selectedAvoided ? '撤销避开' : '本次避开' }}</button>
             <button type="button" class="btn compact" :class="{ on: selectedSeated }" data-testid="toggle-seated-selected" :disabled="!canToggleSeated" @click="onToggleSeatedSelected">{{ selectedSeated ? '取消已坐好' : '标记已坐好' }}</button>
             <button type="button" class="btn compact primary-soft" data-testid="open-repair" :disabled="connection !== 'connected' || !pageId || !layoutVersion" @click="openRepairForSelected">位置有问题</button>
+            <button type="button" class="btn compact" data-testid="explain-seat" :disabled="!selectedCellId()" @click="onExplainSeat">为什么没选这里</button>
+          </div>
+          <p v-if="objective.powerMode !== 'off'" class="seat-power-relation" data-testid="seat-power-relation">插座关系：{{ selectedSeatRelation }}（仅图上参考，待现场确认）</p>
+          <section v-if="seatExplain" class="seat-explain" data-testid="seat-explain" aria-live="polite">
+            <div class="explain-head">
+              <div><p class="eyebrow">点座问原因</p><h4>{{ seatExplain.label }}：{{ seatExplain.available ? '可用' : '未入选原因' }}</h4></div>
+              <button type="button" class="link-btn" @click="seatExplain = null">关闭</button>
+            </div>
+            <p class="explain-conclusion">{{ seatExplain.conclusion }}</p>
+            <ol class="explain-checks">
+              <li v-for="check in seatExplain.checks" :key="check.order" :class="'check-' + check.status">
+                <b>{{ check.order }}. {{ check.title }}</b><span>{{ check.detail }}</span>
+              </li>
+            </ol>
+            <p class="muted small">插座关系：{{ seatExplain.relation }}</p>
+            <div v-if="seatExplain.suggestion" class="explain-suggestion">
+              <p>{{ seatExplain.suggestion.description }}</p>
+              <button type="button" class="btn primary compact" data-testid="try-explain-suggestion" @click="onTryExplainSuggestion">{{ seatExplain.suggestion.label }}</button>
+            </div>
+            <p v-if="seatExplain.nextStep" class="muted small">{{ seatExplain.nextStep }}</p>
+          </section>
+        </section>
+
+        <section v-if="selectedPowerPoint" class="point-detail" data-testid="power-point-detail" aria-label="插座参考点详情">
+          <div class="point-head">
+            <div><p class="eyebrow">插座参考点 · 仅表示图上位置</p><h4>{{ selectedPowerPoint.label }}</h4></div>
+            <button type="button" class="link-btn" @click="onClosePowerPoint">关闭</button>
+          </div>
+          <div class="point-badges">
+            <span class="badge warn">{{ selectedPowerPoint.statusLabel }}</span>
+            <span class="badge muted">{{ selectedPowerPoint.frontStateLabel }}</span>
+            <span v-if="selectedPowerPoint.correctionLabel" class="badge warn">{{ selectedPowerPoint.correctionLabel }}</span>
+          </div>
+          <p class="point-source">{{ selectedPowerPoint.sourceNote }} 参考座位只用于定位；空座不等于有空插孔或通电。</p>
+          <div class="point-nearby">
+            <b>附近可选席（{{ pointSelectableCount }}）</b>
+            <ul v-if="selectedPowerNearby.length">
+              <li v-for="item in selectedPowerNearby" :key="item.key" :class="{ eligible: item.eligible }">
+                <span>{{ item.relation === 'tight' ? '紧靠参考位置' : '附近一席' }} · {{ item.state }}</span>
+              </li>
+            </ul>
+            <p v-else class="muted small">参考点当前没有可查看的相邻座位。</p>
+          </div>
+          <div class="point-actions">
+            <button type="button" class="btn primary compact" data-testid="power-use-point" @click="onSelectPointForPower(selectedPowerPoint)">按这里优先找座</button>
+            <button type="button" class="btn compact" data-testid="power-report-point" @click="onPointRepair(selectedPowerPoint)">整理插座故障草稿</button>
+            <button type="button" class="btn compact" data-testid="power-avoid-point" @click="onPowerCorrect('IN_USE', selectedPowerPoint.id)">有人占用，本轮避开</button>
+            <button type="button" class="btn compact" data-testid="power-no-power-point" @click="onPowerCorrect('NO_POWER', selectedPowerPoint.id)">没电 / 没插座，本轮暂停</button>
+            <button type="button" class="btn compact" data-testid="power-cable-short" @click="onPowerCorrect('CABLE_SHORT', selectedPowerPoint.id)">线够不到（需先选座）</button>
+            <button v-if="selectedPowerPoint.correction" type="button" class="btn compact" data-testid="power-undo-point" @click="onUndoCorrection(selectedPowerPoint.id)">撤销本轮纠正</button>
           </div>
         </section>
 
@@ -1388,7 +1944,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
               :key="option.id"
               type="button"
               class="btn compact"
-              :class="{ primary: ['allow_cross_region', 'allow_split', 'adopt_split', 'allow_non_adjacent'].includes(option.id) }"
+              :class="{ primary: ['allow_cross_region', 'allow_split', 'adopt_split', 'allow_non_adjacent', 'allow_power_position'].includes(option.id) }"
               :data-option="option.id"
               @click="onAnswerQuestion(option.id)"
             >{{ option.label }}</button>
@@ -1396,19 +1952,90 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
         </div>
 
         <p v-if="actionError" class="error-text task-error" role="alert" data-testid="action-error">{{ actionError }}</p>
+        <p v-if="agentView.clarification" class="error-text task-error" role="status" data-testid="agent-clarification">{{ agentView.clarification }}</p>
 
-        <div v-if="agentView.state === 'COMPARING' && agentView.comparison" class="plan-cards" data-testid="comparison-cards">
-          <div class="plan-cards-head"><p class="eyebrow">方案对比</p></div>
+        <section v-if="agentView.memoryProposal" class="v41-card memory-proposal" data-testid="memory-proposal">
+          <h4>是否记住这些偏好？</h4>
+          <p class="muted small">{{ agentView.memoryProposal.reason }}</p>
+          <ul class="v41-list"><li v-for="change in agentView.memoryProposal.changes" :key="change">{{ change }}</li></ul>
+          <div class="v41-actions">
+            <button type="button" class="btn primary compact" data-testid="confirm-memory" @click="onConfirmMemoryProposal">确认记住</button>
+            <button type="button" class="btn compact" data-testid="reject-memory" @click="onRejectMemoryProposal">仅本次，不记住</button>
+          </div>
+        </section>
+
+        <section v-if="whatIfActive && agentView.whatIf" ref="previewPanel" tabindex="-1" aria-label="试算预览" class="v41-card whatif-card" data-testid="whatif-card" aria-live="polite">
+          <div class="v41-card-head">
+            <div><p class="eyebrow">试算预览 · 不改当前任务</p><h4>{{ agentView.whatIf.label }}</h4></div>
+            <button type="button" class="link-btn" data-testid="close-whatif" @click="onCloseWhatIf">关闭预览</button>
+          </div>
+          <p v-if="agentView.whatIf.comparison || !whatIfPlanList.length" class="whatif-summary">
+            <b>{{ agentView.whatIf.explanation }}</b> {{ agentView.whatIf.summary }}
+          </p>
+          <div v-if="whatIfPlanList.length" class="whatif-plans">
+            <div v-for="(plan, index) in whatIfPlanList" :key="plan.signature + '-' + index" class="whatif-plan">
+              <b>{{ whatIfPlanList.length > 1 ? String.fromCharCode(65 + index) + ' · ' : '' }}{{ planShape(plan) }}</b>
+              <span>{{ planLocation(plan) }}</span>
+              <span v-if="plan.powerRequired > 0">{{ plan.powerNote }}</span>
+            </div>
+          </div>
+          <details class="preview-evidence">
+            <summary>条件变化与依据</summary>
+            <p>{{ agentView.whatIf.baseline }}</p>
+            <ul>
+              <li v-for="change in agentView.whatIf.changes" :key="change">{{ change }}</li>
+            </ul>
+            <p v-if="!agentView.whatIf.comparison && whatIfPlanList.length">{{ agentView.whatIf.summary }}</p>
+            <ul v-if="agentView.whatIf.reasons.length">
+              <li v-for="(reason, index) in agentView.whatIf.reasons" :key="index">{{ reason }}</li>
+            </ul>
+          </details>
+          <div class="v41-actions">
+            <button v-if="agentView.whatIf.adoptable" type="button" class="btn primary compact" data-testid="adopt-whatif" @click="onAdoptWhatIf">{{ agentView.whatIf.adoptLabel }}</button>
+            <button v-if="!agentView.whatIf.conditionsPatch.preferences?.allowCrossRegion" type="button" class="btn compact" data-testid="apply-whatif" @click="onUseWhatIf">只改条件</button>
+            <button type="button" class="btn ghost compact" data-testid="discard-whatif" @click="onCloseWhatIf">先不改</button>
+          </div>
+        </section>
+
+        <section v-if="reseatProposal || repairProposal || agentView.proposals.clarification" class="v41-card proposal-card" data-testid="proposals">
+          <p class="eyebrow">待你分别确认 · 未确认前不执行</p>
+          <div v-if="reseatProposal" class="proposal-item" data-testid="reseat-proposal">
+            <h4>换座提案</h4>
+            <p>{{ reseatProposal.description }}</p>
+            <p v-if="reseatProposal.plan" class="proposal-plan">
+              {{ reseatProposal.plan.regionText }} · {{ reseatProposal.plan.segmentCount > 1 ? `分 ${reseatProposal.plan.segmentCount} 段` : '同排连续' }} · {{ reseatProposal.plan.cellCount }} 席<span v-if="reseatProposal.powerNote"> · {{ reseatProposal.powerNote }}</span>
+            </p>
+            <p v-if="reseatProposal.invalidReason" class="error-text">{{ reseatProposal.invalidReason }}</p>
+            <div class="v41-actions">
+              <button type="button" class="btn primary compact" data-testid="accept-reseat" :disabled="Boolean(reseatProposal.invalidReason) || !reseatProposal.plan" @click="onAcceptReseatProposal">同意并采用换座</button>
+              <button type="button" class="btn compact" data-testid="dismiss-reseat" @click="onDismissReseatProposal">不需要换座</button>
+            </div>
+          </div>
+          <div v-if="repairProposal" class="proposal-item" data-testid="repair-proposal">
+            <h4>{{ repairProposal.type === 'FACILITY' ? '设施报修草稿' : '原座报修草稿' }}</h4>
+            <p><b>{{ repairProposal.type === 'FACILITY' ? '周边设施' : '座位损坏' }}</b> · {{ repairProposal.description }}</p>
+            <p class="proposal-note">{{ repairProposal.note }}</p>
+            <p v-if="repairProposal.referenceLabel" class="muted small">定位参照：{{ repairProposal.referenceLabel }}</p>
+            <p v-if="repairProposal.submitted" class="ok-note" data-testid="repair-proposal-submitted">{{ repairProposal.receiptTicketNo ? `已收到回执：${repairProposal.receiptTicketNo}` : '已发送、结果待核实' }}</p>
+            <div class="v41-actions">
+              <button v-if="canConfirmReference" type="button" class="btn compact" data-testid="confirm-reference" @click="onConfirmReference">用当前选座定位</button>
+              <button type="button" class="btn primary compact" data-testid="open-repair-proposal" :disabled="repairProposal.requiresReference" @click="openRepairProposalSheet">{{ repairProposal.submitted ? '查看上报记录' : '查看 / 确认并上报' }}</button>
+              <button type="button" class="btn compact" data-testid="dismiss-repair" @click="onDismissRepairProposal">{{ repairProposal.submitted ? '收起记录' : '暂不报修' }}</button>
+            </div>
+          </div>
+          <p v-if="agentView.proposals.clarification" class="error-text">{{ agentView.proposals.clarification }}</p>
+        </section>
+
+        <div v-if="agentView.state === 'COMPARING' && agentView.comparison" v-show="!whatIfActive" class="plan-cards" aria-live="polite" data-testid="comparison-cards">
+          <div class="plan-cards-head"><p class="eyebrow">{{ agentView.comparison.kind === 'region_vs_connect' ? `坐在${objective.regionLabel}，还是坐在一起？` : '方案对比' }}</p></div>
           <article v-for="plan in comparisonPlans" :key="plan.signature" class="plan-card" :class="'tone-' + plan.role.toLowerCase()" :data-plan-role="plan.role">
-            <button type="button" class="plan-card-head" :aria-label="`${planRoleTitle(plan)}：点击在地图定位`" @click="onFocusPlan(plan)">
-              <span class="plan-badge">{{ planRoleBadge(plan) }}</span>
-              <span class="plan-title"><b>{{ planRoleTitle(plan) }} · {{ plan.regionText }}</b><small>{{ planKindText(plan) }}</small></span>
-              <span class="locate-hint">定位</span>
+            <button type="button" class="plan-card-head" :aria-label="`${planRoleTitle(plan)}，${planShape(plan)}，${planLocation(plan)}，在地图定位`" @click="onFocusPlan(plan)">
+              <span class="plan-badge">{{ planRoleTitle(plan) }}</span>
+              <span class="plan-title"><b>{{ planShape(plan) }}</b><span>{{ planLocation(plan) }}</span></span>
+              <span class="locate-hint"><Glyph name="Aim" :size="16" />定位</span>
             </button>
             <div class="plan-facts">
-              <span class="fact-pill">{{ plan.cellCount }} 席</span>
-              <span class="fact-pill">{{ plan.regionMatches ? '偏好区域内' : '偏好区域外' }}</span>
-              <span class="fact-text">{{ plan.neighborSummary }}</span>
+              <span v-if="plan.powerRequired > 0" class="fact-text power-fact" data-testid="plan-power-note">{{ plan.powerNote }}</span>
               <span class="fact-tradeoff">{{ planTradeoff(plan) }}</span>
             </div>
             <div class="plan-actions">
@@ -1425,8 +2052,8 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
           </div>
         </div>
 
-        <div v-if="resultPlans.length > 0" class="plan-cards" data-testid="result-plans">
-          <div class="plan-cards-head"><p class="eyebrow">当前方案</p></div>
+        <div v-if="resultPlans.length > 0" v-show="!whatIfActive" class="plan-cards" aria-live="polite" data-testid="result-plans">
+          <div class="plan-cards-head"><p class="eyebrow">{{ agentView.adopted ? '已选方案' : '推荐座位' }}</p></div>
           <article
             v-for="plan in resultPlans"
             :key="plan.signature"
@@ -1434,16 +2061,16 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             :class="'tone-' + (plan.role === 'BACKUP' ? 'backup' : plan.role === 'ADOPTED' || plan.status === 'accepted' ? 'adopted' : plan.status === 'pending' || plan.role === 'PENDING' ? 'pending' : 'primary')"
             :data-plan-role="plan.role"
           >
-            <button type="button" class="plan-card-head" :aria-label="`${planRoleTitle(plan)}：点击在地图定位`" @click="onFocusPlan(plan)">
-              <span class="plan-badge">{{ planRoleBadge(plan) }}</span>
-              <span class="plan-title"><b>{{ planRoleTitle(plan) }} · {{ plan.regionText }}</b><small>{{ planKindText(plan) }}</small></span>
-              <span class="locate-hint">定位</span>
+            <button type="button" class="plan-card-head" :aria-label="`${planRoleTitle(plan)}，${planShape(plan)}，${planLocation(plan)}，在地图定位`" @click="onFocusPlan(plan)">
+              <span class="plan-badge">{{ planRoleTitle(plan) }}</span>
+              <span class="plan-title"><b>{{ planShape(plan) }}</b><span>{{ planLocation(plan) }}</span></span>
+              <span class="locate-hint"><Glyph name="Aim" :size="16" />定位</span>
             </button>
             <div class="plan-facts">
-              <span class="fact-pill">{{ plan.cellCount }} 席 · {{ planShapeText(plan) }}</span>
               <span v-if="!plan.regionMatches && objective.region !== 'ANY'" class="warn-chip">区域外</span>
               <span v-if="plan.overlap > 0" class="fact-pill">保留原方案 {{ plan.overlap }} 席</span>
-              <span class="fact-text">{{ plan.neighborSummary }}</span>
+              <span v-if="plan.cellCount === 1 && objective.neighborBothEmpty" class="fact-text">{{ plan.neighborSummary }}</span>
+              <span v-if="plan.powerRequired > 0" class="fact-text power-fact" data-testid="plan-power-note">{{ plan.powerNote }}</span>
             </div>
             <div class="plan-actions">
               <template v-if="plan.role === 'BACKUP'">
@@ -1462,7 +2089,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
           </article>
         </div>
 
-        <div class="result-card" :class="'tone-' + agentView.stateTone" aria-live="polite">
+        <div v-if="!resultPlans.length && !comparisonPlans.length" class="result-card" :class="'tone-' + agentView.stateTone" aria-live="polite">
           <div class="result-top">
             <span class="result-kicker">{{ resultKicker }}</span>
             <span v-if="agentView.primary" class="kind-chip" :class="{ pending: agentView.primary.status === 'pending' || agentView.primary.role === 'PENDING' }">
@@ -1470,10 +2097,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             </span>
           </div>
           <h3 data-testid="explanation-title">{{ agentView.explanation.title }}</h3>
-          <p class="result-summary">{{ agentView.explanation.summary }}</p>
-          <ul v-if="agentView.explanation.reasons.length" class="reasons">
-            <li v-for="(reason, index) in agentView.explanation.reasons" :key="index">{{ reason }}</li>
-          </ul>
+          <GuideExplanation :explanation="agentView.explanation" />
           <div v-if="agentView.state === 'SEATED'" class="result-actions">
             <button type="button" class="btn primary compact" @click="onRequestReseat(1)">有 1 人要换座</button>
             <button type="button" class="btn compact" @click="onRestartTask">开始新任务</button>
@@ -1484,37 +2108,56 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
           </div>
         </div>
 
+        <details class="decision-box" data-testid="decision-log">
+          <summary>
+            <span><Glyph name="DataAnalysis" :size="14" />这次为什么这样选</span>
+            <small>{{ agentView.decisionLog.length }} 条可核对记录</small>
+          </summary>
+          <div v-if="resultPlans.length || comparisonPlans.length" class="recommendation-reasons">
+            <h3 data-testid="explanation-title">{{ agentView.explanation.title }}</h3>
+            <GuideExplanation :explanation="agentView.explanation" />
+          </div>
+          <p v-if="objective.powerMode !== 'off'" class="power-note" data-testid="power-note">{{ powerView.note }}</p>
+          <ol class="decision-list">
+            <li v-for="entry in decisionLogShown" :key="entry.id" :class="'decision-' + entry.outcome">
+              <span class="decision-label">{{ entry.label }}</span>
+              <div class="decision-text"><b>{{ entry.title }}</b><p>{{ entry.detail }}</p></div>
+            </li>
+            <li v-if="!agentView.decisionLog.length" class="muted small">暂无决策记录</li>
+          </ol>
+          <div v-if="agentView.trace.length" class="trace-box">
+            <div class="trace-head">
+              <h3><Glyph name="DataAnalysis" :size="14" />决策轨迹</h3>
+              <button v-if="agentView.trace.length > 2" type="button" class="link-btn" @click="traceExpanded = !traceExpanded">
+                {{ traceExpanded ? '收起' : `全部 ${agentView.trace.length} 条` }}
+              </button>
+            </div>
+            <ol class="trace-list">
+              <li v-for="entry in traceShown" :key="entry.id" :class="'trace-' + entry.tone">
+                <span class="phase-tag" :class="'phase-' + entry.phase">{{ phaseLabel(entry.phase) }}</span>
+                <div class="trace-text"><b>{{ entry.title }}</b><p>{{ entry.detail }}</p></div>
+                <time :datetime="entry.at">{{ traceTime(entry.at) }}</time>
+              </li>
+            </ol>
+          </div>
+        </details>
+
         <details class="memory-box">
           <summary>
             <span><Glyph name="CollectionTag" :size="14" />偏好记忆</span>
-            <small>{{ agentView.memory.remember ? '已记住 · 仅本机' : '仅本次会话' }}</small>
+            <small>{{ agentView.memory.remember ? '已记住 · 仅当前页面' : '仅本次会话' }}</small>
           </summary>
           <div class="memory-body">
             <label class="remember-row">
               <input type="checkbox" :checked="agentView.memory.remember" data-testid="remember-toggle" @change="onToggleRemember" />
-              <span>记住偏好（仅本机，不含身份）</span>
+              <span>记住偏好（离开本页即清除）</span>
             </label>
             <button type="button" class="link-btn" data-testid="reset-memory" @click="onResetMemory">清除记忆</button>
           </div>
         </details>
 
-        <div v-if="agentView.trace.length" class="trace-box">
-          <div class="trace-head">
-            <h3><Glyph name="DataAnalysis" :size="14" />决策轨迹</h3>
-            <button v-if="agentView.trace.length > 2" type="button" class="link-btn" @click="traceExpanded = !traceExpanded">
-              {{ traceExpanded ? '收起' : `全部 ${agentView.trace.length} 条` }}
-            </button>
-          </div>
-          <ol class="trace-list">
-            <li v-for="entry in traceShown" :key="entry.id" :class="'trace-' + entry.tone">
-              <span class="phase-tag" :class="'phase-' + entry.phase">{{ phaseLabel(entry.phase) }}</span>
-              <div class="trace-text"><b>{{ entry.title }}</b><p>{{ entry.detail }}</p></div>
-              <time :datetime="entry.at">{{ traceTime(entry.at) }}</time>
-            </li>
-          </ol>
-        </div>
-
         <div class="drawer-foot">
+          <button v-if="agentView.canUndoPreference" type="button" class="link-btn" data-testid="undo-preference" @click="onUndoPreference">{{ agentView.undoPreferenceLabel || '撤回最近一次偏好修改' }}</button>
           <button v-if="!['ENDED', 'SEATED'].includes(agentView.state)" type="button" class="link-btn subtle" data-testid="cancel-task" @click="onCancelTask">结束本次选座引导</button>
         </div>
       </div>
@@ -1536,6 +2179,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
         :history-only="!repairView.hasActiveTask"
         :model-configured="modelStatus.configured"
         :model-enabled="modelEnabled"
+        :location-note="repairLocationNote"
         @toggle-model="onToggleModel"
         @close="repairOpen = false"
         @input-text="onRepairInput"
@@ -1735,7 +2379,6 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
 .plan-card.tone-pending .plan-badge{background:#fdf2df;color:#855310}
 .plan-title{display:grid;gap:1px;min-width:0;margin-right:auto}
 .plan-title b{font-size:13px;line-height:1.35}
-.plan-title small{font-size:11px;color:var(--muted)}
 .locate-hint{font-size:11px;color:#447a6c;flex:0 0 auto}
 .plan-facts{display:flex;flex-wrap:wrap;align-items:center;gap:5px 7px;font-size:11px;color:#5c746d}
 .fact-pill{background:#f0f5f3;padding:3px 7px;border-radius:6px;color:#3d5b54;font-weight:500}
@@ -1755,8 +2398,6 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
 .kind-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:#07654f}
 .kind-chip.pending{color:#8a5310}
 .result-card h3{margin:0;font-size:15px;line-height:1.4}
-.result-summary{margin:0;font-size:12.5px;color:#48625b}
-.reasons{margin:0;padding-left:17px;display:grid;gap:3px;font-size:12px;color:#48625b}
 .result-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
 .memory-box{overflow:hidden}
 .memory-box summary{
@@ -1802,4 +2443,87 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
   .btn.compact{padding:8px 12px;font-size:13px}
   .kind-toggles{grid-template-columns:1fr}
 }
+
+/* V4.1 插座、试算、分项确认与决策记录 */
+.power-controls {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.power-controls .toggle-btn {flex:1 1 auto;min-height:44px}
+.power-point-list {display:flex;flex-wrap:wrap;gap:6px}
+.point-chip {min-height:44px;padding:6px 10px;border-radius:9px;border:1px solid #d7e5e0;background:#fff;color:#47625b;font-size:11.5px;font-weight:600}
+.point-chip.chosen {border-color:#0b6d5a;background:#e9f7f2;color:#075c49}
+.point-chip.off {border-style:dashed;color:#8a6a45;background:#faf6f0}
+.power-side-row {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.power-side-row button {min-height:44px;border-radius:9px;border:1px solid #dbe7e3;background:#fff;color:#556a65;font-size:12px;font-weight:600}
+.power-side-row button.chosen {border-color:#0b6d5a;background:#e9f7f2;color:#075c49}
+.power-side-row button:disabled {opacity:.55}
+.power-count-field input,.power-count-field .btn {min-height:44px}
+.power-note {font-size:11px;line-height:1.5;color:#5d706d}
+.power-fact {color:#0b5b4b;font-weight:600}
+.correction-strip {display:flex;flex-wrap:wrap;gap:5px;padding:5px 7px;border-radius:8px;background:#fff8ed;border:1px solid #edd0a4;font-size:11px;color:#7d440b}
+.correction-chip {display:inline-flex;align-items:center;gap:4px}
+.correction-chip .link-btn {min-height:44px;color:#9a4a08;font-size:11px}
+.seat-power-relation {margin:6px 0 0;font-size:11.5px;color:#3a6274;line-height:1.5}
+.seat-explain {margin-top:8px;padding:10px;border-radius:12px;border:1px solid #cfe1ea;background:#f8fcff;display:grid;gap:6px}
+.explain-head {display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.seat-explain h4 {font-size:13px;color:#173f57}
+.explain-conclusion {font-size:12.5px;font-weight:600;color:#173f57;line-height:1.5}
+.explain-checks {margin:0;padding:0;list-style:none;display:grid;gap:4px}
+.explain-checks li {display:grid;gap:1px;padding:5px 7px;border-radius:8px;background:#fff;border:1px solid #e1ecf2;font-size:11.5px;line-height:1.45}
+.explain-checks b {color:#2d556a;font-size:11.5px}
+.explain-checks span {color:#54707c}
+.explain-checks li.check-block {border-color:#efcfc4;background:#fff8f5}
+.explain-checks li.check-block b {color:#963f2b}
+.explain-checks li.check-warn {border-color:#efdab8;background:#fffbf3}
+.explain-suggestion {display:grid;gap:5px;padding:7px;border-radius:9px;background:#eef8f4;border:1px solid #c5e3d6;font-size:11.5px;color:#255a4c;line-height:1.45}
+.explain-suggestion .btn {justify-self:start;min-height:44px}
+.point-detail {margin-top:8px;padding:10px;border-radius:12px;border:1px solid #d6e4ee;background:#f7fbff;display:grid;gap:6px}
+.point-head {display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.point-head h4 {font-size:13.5px;color:#173f57}
+.point-head .link-btn,.explain-head .link-btn {min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+.point-badges {display:flex;flex-wrap:wrap;gap:5px}
+.point-source {font-size:11.5px;line-height:1.5;color:#4f687a}
+.point-nearby {font-size:11.5px;color:#284b60}
+.point-nearby ul {margin:4px 0 0;padding:0;list-style:none;display:grid;gap:3px}
+.point-nearby li {padding:3px 6px;border-radius:7px;background:#fff;border:1px solid #e2edf4;color:#4c6473}
+.point-nearby li.eligible {border-color:#bfe3d4;color:#145b4d}
+.point-actions {display:flex;flex-wrap:wrap;gap:6px}
+.point-actions .btn {min-height:44px;font-size:11.5px;padding:6px 10px}
+.v41-card {display:grid;gap:6px;padding:10px 11px;border-radius:12px;border:1px solid #cbdcef;background:linear-gradient(165deg,#ffffff 0%,#f2f8fd 100%)}
+.proposal-card {border-color:#e5cfa8;background:linear-gradient(165deg,#fffdf9 0%,#fff7ea 100%)}
+.memory-proposal {border-color:#cfe3d9;background:#f5fbf8}
+.v41-card h4 {font-size:13px;color:#1f4a3f;line-height:1.4}
+.v41-card-head {display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.v41-list {margin:0;padding-left:16px;display:grid;gap:2px;font-size:11.5px;color:#43615b;line-height:1.5}
+.whatif-summary {font-size:12px;line-height:1.5;color:#284a43}
+.whatif-plans {display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:5px}
+.whatif-plan {padding:6px 7px;border-radius:8px;background:#fff;border:1px solid #d5e4ef;display:grid;gap:2px}
+.whatif-plan b {font-size:11px;color:#254b64}
+.whatif-plan small {font-size:10.5px;color:#5d777f;line-height:1.4}
+.v41-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.v41-actions .btn {min-height:44px;font-size:11.5px}
+.proposal-item {display:grid;gap:4px;padding-top:5px;border-top:1px dashed #e6d7bd}
+.proposal-item:first-of-type {border-top:0;padding-top:0}
+.proposal-item p {font-size:11.5px;line-height:1.5;color:#3f544f}
+.proposal-plan {padding:5px 7px;border-radius:8px;background:#ffffffb8;border:1px solid #e4d5bc;font-weight:600}
+.proposal-note {font-size:11px !important;color:#6a593d !important}
+.decision-box {padding:8px 10px;border-radius:11px;border:1px solid #e1ebe8;background:#f8fbfa}
+.decision-box summary {display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;cursor:pointer;font-size:12px;font-weight:650;color:#3c5c55;list-style:none}
+.decision-box summary span {display:inline-flex;align-items:center;gap:5px}
+.decision-box summary small {font-weight:400;color:#728681;font-size:10.5px}
+.decision-list {margin:4px 0 0;padding:0;list-style:none;display:grid;gap:4px}
+.decision-list li {display:grid;grid-template-columns:auto 1fr;gap:5px 7px;align-items:start;padding:5px 6px;border-radius:8px;background:#fff;border:1px solid #e4eeeb}
+.decision-label {display:inline-flex;align-items:center;padding:2px 6px;border-radius:6px;background:#edf4f1;color:#375c54;font-size:10px;font-weight:700;white-space:nowrap}
+.decision-adopted .decision-label {background:#dff5ea;color:#06604b}
+.decision-temp .decision-label {background:#eaf1fb;color:#2b5a8c}
+.decision-rejected .decision-label {background:#fdeae4;color:#963a27}
+.decision-receipt .decision-label {background:#e6f6ee;color:#076048}
+.decision-sent_unverified .decision-label {background:#fff1db;color:#8a4b09}
+.decision-text b {display:block;font-size:11px;color:#294b44}
+.decision-text p {margin:1px 0 0;font-size:10.5px;color:#657c76;line-height:1.4;overflow-wrap:anywhere}
+.drawer-foot .link-btn {min-height:44px}
+@media (max-width:640px) {
+  .v41-actions .btn,.point-actions .btn {flex:1 1 45%}
+  .decision-list li {grid-template-columns:1fr}
+}
 </style>
+
+<style scoped src="./guidePanel.css"></style>

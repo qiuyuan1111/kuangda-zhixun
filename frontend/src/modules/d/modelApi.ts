@@ -1,5 +1,5 @@
 import { apiGet, apiPost } from '@/api/client'
-import type { GuideStructuredPreferencePatch } from './agent/v3/types'
+import type { GuidePowerPatch, GuideStructuredPreferencePatch } from './agent/v3/types'
 import type { IssueUnderstanding } from './repair/types'
 
 export interface ModelStatusData {
@@ -18,6 +18,7 @@ export interface ModelPreferenceSuggestion {
   seatedCount?: number
   gap?: number
   reseatCount?: number
+  power?: GuidePowerPatch
   patch: GuideStructuredPreferencePatch
   clarification: string | null
 }
