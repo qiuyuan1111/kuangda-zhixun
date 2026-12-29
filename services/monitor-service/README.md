@@ -205,3 +205,19 @@ python -m monitor.remote \
 ```
 
 服务器端部署脚本与协议源码保存在 [`remote_server/`](./remote_server/README.md)；不得提交模型、视频、私钥、密码或服务器私有凭据。
+
+## E 健康巡检（FR-E-009）
+
+`GET /api/v1/monitor/health/rooms` 返回授权范围内所有启用机位，追加 `?roomId=B3-B101` 可限定教室。该接口直接读取监测库，不调用 A、视频流或模型。空数组代表没有匹配机位，不能据此关闭已有告警。本机运维探针 `/health` 保持原用途。
+
+在 `B_QUERY_POLICY` 的 `clients` 下给 E 的实际服务 clientId 增加独立的 `health` 映射。以下为示例，部署时保留原有 history 工单授权，按实际教室和服务端签发的 scope 配置。没有配置时默认拒绝。
+
+```json
+{"governance-service":{"principal":"SERVICE_E","health":{"B3-B101":"monitor.health.read","B3-B102":"monitor.health.read"}}}
+```
+
+使用 B 的服务 audience 和 SERVICE 令牌。缺少或无效令牌返回 401，非 E、缺少 scope 或指定未授权教室返回 403。批量请求仅返回令牌 scope 与配置匹配的教室。重复参数、空教室号或额外参数返回 400。
+
+每台机位读取最新 LIVE 或 SIMULATED 会话。无运行会话为 IDLE，等待首帧为 STARTING，有观测为 OK。PAUSED、STREAM_LOST、INFERENCE_FAILED、STALE 对应暂停、断流、推理失败和停更。超过 90 秒未更新时也会推算 STALE。RECOVERED 表示收到恢复信号、仍在等待新帧。OK 仅表示采样更新，座位是否可用仍以原查询为准。
+
+建议 E 每 5 秒批量轮询，按 `roomId:cameraId` 与 `monitor.invalid` 共用范围。用 reason 和 occurredAt 关联故障，recoveredAt 关联恢复。同一故障持续期间避免重复告警。恢复后的 OK 可能携带上一条故障及其恢复时刻。仅由超时推算的停更若未收到故障事件，后续以新观测越过停更时刻判断恢复。10 秒目标从故障判定时刻起计算，需与 E 实测。
