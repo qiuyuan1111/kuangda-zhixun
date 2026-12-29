@@ -16,6 +16,8 @@ export interface ModelTestData {
 export interface ModelPreferenceSuggestion {
   groupSize?: number
   seatedCount?: number
+  gap?: number
+  reseatCount?: number
   patch: GuideStructuredPreferencePatch
   clarification: string | null
 }

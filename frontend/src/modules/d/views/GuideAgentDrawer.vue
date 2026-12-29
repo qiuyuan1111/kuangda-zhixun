@@ -84,6 +84,7 @@ function syncAgent() {
 
 const modelEnabled = ref(false)
 const modelStatus = ref<ModelStatusData>({ configured: false, reason: 'MISSING' })
+let modelEndpointMissing = false
 const modelTesting = ref(false)
 const modelTestNotice = ref('')
 const modelTestError = ref('')
@@ -109,10 +110,15 @@ function cancelPreferenceModel(): void {
 }
 
 async function refreshModelStatus(): Promise<void> {
+  if (modelEndpointMissing) return
   try {
     const { data } = await fetchModelStatus()
+    modelEndpointMissing = false
     modelStatus.value = data
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404, 405].includes(error.status)) {
+      modelEndpointMissing = true
+    }
     modelStatus.value = { configured: false, reason: 'MISSING' }
   }
 }
@@ -533,8 +539,10 @@ function onApplyModelSuggestion(): void {
   const preview = pendingPreference.value
   if (!preview || !preview.canApply) return
   const result = agent.applyPreferenceSuggestion({
-    groupSize: preview.groupSize,
-    seatedCount: preview.seatedCount,
+    ...(preview.suggestedGroupSize !== undefined ? { groupSize: preview.suggestedGroupSize } : {}),
+    ...(preview.suggestedSeatedCount !== undefined ? { seatedCount: preview.suggestedSeatedCount } : {}),
+    ...(preview.gap !== undefined ? { gap: preview.gap } : {}),
+    ...(preview.reseatCount !== undefined ? { reseatCount: preview.reseatCount } : {}),
     patch: preview.patch,
     clarification: preview.clarification,
   })

@@ -518,3 +518,37 @@ describe('复核回归 P1-04 等待后不重复追问相同问题', () => {
     expect(h.agent.getView().primary).toBeNull()
   })
 })
+
+describe('结构化建议：reseatCount 与 gap 统一支持（在线/离线对齐）', () => {
+  it('全员落座后模型建议 reseatCount=1 可按最新快照重开 1 席，超龄则拒绝', () => {
+    const { agent, clock } = makeAgent({ free: G8_FREE })
+    agent.setGroupSize(4, clock.now)
+    expect(agent.finishSeated(clock.now).ok).toBe(true)
+    expect(agent.applyPreferenceSuggestion({ reseatCount: 1, patch: {}, clarification: null }, clock.now).ok).toBe(true)
+    const view = agent.getView()
+    expect(view.state).toBe('ACTIVE')
+    expect(view.objective).toMatchObject({ groupSize: 4, seatedCount: 3, needCount: 1 })
+    expect(view.primary?.cellIds).toHaveLength(1)
+
+    const stale = makeAgent({ free: G8_FREE })
+    stale.agent.setGroupSize(4, stale.clock.now)
+    stale.agent.finishSeated(stale.clock.now)
+    stale.clock.now += 90_001
+    const blocked = stale.agent.applyPreferenceSuggestion({ reseatCount: 1, patch: {}, clarification: null }, stale.clock.now)
+    expect(blocked).toMatchObject({ ok: false, reason: 'STALE_DATA' })
+    expect(stale.agent.getView().state).toBe('SUSPENDED')
+  })
+
+  it('模型建议 gap=2 按当前总人数换算已坐好人数，冲突或越界时拒绝', () => {
+    const { agent, clock } = makeAgent({ free: G8_FREE })
+    agent.setGroupSize(4, clock.now)
+    expect(agent.applyPreferenceSuggestion({ gap: 2, patch: {}, clarification: null }, clock.now).ok).toBe(true)
+    expect(agent.getView().objective).toMatchObject({ groupSize: 4, seatedCount: 2, needCount: 2 })
+    expect(agent.applyPreferenceSuggestion({ gap: 5, patch: {}, clarification: null }, clock.now)).toMatchObject({
+      ok: false, reason: 'SEATED_EXCEEDS_GROUP',
+    })
+    expect(agent.applyPreferenceSuggestion({ reseatCount: 1, gap: 2, patch: {}, clarification: null }, clock.now)).toMatchObject({
+      ok: false, reason: 'CONFLICTING_NUMBERS',
+    })
+  })
+})
