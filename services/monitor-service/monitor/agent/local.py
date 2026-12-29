@@ -36,7 +36,8 @@ command = TypeAdapter(Intent | Start | Stop | ListModels)
 
 
 class Assistant:
-    def __init__(self, survey, evidence, planner):
+    def __init__(self, survey, evidence, planner, *, limit=LIMIT):
+        self.limit = limit
         self.survey = survey
         self.evidence = evidence
         self.review = Reviewer(evidence, survey.channels)
@@ -52,14 +53,14 @@ class Assistant:
 
     def reserve(self):
         # All paid operations share the same single-worker queue and process budget.
-        if self.paid_calls >= LIMIT:
+        if self.paid_calls >= self.limit:
             return False
         self.paid_calls += 1
         return True
 
     def plan(self, intent, channels, frame=None, review=None, *, control=None):
         planner = control.select(intent.action) if control else self.planner
-        if planner.provider == "openai" and not self.reserve():
+        if planner.provider != "rules" and not self.reserve():
             answer = Planner("rules").investigate(channels, frame, review)
             return dict(answer, fallback=True)
         return planner.investigate(channels, frame, review)
@@ -89,9 +90,11 @@ class Assistant:
         if isinstance(intent, (Start, Stop)):
             if isinstance(intent, Start):
                 control.start(intent, self.reserve)
+                if self.limit == 1 and control.active.planner.provider != "rules":
+                    print("Probe verified", intent.provider, self.paid_calls, flush=True)
             else:
                 control.active = None
-            return {"control": control.status(self.paid_calls)}
+            return {"control": control.status(self.paid_calls, self.limit)}
         latest = self.journal.latest()
         channels, changes = effective(self.survey.channels, latest)
         if intent.action == "open":
@@ -99,8 +102,9 @@ class Assistant:
                 "survey": self.inspect(channels, changes),
                 "model": self.survey.model,
                 "indexed": self.survey.created.isoformat(),
-                "modelCatalog": catalog(),
-                "control": (control or Control()).status(self.paid_calls),
+                "modelCatalog": catalog("deepseek"),
+                "openaiCatalog": catalog(),
+                "control": (control or Control()).status(self.paid_calls, self.limit),
             }
         if intent.action == "patrol":
             data = self.inspect(channels, changes, verify=True)
@@ -268,7 +272,7 @@ def local_app(assistant, dist: Path, port: int):
         def perform():
             result = assistant.run(intent, control)
             if "plan" in result:
-                result["control"] = control.status(assistant.paid_calls)
+                result["control"] = control.status(assistant.paid_calls, assistant.limit)
             return result
 
         if intent.action in ("open", "frame"):

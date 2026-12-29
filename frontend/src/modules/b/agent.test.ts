@@ -57,21 +57,21 @@ describe('B 本机监测助手', () => {
         provider: 'openai' as const, model: 'gpt-5.4-mini', apiKey: 'test-only',
         features: {patrol: false, diagnose: true, review: false},
       }
-      expect(await readAgentModels(settings.apiKey)).toEqual([settings.model])
+      expect(await readAgentModels(settings.apiKey, 'openai')).toEqual([settings.model])
       expect((await configureAgent(settings)).running).toBe(true)
-      expect(await readAgentModels()).toEqual([settings.model])
+      expect(await readAgentModels(undefined, 'deepseek')).toEqual([settings.model])
       expect((await configureAgent()).running).toBe(false)
       for (const [url, init] of fetch.mock.calls) {
         expect(url).toBe('/local/b-agent')
         expect(init).toMatchObject({method: 'POST', credentials: 'same-origin', cache: 'no-store'})
       }
       expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
-        {action: 'models', apiKey: settings.apiKey}, {...settings, action: 'start'},
-        {action: 'models'}, {action: 'stop'},
+        {action: 'models', provider: 'openai', apiKey: settings.apiKey}, {...settings, action: 'start'},
+        {action: 'models', provider: 'deepseek'}, {action: 'stop'},
       ])
       storage.getItem.mockReturnValue('STUDENT')
       await expect(configureAgent(settings)).rejects.toThrow('管理员')
-      await expect(readAgentModels()).rejects.toThrow('管理员')
+      await expect(readAgentModels(undefined, 'deepseek')).rejects.toThrow('管理员')
       expect(fetch).toHaveBeenCalledTimes(4)
       expect(storage.setItem).not.toHaveBeenCalled()
     } finally {

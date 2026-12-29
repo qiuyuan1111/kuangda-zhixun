@@ -5,19 +5,21 @@ import {
   type Control, type ModelCatalog, type Switches,
 } from '../agent'
 
-const props = defineProps<{ current: Control; catalog: ModelCatalog }>()
+const props = defineProps<{ current: Control; catalog: ModelCatalog; openaiCatalog: ModelCatalog }>()
 const emit = defineEmits<{ close: []; applied: [control: Control] }>()
 const initial = props.current
-const { catalog } = props
-const selected = ref(initial.model || catalog.default)
+const provider = ref<'openai' | 'deepseek'>(initial.provider === 'openai' ? 'openai' : 'deepseek')
+const isOpenAI = computed(() => provider.value === 'openai')
+const canReuse = computed(() => initial.hasKey && initial.provider === provider.value)
+const catalog = computed(() => isOpenAI.value ? props.openaiCatalog : props.catalog)
+const selected = ref(initial.model || catalog.value.default)
 const custom = ref('')
 const model = computed(() => selected.value || custom.value.trim())
 const visible = ref<string[] | null>(null)
-const groups = computed(() => modelChoices(catalog, visible.value))
+const groups = computed(() => modelChoices(catalog.value, visible.value))
 const outsideList = computed(() => !!selected.value && !groups.value.some(g => g.ids.includes(selected.value)))
-const retired = computed(() => catalog.retired.includes(model.value))
-const shutdownDates = new Map(Object.entries(catalog.shutdown))
-const shutdown = computed(() => shutdownDates.get(model.value))
+const retired = computed(() => catalog.value.retired.includes(model.value))
+const shutdown = computed(() => new Map(Object.entries(catalog.value.shutdown)).get(model.value))
 const missing = computed(() => visible.value !== null && !visible.value.includes(model.value))
 const features = ref<Switches>(initial.running ? {...initial.features} : {patrol:true, diagnose:true, review:true})
 const keyField = ref<HTMLInputElement>()
@@ -34,6 +36,11 @@ function clearKey() {
   if (keyField.value) keyField.value.value = ''
   changedKey()
 }
+watch(provider, () => {
+  clearKey()
+  custom.value = ''
+  selected.value = catalog.value.default
+}, { flush: 'sync' })
 watch(enabledCount, count => { if (!count) clearKey() })
 function close() {
   if (loading.value) return
@@ -42,8 +49,8 @@ function close() {
 }
 function readKey() {
   const value = keyField.value?.value.trim() || undefined
-  if ((value && !/^sk-[A-Za-z0-9_-]{8,2045}$/.test(value)) || (!value && !initial.hasKey)) {
-    error.value = '请填写以 sk- 开头的 OpenAI API Key。'
+  if ((value && !/^sk-[A-Za-z0-9_-]{8,2045}$/.test(value)) || (!value && !canReuse.value)) {
+    error.value = '请填写以 sk- 开头的 API Key。'
     keyField.value?.focus()
   }
   return value
@@ -58,7 +65,7 @@ async function refreshModels() {
   if (error.value) return
   loading.value = 'models'
   try {
-    visible.value = await readAgentModels(apiKey)
+    visible.value = await readAgentModels(apiKey, provider.value)
   } catch (e) {
     showFailure(e)
   } finally {
@@ -78,7 +85,7 @@ async function launch() {
   loading.value = 'start'
   try {
     const update = await configureAgent({
-      provider: 'openai', features: {...features.value}, model: enabledCount.value ? model.value : '',
+      provider: provider.value, features: {...features.value}, model: enabledCount.value ? model.value : '',
       ...(apiKey ? {apiKey} : {}),
     })
     emit('applied', update)
@@ -95,25 +102,32 @@ async function launch() {
     :close-on-click-modal="false" :close-on-press-escape="!loading" :show-close="!loading" @close="close">
     <form class="settings" autocomplete="off" @submit.prevent="launch">
       <fieldset v-if="enabledCount" :disabled="!!loading">
-        <div class="row">
-          <label for="agent-key">OpenAI API Key</label>
-          <a href="https://platform.openai.com/settings/organization/billing/credit-grants"
+        <label for="agent-provider">模型服务</label>
+        <select id="agent-provider" v-model="provider">
+          <option value="deepseek">DeepSeek</option>
+          <option value="openai">OpenAI</option>
+        </select>
+        <div class="row model">
+          <label for="agent-key">{{ isOpenAI ? 'OpenAI' : 'DeepSeek' }} API Key</label>
+          <a v-if="isOpenAI" href="https://platform.openai.com/settings/organization/billing/credit-grants"
             target="_blank" rel="noreferrer">查看赠额和有效期 ↗</a>
+          <a v-else href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">管理密钥 ↗</a>
         </div>
         <div class="key-row">
           <input id="agent-key" ref="keyField" type="password" maxlength="2048" autocomplete="new-password"
             spellcheck="false" @input="changedKey"
-            :placeholder="initial.hasKey ? '留空沿用当前会话密钥' : 'sk-…'" />
+            :placeholder="canReuse ? '留空沿用当前会话密钥' : 'sk-…'" />
           <button type="button" class="btn read" @click="refreshModels">
             {{ loading === 'models' ? '正在读取…' : visible ? '重新读取' : '读取可用模型' }}
           </button>
         </div>
-        <p class="tip" role="status" v-if="visible">当前 Key 可见 {{ visible.length }} 个 GPT 候选。启动时会验证函数调用权限。</p>
-        <p class="tip" v-else>密钥仅在本机会话内使用。读取列表不会调用模型。</p>
+        <p class="tip" role="status" v-if="visible">当前 Key 可见 {{ visible.length }} 个候选模型。启动时会验证函数调用权限。</p>
+        <p class="tip" v-else>密钥仅在助手服务的会话内使用。读取列表不会调用模型。</p>
         <div class="row model">
           <label for="agent-model">模型名称</label>
-          <a href="https://platform.openai.com/settings/organization/limits"
+          <a v-if="isOpenAI" href="https://platform.openai.com/settings/organization/limits"
             target="_blank" rel="noreferrer">模型与限额 ↗</a>
+          <a v-else href="https://api-docs.deepseek.com/quick_start/pricing" target="_blank" rel="noreferrer">模型与价格 ↗</a>
         </div>
         <select id="agent-model" v-model="selected" @change="error=''">
           <option v-if="outsideList" :value="selected">{{ selected }} · {{ missing ? '未列出' : '当前配置' }}</option>
@@ -142,7 +156,7 @@ async function launch() {
           <input type="checkbox" role="switch" :aria-label="item.label" v-model="features[item.id]">
         </label>
       </fieldset>
-      <p class="tip" v-if="enabledCount">启动验证可能产生一次费用。只发送汇总数字，录像和局部图留在本机。</p>
+      <p class="tip" v-if="enabledCount">启动验证会调用一次模型，可能产生费用。服务剩余 {{ initial.remaining }} 次，耗尽后使用规则。录像和局部图不会发送给模型。</p>
       <p class="tip" v-else>录像和局部图留在本机，纠错由管理员确认。</p>
       <div v-if="error" class="failure" role="alert">{{error}}</div>
       <div class="controls">
