@@ -34,6 +34,7 @@ class HistoryGrant(BaseModel):
 class ClientGrant(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     principal: Literal["SERVICE_C", "SERVICE_D", "SERVICE_E"]
+    health: dict[str, str] = Field(default_factory=dict)
     latest: dict[str, str] = Field(default_factory=dict)
     history: list[HistoryGrant] = Field(default_factory=list)
 
@@ -73,7 +74,7 @@ class QueryAccess:
         self.audience = audience
         self.path = path
 
-    def __call__(self, token: str, room: str, window: Window | None) -> str:
+    def _grant(self, token: str) -> tuple[ClientGrant, set[str]]:
         claims = verify_token(self.keys, self.issuer, self.audience, token)
         client = claims.get("clientId")
         if claims.get("tokenType") != "SERVICE" or not isinstance(client, str) or not client.strip():
@@ -90,7 +91,21 @@ class QueryAccess:
         grant = QueryPolicy.read(self.path).clients.get(client)
         if not grant:
             raise Fault(40301)
-        scopes = set(raw)
+        return grant, set(raw)
+
+    def health_rooms(self, token: str, room: str | None) -> tuple[str, ...]:
+        grant, scopes = self._grant(token)
+        if grant.principal != "SERVICE_E":
+            raise Fault(40301)
+        allowed = tuple(
+            r for r, scope in grant.health.items() if scope in scopes and (room is None or r == room)
+        )
+        if not allowed:
+            raise Fault(40301)
+        return allowed
+
+    def __call__(self, token: str, room: str, window: Window | None) -> str:
+        grant, scopes = self._grant(token)
         if window is None:
             allowed = grant.latest.get(room) in scopes
         else:
