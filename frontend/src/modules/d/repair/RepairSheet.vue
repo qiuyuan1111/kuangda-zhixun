@@ -35,6 +35,7 @@ const props = defineProps<{
   historyOnly?: boolean
   modelConfigured?: boolean
   modelEnabled?: boolean
+  locationNote?: string
 }>()
 
 const emit = defineEmits<{
@@ -221,7 +222,8 @@ onBeforeUnmount(() => {
                 <span v-if="avoided" class="badge avoid-badge"><i>避</i>本次主动避开</span>
               </div>
             </div>
-            <RepairMiniMap :seats="seats" :original-key="active.originalSeatKey" />
+            <p v-if="locationNote" class="location-note" data-testid="repair-location-note">{{ locationNote }}</p>
+          <RepairMiniMap :seats="seats" :original-key="active.originalSeatKey" />
             <p v-if="!reportEligible" class="block-note" role="note">
               <Glyph name="Warning" :size="15" />
               <span>
@@ -639,6 +641,7 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   font-size: 17px;
 }
+.location-note {margin: 6px 0; padding: 6px 8px; border-radius: 8px; background: #fff6e8; border: 1px solid #f0d9b6; color: #7d440b; font-size: 12px; line-height: 1.5}
 .origin-badges {
   display: flex;
   flex-wrap: wrap;

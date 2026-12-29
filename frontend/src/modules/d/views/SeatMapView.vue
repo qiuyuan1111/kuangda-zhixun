@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, createIdempotencyKey } from '@/api/client'
 import {
@@ -27,6 +27,7 @@ import {
 import SeatMapSvg from './SeatMapSvg.vue'
 import GuideAgentDrawer from './GuideAgentDrawer.vue'
 import type { MapPlanOverlay } from '../planOverlay'
+import type { PowerPointView } from '../agent/v3'
 import { buildingName, clock, hasLauncher, slotText } from '@/studio/context'
 import Glyph from '@/studio/Glyph.vue'
 import './seatmap.css'
@@ -58,12 +59,38 @@ const terminalMessage = ref('')
 const selectedKey = ref<string | null>(null)
 const feedbackBusy = ref(false)
 const feedbackError = ref('')
+// 普通浏览不启动助手。第一次主动点击才创建，收起后保留本页的草稿和进度。
 const agentOpen = ref(false)
+const agentStarted = ref(false)
+const agentTrigger = ref<HTMLButtonElement | null>(null)
+
+function openAgent() {
+  agentStarted.value = true
+  agentOpen.value = true
+}
+
+function closeAgent() {
+  agentOpen.value = false
+  void nextTick(() => agentTrigger.value?.focus({ preventScroll: true }))
+}
 const drawerRef = ref<InstanceType<typeof GuideAgentDrawer> | null>(null)
-const agentMapState = ref<{ plans: MapPlanOverlay[]; avoided: string[]; seated: string[]; focus: string[] }>({ plans: [], avoided: [], seated: [], focus: [] })
+const agentMapState = ref<{
+  plans: MapPlanOverlay[]
+  avoided: string[]
+  seated: string[]
+  focus: string[]
+  powerPoints: PowerPointView[]
+  powerVisible: boolean
+  selectedPowerPointId: string | null
+  powerSeatKeys: string[]
+}>({ plans: [], avoided: [], seated: [], focus: [], powerPoints: [], powerVisible: false, selectedPowerPointId: null, powerSeatKeys: [] })
 
 function onAgentMapState(value: typeof agentMapState.value) {
   agentMapState.value = value
+}
+
+function onPowerClick(point: PowerPointView) {
+  drawerRef.value?.handlePowerPointClick(point)
 }
 
 let generation = 0
@@ -417,6 +444,8 @@ async function openFeedback() {
 
 watch([roomId, () => route.query.date, () => route.query.slot], () => {
   if (!route.path.startsWith('/rooms/')) return
+  agentOpen.value = false
+  agentStarted.value = false
   date.value = typeof route.query.date === 'string' ? route.query.date : todayInCampus()
   slot.value = typeof route.query.slot === 'string' ? route.query.slot : 'S3'
   startConnection()
@@ -474,9 +503,27 @@ function back() {
     </div>
     <div v-else-if="detail && seats.length" class="room-layout">
       <section class="panel padded map">
-        <div class="split">
+        <div class="map-heading">
           <h2>座位分布 <span class="muted">共 {{ seats.length }} 座</span></h2>
           <span class="availability">可推荐空座 <b>{{ summary.available ?? '—' }}</b></span>
+          <button
+            :aria-expanded="agentOpen"
+            type="button"
+            class="agent-trigger"
+            :class="{ hidden: agentOpen }"
+            data-testid="agent-trigger"
+            aria-haspopup="dialog"
+            ref="agentTrigger"
+            @click="openAgent"
+          >
+            <span class="agent-trigger-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path d="M16 3.5 19.2 12l8.6 3.2-8.6 3.3L16 27l-3.2-8.5L4.2 15.2 12.8 12 16 3.5Z" fill="currentColor" />
+                <circle cx="24.5" cy="7.5" r="2.6" fill="#F4CA7D" />
+              </svg>
+            </span>
+            <span class="agent-trigger-text"><b>智选同行</b><small>选座助手</small></span>
+          </button>
         </div>
         <SeatMapSvg
           :seats="seats"
@@ -486,7 +533,12 @@ function back() {
           :avoided-keys="agentOpen ? agentMapState.avoided : []"
           :seated-keys="agentOpen ? agentMapState.seated : []"
           :focus-keys="agentOpen ? agentMapState.focus : []"
+          :power-points="agentOpen ? agentMapState.powerPoints : []"
+          :power-visible="agentOpen && agentMapState.powerVisible"
+          :selected-power-point-id="agentOpen ? agentMapState.selectedPowerPointId : null"
+          :power-seat-keys="agentOpen ? agentMapState.powerSeatKeys : []"
           @select="selectSeat"
+          @power-click="onPowerClick"
         />
       </section>
       <aside class="stack">
@@ -513,24 +565,8 @@ function back() {
         </section>
       </aside>
     </div>
-    <button
-      v-if="!agentOpen && detail && seats.length"
-      type="button"
-      class="agent-trigger"
-      :class="{ lifted: Boolean(selectedSeat) }"
-      data-testid="agent-trigger"
-      aria-haspopup="dialog"
-      @click="agentOpen = true"
-    >
-      <span class="agent-trigger-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32" fill="none">
-          <path d="M16 3.5 19.2 12l8.6 3.2-8.6 3.3L16 27l-3.2-8.5L4.2 15.2 12.8 12 16 3.5Z" fill="currentColor" />
-          <circle cx="24.5" cy="7.5" r="2.6" fill="#F4CA7D" />
-        </svg>
-      </span>
-      <span class="agent-trigger-text"><b>智选同行</b><small>选座助手</small></span>
-    </button>
     <GuideAgentDrawer
+      v-if="agentStarted"
       ref="drawerRef"
       :open="agentOpen"
       :room-id="roomId"
@@ -542,7 +578,7 @@ function back() {
       :connection="connection"
       :selected-seat="selectedSeat"
       :page-id="pageId"
-      @close="agentOpen = false"
+      @close="closeAgent"
       @map-state="onAgentMapState"
     />
   </div>
@@ -570,8 +606,10 @@ function back() {
 .selection h2, .stack h3 {gap: 9px}
 .stack .el-icon {color: var(--accent)}
 .stack button .el-icon {color: inherit}
+.map-heading {display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px}
+.map-heading .availability {margin-left: auto}
+.agent-trigger.hidden {visibility: hidden}
 .agent-trigger {
-  position: fixed; right: 24px; bottom: 24px; z-index: 30;
   display: inline-flex; align-items: center; gap: 9px;
   min-height: 48px; padding: 8px 15px 8px 9px; border-radius: 999px;
   background: linear-gradient(145deg, #007d66, #005a49); color: #fff;
@@ -586,8 +624,11 @@ function back() {
 .agent-trigger-text b {font-size: 14px; font-weight: 700; letter-spacing: .2px}
 .agent-trigger-text small {font-size: 11px; color: #d9f2ea}
 @media (max-width: 900px) {
-  .agent-trigger {right: 14px; bottom: calc(16px + env(safe-area-inset-bottom))}
-  .agent-trigger.lifted {bottom: calc(86px + env(safe-area-inset-bottom))}
+  .map-heading {column-gap: 7px}
+  .agent-trigger {min-height: 44px; gap: 4px; padding: 5px 9px; box-shadow: 0 3px 8px #0b3b301c}
+  .agent-trigger-mark {width: 20px; height: 20px; background: none}
+  .agent-trigger-text b {display: none}
+  .agent-trigger-text small {font-size: 13px; font-weight: 600; color: white}
   .context .capture {display: flex}
   .room-layout {grid-template-columns: minmax(0, 1fr); gap: 12px}
   aside {grid-template-columns: repeat(2, minmax(0, 1fr))}
@@ -623,6 +664,7 @@ function back() {
   .d-screen > .alert {font-size: 14px; padding: 8px 10px; margin-bottom: 10px}
   .room-layout .map {padding: 10px}
   aside {grid-template-columns: minmax(0, 1fr)}
+  .availability {font-size: 13px; gap: 4px}
   .availability b {font-size: 20px}
   .map h2 span {margin-left: 3px}
 }

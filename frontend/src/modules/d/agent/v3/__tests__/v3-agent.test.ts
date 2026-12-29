@@ -292,8 +292,10 @@ describe('P1 单人个性化选座 T11', () => {
 
     // 开启记忆：保存右侧偏好
     const h = makeAgent()
-    h.agent.setRemember(true, h.clock.now)
     h.agent.applyPreferenceText('只能坐右边')
+    h.agent.requestMemoryReview(h.clock.now)
+    expect(h.agent.getMemory().remember).toBe(false)
+    expect(h.agent.confirmMemoryProposal(h.clock.now).ok).toBe(true)
     h.agent.finishSeated(h.clock.now)
     const saved = h.agent.getMemory()
     expect(saved).toMatchObject({ remember: true, region: 'RIGHT', regionLevel: 'hard' })
@@ -367,8 +369,9 @@ describe('G8 可变人数、分段求解与到场补位', () => {
     expect(blocked.question?.map((item) => item.id)).toEqual(['allow_split', 'wait'])
     expect(h.agent.answerQuestion('allow_split', blocked.revision, h.clock.now).ok).toBe(true)
     blocked = h.agent.getView()
-    expect(blocked.question?.map((item) => item.id)).toEqual(['adopt_split', 'wait'])
-    expect(h.agent.answerQuestion('adopt_split', blocked.revision, h.clock.now).ok).toBe(true)
+    // V4.1：允许分排后同时给出右侧 2+2 与左侧 4 连座取舍。
+    expect(blocked.question?.map((item) => item.id)).toEqual(['choose_a', 'choose_b', 'wait'])
+    expect(h.agent.answerQuestion('choose_a', blocked.comparison?.revision ?? blocked.revision, h.clock.now).ok).toBe(true)
     expect(h.agent.getView().adopted?.cellIds).toEqual(['2-13', '2-14', '3-13', '3-14'])
   })
 
@@ -378,9 +381,9 @@ describe('G8 可变人数、分段求解与到场补位', () => {
     agent.setRegion('RIGHT', 'soft', clock.now)
     agent.updatePreferences({ allowSplit: true }, clock.now)
     const initial = agent.getView()
-    expect(initial.state).toBe('NEGOTIATING')
-    expect(initial.primary?.cellIds).toEqual(['2-13', '2-14', '3-13', '3-14'])
-    expect(agent.answerQuestion('adopt_split', initial.revision, clock.now).ok).toBe(true)
+    expect(initial.state).toBe('COMPARING')
+    expect(initial.comparison?.plans[0]?.cellIds).toEqual(['2-13', '2-14', '3-13', '3-14'])
+    expect(agent.answerQuestion('choose_a', initial.comparison?.revision ?? initial.revision, clock.now).ok).toBe(true)
     expect(agent.getView().adopted?.cellIds).toEqual(['2-13', '2-14', '3-13', '3-14'])
 
     // 三人入座：服务器状态更新为有人；学生确认 3 人已坐好

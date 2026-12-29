@@ -45,6 +45,7 @@ const BINDING_WARNINGS: Record<BindingInvalidReason, string> = {
 }
 
 export interface OpenRepairSeatInput {
+  proposalId?: number
   seatKey: string
   cellId: string
   label: string
@@ -74,6 +75,7 @@ export interface RepairSubmissionView {
 
 export interface RepairTaskView {
   id: string
+  proposalId?: number
   originalSeatKey: string
   originalCellId: string
   originalLabel: string
@@ -134,6 +136,7 @@ interface SubmissionState {
 
 interface RepairTask {
   id: string
+  proposalId?: number
   originalSeatKey: string
   originalCellId: string
   originalLabel: string
@@ -302,11 +305,13 @@ export class RepairSession {
       return null
     }
     const active = this.activeTask()
-    let task: RepairTask | undefined =
-      active && active.originalCellId === input.cellId ? active : undefined
+    // 同座新故障也要新建编辑任务。确认、重试和迟到回执只对应原任务。
+    const matches = (candidate: RepairTask) => candidate.originalCellId === input.cellId &&
+      candidate.proposalId === input.proposalId
+    let task: RepairTask | undefined = active && matches(active) ? active : undefined
     if (!task) {
       for (const candidate of this.tasks.values()) {
-        if (candidate.originalCellId === input.cellId) task = candidate
+        if (matches(candidate)) task = candidate
       }
     }
     // 改选报修目标时，尚未向 E 发出的签发请求必须暂停；已发出的 SENDING/UNKNOWN 不取消，迟到结果只更新原任务。
@@ -328,6 +333,7 @@ export class RepairSession {
       const id = `repair-${++this.taskSeq}`
       task = {
         id,
+        proposalId: input.proposalId,
         originalSeatKey: input.seatKey,
         originalCellId: input.cellId,
         originalLabel: input.label,
@@ -958,6 +964,7 @@ export class RepairSession {
     const draftReady = task.type !== null && draftValidationMessage === null
     return {
       id: task.id,
+      proposalId: task.proposalId,
       originalSeatKey: task.originalSeatKey,
       originalCellId: task.originalCellId,
       originalLabel: task.originalLabel,

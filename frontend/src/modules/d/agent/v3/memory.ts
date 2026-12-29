@@ -35,6 +35,7 @@ export function defaultGuideMemory(): GuideMemory {
     regionLevel: 'soft',
     neighborBothEmpty: false,
     goalPriority: 'connect',
+    powerNear: false,
     updatedAt: null,
   }
 }
@@ -62,6 +63,7 @@ export function sanitizeGuideMemory(value: unknown): GuideMemory | null {
     regionLevel: item.regionLevel,
     neighborBothEmpty: item.neighborBothEmpty,
     goalPriority: item.goalPriority,
+    powerNear: item.powerNear === true,
     updatedAt,
   }
 }
@@ -91,6 +93,7 @@ export function saveGuideMemory(storage: GuideMemoryStorage | null | undefined, 
       regionLevel: memory.regionLevel,
       neighborBothEmpty: memory.neighborBothEmpty,
       goalPriority: memory.goalPriority,
+      powerNear: memory.powerNear === true,
       updatedAt: memory.updatedAt,
     }))
     return true
