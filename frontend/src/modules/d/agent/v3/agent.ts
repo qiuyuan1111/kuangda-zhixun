@@ -1079,6 +1079,8 @@ export class SeatGuideAgent {
     suggestion: GuidePreferenceSuggestion | {
       groupSize?: number
       seatedCount?: number
+      gap?: number
+      reseatCount?: number
       patch?: GuidePreferencePatch
       clarification?: string | null
     },
@@ -1128,8 +1130,8 @@ export class SeatGuideAgent {
       this.lastActionError = message
       return { ok: false, reason: 'INVALID_PATCH', message }
     }
+
     const nextGroup = suggestion.groupSize ?? this.groupSize
-    const nextSeated = suggestion.seatedCount ?? this.seatedCount
     if (typeof nextGroup !== 'number' || !Number.isFinite(nextGroup) || !Number.isInteger(nextGroup) || nextGroup <= 0) {
       const message = '总人数必须为大于 0 的整数（不能为空、负数或小数）'
       this.lastActionError = message
@@ -1146,15 +1148,91 @@ export class SeatGuideAgent {
       this.lastActionError = message
       return { ok: false, reason: 'CAPACITY_EXCEEDED', message }
     }
-    if (typeof nextSeated !== 'number' || !Number.isFinite(nextSeated) || !Number.isInteger(nextSeated) || nextSeated < 0) {
-      const message = '已坐好人数必须为不小于 0 的整数'
-      this.lastActionError = message
-      return { ok: false, reason: 'INVALID_SEATED_COUNT', message }
+
+    const { reseatCount, gap } = suggestion
+    if (reseatCount !== undefined) {
+      if (typeof reseatCount !== 'number' || !Number.isFinite(reseatCount) || !Number.isInteger(reseatCount) || reseatCount <= 0) {
+        const message = '换座人数必须为大于 0 的整数'
+        this.lastActionError = message
+        return { ok: false, reason: 'INVALID_RESEAT_COUNT', message }
+      }
+      if (reseatCount > nextGroup) {
+        const message = `换座人数 ${reseatCount} 人不能大于同行总人数 ${nextGroup} 人`
+        this.lastActionError = message
+        return { ok: false, reason: 'INVALID_RESEAT_COUNT', message }
+      }
     }
+    if (gap !== undefined) {
+      if (typeof gap !== 'number' || !Number.isFinite(gap) || !Number.isInteger(gap) || gap < 0) {
+        const message = '剩余缺口必须为不小于 0 的整数'
+        this.lastActionError = message
+        return { ok: false, reason: 'INVALID_GAP', message }
+      }
+      if (gap > nextGroup) {
+        const message = `剩余缺口 ${gap} 席大于同行总人数 ${nextGroup} 人，请核对后再更新`
+        this.lastActionError = message
+        return { ok: false, reason: 'SEATED_EXCEEDS_GROUP', message }
+      }
+    }
+    if (reseatCount !== undefined && gap !== undefined && reseatCount !== gap) {
+      const message = `换座人数 ${reseatCount} 人与剩余缺口 ${gap} 席不一致，请核对后再更新`
+      this.lastActionError = message
+      return { ok: false, reason: 'CONFLICTING_NUMBERS', message }
+    }
+    if (suggestion.seatedCount !== undefined) {
+      if (typeof suggestion.seatedCount !== 'number' || !Number.isFinite(suggestion.seatedCount) || !Number.isInteger(suggestion.seatedCount) || suggestion.seatedCount < 0) {
+        const message = '已坐好人数必须为不小于 0 的整数'
+        this.lastActionError = message
+        return { ok: false, reason: 'INVALID_SEATED_COUNT', message }
+      }
+      if (suggestion.seatedCount > nextGroup) {
+        const message = `已坐好 ${suggestion.seatedCount} 人不能大于总人数 ${nextGroup} 人`
+        this.lastActionError = message
+        return { ok: false, reason: 'SEATED_EXCEEDS_GROUP', message }
+      }
+      if (gap !== undefined && nextGroup - suggestion.seatedCount !== gap) {
+        const message = `已坐好 ${suggestion.seatedCount} 人加剩余 ${gap} 席不等于同行 ${nextGroup} 人，请核对后再更新`
+        this.lastActionError = message
+        return { ok: false, reason: 'CONFLICTING_NUMBERS', message }
+      }
+      if (reseatCount !== undefined && nextGroup - suggestion.seatedCount !== reseatCount) {
+        const message = `已坐好 ${suggestion.seatedCount} 人与换座 ${reseatCount} 人和同行 ${nextGroup} 人不一致，请核对后再更新`
+        this.lastActionError = message
+        return { ok: false, reason: 'CONFLICTING_NUMBERS', message }
+      }
+    }
+
+    if (reseatCount !== undefined && suggestion.groupSize === undefined && suggestion.seatedCount === undefined && (this.state === 'SEATED' || this.seatedCount === this.groupSize)) {
+      const reseat = this.requestReseat(reseatCount, undefined, now)
+      if (!reseat.ok) {
+        this.lastActionError = reseat.message ?? '无法发起换座'
+        return reseat
+      }
+      if (Object.keys(rawPatch).length > 0) {
+        return this.applyPreferenceSuggestion({ patch: rawPatch, clarification: null }, now)
+      }
+      return { ok: true }
+    }
+
+    const nextSeated = suggestion.seatedCount !== undefined
+      ? suggestion.seatedCount
+      : reseatCount !== undefined
+        ? Math.max(0, nextGroup - reseatCount)
+        : gap !== undefined
+          ? Math.max(0, nextGroup - gap)
+          : this.seatedCount
     if (nextSeated > nextGroup) {
       const message = `已坐好 ${nextSeated} 人不能大于总人数 ${nextGroup} 人`
       this.lastActionError = message
       return { ok: false, reason: 'SEATED_EXCEEDS_GROUP', message }
+    }
+    if (this.state === 'SEATED' && nextGroup - nextSeated > 0 && this.board && !this.isSnapshotFresh(now)) {
+      this.suspendForFreshness(this.latestCaptureMs === null || !Number.isFinite(this.latestCaptureMs) ? 'NO_OBSERVATION' : 'STALE', now)
+      const message = this.suspendedReason === 'NO_OBSERVATION'
+        ? '当前缺少有效观测时间，已撤回方案；请等待新的有效快照后再换座'
+        : '当前观测已超过 90 秒有效期，已撤回方案；请等待新的有效快照后再换座'
+      this.lastActionError = message
+      return { ok: false, reason: 'STALE_DATA', message }
     }
     const changedGroup = nextGroup !== this.groupSize
     const changedSeated = nextSeated !== this.seatedCount
@@ -1166,6 +1244,11 @@ export class SeatGuideAgent {
       (rawPatch.goalPriority !== undefined && rawPatch.goalPriority !== this.prefs.goalPriority) ||
       (rawPatch.allowSplit !== undefined && rawPatch.allowSplit !== this.prefs.allowSplit)
     if (!changedGroup && !changedSeated && !changedPrefs) {
+      const clarify = typeof suggestion.clarification === 'string' ? suggestion.clarification.trim() : ''
+      if (clarify) {
+        this.lastActionError = clarify
+        return { ok: false, reason: 'CLARIFICATION', message: clarify }
+      }
       this.lastActionError = null
       return { ok: true }
     }
@@ -1219,50 +1302,11 @@ export class SeatGuideAgent {
       this.lastActionError = parsed.clarification
       return { ...parsed, matched: false }
     }
-    if (parsed.reseatCount !== undefined) {
-      if (parsed.groupSize === undefined && parsed.seatedCount === undefined) {
-        if (parsed.reseatCount > this.groupSize) {
-          this.lastActionError = `换座人数 ${parsed.reseatCount} 人不能大于同行总人数 ${this.groupSize} 人`
-          return { ...parsed, matched: false }
-        }
-        if (this.state === 'SEATED' || this.seatedCount === this.groupSize) {
-          const reseat = this.requestReseat(parsed.reseatCount, undefined, now)
-          if (!reseat.ok) {
-            this.lastActionError = reseat.message ?? '无法发起换座'
-            return { ...parsed, matched: false }
-          }
-          if (Object.keys(parsed.patch).length > 0) {
-            const pref = this.applyPreferenceSuggestion({ patch: parsed.patch }, now)
-            if (!pref.ok) {
-              this.lastActionError = pref.message ?? '选座条件无效'
-              return { ...parsed, matched: false }
-            }
-          }
-          return parsed
-        }
-        const result = this.applyPreferenceSuggestion({
-          seatedCount: Math.max(0, this.groupSize - parsed.reseatCount),
-          patch: parsed.patch,
-          clarification: null,
-        }, now)
-        if (!result.ok) {
-          this.lastActionError = result.message ?? '选座条件无效'
-          return { ...parsed, matched: false }
-        }
-        return parsed
-      }
-    }
-    let seatedCount = parsed.seatedCount
-    if (parsed.groupSize === undefined && seatedCount === undefined && parsed.gap !== undefined) {
-      if (parsed.gap > this.groupSize) {
-        this.lastActionError = `剩余缺口 ${parsed.gap} 席大于同行总人数 ${this.groupSize} 人，请核对后再更新`
-        return { ...parsed, matched: false }
-      }
-      seatedCount = this.groupSize - parsed.gap
-    }
     const result = this.applyPreferenceSuggestion({
       ...(parsed.groupSize !== undefined ? { groupSize: parsed.groupSize } : {}),
-      ...(seatedCount !== undefined ? { seatedCount } : {}),
+      ...(parsed.seatedCount !== undefined ? { seatedCount: parsed.seatedCount } : {}),
+      ...(parsed.gap !== undefined ? { gap: parsed.gap } : {}),
+      ...(parsed.reseatCount !== undefined ? { reseatCount: parsed.reseatCount } : {}),
       patch: parsed.patch,
       clarification: null,
     }, now)

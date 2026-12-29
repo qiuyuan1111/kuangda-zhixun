@@ -69,4 +69,31 @@ describe('可选模型建议：客户端复核、差异预览与容量约束（L
       patch: { region: 'BACK_LEFT', neighborBothEmpty: false }, clarification: null,
     })
   })
+
+  it('支持在线模型返回 reseatCount 与 gap，并校验越界与冲突', () => {
+    const seated4: PreferenceObjectiveLike = { ...OBJECTIVE, groupSize: 4, seatedCount: 4 }
+    const reseat = buildPreferencePreview({ reseatCount: 1, patch: {}, clarification: null }, seated4, 110)
+    expect(reseat).toMatchObject({
+      structurallyValid: true, valid: true, actionable: true, canApply: true,
+      groupSize: 4, seatedCount: 3, needCount: 1, reseatCount: 1, error: null,
+    })
+    expect(reseat.suggestedGroupSize).toBeUndefined()
+    expect(reseat.suggestedSeatedCount).toBeUndefined()
+    expect(reseat.changes).toEqual(['换座 1 人（已坐好 4→3 人）'])
+
+    const gapOnly = buildPreferencePreview({ gap: 2, patch: {}, clarification: null }, { ...OBJECTIVE, groupSize: 4, seatedCount: 0 }, 110)
+    expect(gapOnly).toMatchObject({ valid: true, canApply: true, groupSize: 4, seatedCount: 2, needCount: 2, gap: 2 })
+
+    const overReseat = buildPreferencePreview({ reseatCount: 5, patch: {}, clarification: null }, seated4, 110)
+    expect(overReseat).toMatchObject({ structurallyValid: true, valid: false, canApply: false })
+    expect(overReseat.error).toContain('换座人数 5 人不能大于同行总人数 4 人')
+
+    const overGap = buildPreferencePreview({ gap: 5, patch: {}, clarification: null }, seated4, 110)
+    expect(overGap).toMatchObject({ structurallyValid: true, valid: false, canApply: false })
+    expect(overGap.error).toContain('剩余缺口 5 席大于同行总人数 4 人')
+
+    expect(normalizeModelSuggestion({ groupSize: 4, seatedCount: 3, gap: 2, patch: {} })).toBeNull()
+    expect(normalizeModelSuggestion({ reseatCount: 1, gap: 2, patch: {} })).toBeNull()
+    expect(normalizeModelSuggestion({ reseatCount: 0, patch: {} })).toBeNull()
+  })
 })

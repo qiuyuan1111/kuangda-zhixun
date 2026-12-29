@@ -244,6 +244,8 @@ export type GuideStructuredPreferencePatch = Omit<GuidePreferencePatch, 'remembe
 export interface GuidePreferenceSuggestion {
   groupSize?: number
   seatedCount?: number
+  gap?: number
+  reseatCount?: number
   patch: GuideStructuredPreferencePatch
   clarification: string | null
 }

@@ -69,6 +69,14 @@
   - 个人课设完整证据（R1 场景、104 情景穷举对照、桌面/移动真实浏览器 35 步与覆盖率）保存在独立目录 `D个人课设_智选同行/`，不提交本仓库。
 - **未执行项**：未在本机联调团队真实 Java D/E 服务（MySQL/Redis/Kafka）全链路；未执行实体手机、真实外部模型在线调用、图片识图/附件上传与生产网关压测；均未标记为通过。
 
+### V3 可展开选座助手与复核修复（US-D-012 / PR #556、#563）
+
+在保留 UI-21 原选座页布局与原有“反馈此座位”跳转的基础上，以右下角入口展开 [`GuideAgentDrawer.vue`](../../frontend/src/modules/d/views/GuideAgentDrawer.vue) 提供 V3 选座与报修联动能力：
+
+- **V3 选座与协商（`frontend/src/modules/d/agent/v3/`）**：默认 1 人、支持 `1..N` 人与到场缺口补位（`k = g - s`）、DP `O(nk)` 分段求解、单人区域/邻座取舍 A/B 对比、可信模板与团队 10 间布局普通坐标地图降级（不按像素距离猜邻座，重复键/坐标或非法坐标仍拒绝）、`SEATED` 落座态持续跟踪快照与换座 90 秒时效校验、修改硬性偏好撤回不合规旧方案、等待指纹防重复追问，以及默认关闭的本地偏好记忆。
+- **可选大模型增强前端（`modelApi.ts`、`modelPreference.ts`）**：支持 `/api/local/model/{status,test,parse}` 状态检测、测试连接、会话内开关、选座偏好待核对预览（含 `groupSize/seatedCount/gap/reseatCount`）与报修草稿整理；超时、结构异常或迟到结果自动回退本地规则。团队 Java 后端（`seatmap-service`）暂未提供 `/api/local/model/*` 接口，会话内检测到 404/403/405 后自动缓存为“本地规则”并避免重复探测，不阻塞选座与报修。
+- **移动端适配与本地检查**：手机视口（390×844、375×812）点击“定位”时收起为底部精简条并按可见区滚动定位，展开恢复完整面板，关闭即清除地图叠加。基于最新 `develop` 与 `frontend/` 源码运行 `npm run typecheck`、`npm run test -- --run` 与 `npm run build` 验证通过；真实 Java D/E 全链路、真实外部大模型在线调用、实体手机与压测仍未执行。
+
 ## 服务启动与运行配置
 
 - 启动主类：`cn.edu.cumt.seatmap.SeatMapServiceApplication`（`@SpringBootApplication`），默认端口 `8084`；`application.yml` 与 `SeatMapRuntimeConfiguration` 负责装配 `Clock`、`ResourceEligibilityClient`、`MonitorStateClient`、`MonitorHistoryClient`、`RestrictionSnapshotsClient`、服务端身份解析器与 Bearer 令牌过滤器。
