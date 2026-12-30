@@ -39,7 +39,8 @@ database/
 tests/
   contract/ integration/ e2e/ performance/
 deploy/
-  compose/ scripts/ codearts/
+  compose/ scripts/ codearts/ local/
+  e/                        E 模块华为云部署脚本与云端访问说明（见 deploy/e/README.md）
 .github/                   PR/Issue 模板与 CODEOWNERS
 ```
 

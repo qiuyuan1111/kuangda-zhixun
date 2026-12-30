@@ -61,6 +61,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('./views/GovernanceRelationsView.vue'),
     meta: { title: '关联处置', module: 'E', roles: ['GOVERNANCE_ADMIN'], navLabel: '关联处置', navOrder: 23 },
   },
+  {
+    path: '/admin/governance/agent',
+    name: 'governance-agent',
+    component: () => import('./views/GovernanceAgentView.vue'),
+    meta: { title: '治理助手', module: 'E', roles: ['GOVERNANCE_ADMIN'], navLabel: '治理助手', navOrder: 24 },
+  },
 ]
 
 export default routes

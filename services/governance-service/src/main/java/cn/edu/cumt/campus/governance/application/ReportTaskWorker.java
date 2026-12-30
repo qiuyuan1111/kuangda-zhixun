@@ -103,6 +103,7 @@ public class ReportTaskWorker {
      * @return 处理结果或查询结果
      */
     public boolean process(String reportId) {
+        long startedNanos = System.nanoTime();
         Instant startedAt = now();
         if (!repository.claimPending(reportId, startedAt)) {
             return false;
@@ -134,17 +135,22 @@ public class ReportTaskWorker {
                     log.warn("event=report_complete_rejected reportId={}", reportId);
                 }
             });
-            log.info("event=report_generated reportId={} async=true outcome=SUCCESS", reportId);
+            log.info("event=report_generated reportId={} async=true durationMs={} outcome=SUCCESS",
+                    reportId, elapsedMs(startedNanos));
             return true;
         } catch (RuntimeException e) {
             String reason = e instanceof ApiException apiException
                     ? "GENERATION_" + apiException.errorCode().name()
                     : e.getClass().getSimpleName();
-            log.error("event=report_generated reportId={} async=true outcome=FAILED reason={}",
-                    reportId, reason);
+            log.error("event=report_generated reportId={} async=true durationMs={} outcome=FAILED reason={}",
+                    reportId, elapsedMs(startedNanos), reason);
             repository.completeFailed(reportId, "报告生成失败（" + reason + "）", now());
             return false;
         }
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     private Instant now() {
