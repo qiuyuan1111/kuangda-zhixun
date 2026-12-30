@@ -228,7 +228,7 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 
 ## 治理效能 Agent（GEA）
 
-E 模块业务运行辅助 Agent（设计见《E 模块治理效能 Agent 设计说明书 V1.0》），面向 `GOVERNANCE_ADMIN`，默认只读查询 + 建议，写操作生成动作提案，必须人工确认后才调用既有 E 写接口（沿用幂等键、版本乐观锁与状态机）。
+E 模块业务运行辅助 Agent（设计见《E 模块治理效能 Agent 设计说明书 V1.0》），面向 `GOVERNANCE_ADMIN`，默认只读查询 + 建议，写操作生成动作提案，必须人工确认后才调用既有 E 写接口（沿用幂等键、版本乐观锁与状态机）。提案确认采用原子认领（`PENDING → EXECUTING → EXECUTED/FAILED`，执行租约 30 秒后可安全接管），并以 `proposalId` 派生的固定幂等键 `agent-<proposalId>` 调用既有写接口，并发确认或写后异常重试由写接口幂等重放原结果，不重复产生副作用。
 
 接口（`AgentController`，`/api/v1/governance/agent`，仅 `GOVERNANCE_ADMIN`）：
 
@@ -237,8 +237,10 @@ E 模块业务运行辅助 Agent（设计见《E 模块治理效能 Agent 设计
 - `GET /sessions/{sessionId}`：查询会话消息、工具调用与提案；
 - `POST /proposals/{proposalId}/confirm`：确认动作提案并执行（ACCEPT/VERIFY/REPAIR/CLOSE/HANDOVER/RELATION_CONFIRM/RELATION_REJECT/CREATE_REPORT）；
 - `POST /proposals/{proposalId}/reject`：否决提案；
-- `GET /tools`：列出可用只读工具（ticket_list/ticket_detail/ticket_stats/health_events/relation_candidates/report_status）。
+- `GET /tools`：列出可用只读工具（ticket_list/ticket_detail/ticket_stats/health_events/relation_candidates/report_status）；其中 `relation_candidates` 为纯只读预览（候选工单与已有/历史关联记录），不写入 `ticket_relation`，与 `GET /tickets/{ticketNo}/relations` 的幂等补齐行为区分。
 
 实现：`AgentIntentParser`（规则意图与槽位解析）+ `AgentOrchestrator`（感知—决策—行动编排与审计）+ `AgentProposalService`（提案确认/否决）+ `AgentLlmClient`（可选 OpenAI 兼容 LLM，关闭或失败降级规则）+ `JdbcAgentRepository`（会话/消息/工具调用/提案/审计）。迁移：`V20261230_011__add_agent_tables.sql`。管理端页面：`/admin/governance/agent`（治理助手）。
 
 配置（`campus.governance.agent.*`）：`GOVERNANCE_AGENT_ENABLED`（默认 true）、`GOVERNANCE_AGENT_PROPOSAL_TTL`（默认 10m）、`GOVERNANCE_AGENT_LLM_ENABLED`（默认 false）、`GOVERNANCE_AGENT_LLM_TIMEOUT_MS`（默认 3000）、`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`。
+
+LLM 数据外发边界：`GOVERNANCE_AGENT_LLM_ENABLED` 默认关闭；启用且配置 `LLM_BASE_URL`/`LLM_API_KEY` 后，管理员消息与规则回复（可能包含工单描述、教室与内部座位标识等业务数据）会发送到所配置的外部 LLM 服务，部署前须确认数据合规。`LLM_API_KEY` 仅通过环境变量注入、不写入仓库；日志只记录状态码/异常类型与追踪标识，不记录提示词、回复内容或密钥；未启用、无密钥、超时或异常时自动降级为规则回复。

@@ -15,7 +15,7 @@ import cn.edu.cumt.campus.governance.domain.ApiException;
 import cn.edu.cumt.campus.governance.domain.ErrorCode;
 import cn.edu.cumt.campus.governance.domain.HealthEventPage;
 import cn.edu.cumt.campus.governance.domain.RelationItem;
-import cn.edu.cumt.campus.governance.domain.RelationPage;
+import cn.edu.cumt.campus.governance.domain.RelationPreview;
 import cn.edu.cumt.campus.governance.domain.ReportView;
 import cn.edu.cumt.campus.governance.domain.StatisticsView;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
@@ -165,11 +165,11 @@ public class AgentOrchestrator {
                 reply = summarizeHealth(page);
             }
             case AgentIntentParser.INTENT_RELATION_CANDIDATES -> {
-                RelationPage page = callTool(tools, sessionId, "relation_candidates",
+                RelationPreview preview = callTool(tools, sessionId, "relation_candidates",
                         params("ticketNo", intent.ticketNo()),
-                        () -> relationService.getRelations(authorization, intent.ticketNo(), traceId));
-                reply = summarizeRelations(page, intent.ticketNo());
-                proposal = proposalFromRelations(sessionId, admin, intent.ticketNo(), page);
+                        () -> relationService.previewRelations(authorization, intent.ticketNo(), traceId));
+                reply = summarizeRelations(preview, intent.ticketNo());
+                proposal = proposalFromRelations(sessionId, admin, intent.ticketNo(), preview.items());
                 if (proposal != null) {
                     reply = reply + "\n已生成关联处置提案，确认后执行。";
                 }
@@ -271,7 +271,7 @@ public class AgentOrchestrator {
                 tool("ticket_detail", "查询工单详情、审计与证据", "ticketNo"),
                 tool("ticket_stats", "按教室/类型/状态统计工单", "groupBy(roomId/type/status), roomId"),
                 tool("health_events", "分页查询健康事件", "page/pageSize/roomId/status"),
-                tool("relation_candidates", "查询同座位重复反馈关联候选", "ticketNo"),
+                tool("relation_candidates", "只读查询重复反馈候选工单与已有/历史关联记录（不写入关联记录）", "ticketNo"),
                 tool("report_status", "查询报告任务状态", "reportId"));
     }
 
@@ -363,12 +363,12 @@ public class AgentOrchestrator {
                 + "，教室 " + ticket.roomId() + "-" + ticket.posId() + "，版本 " + ticket.version()
                 + "，描述：" + ticket.description()
                 + "；审计 " + detail.audit().size() + " 条，证据 " + detail.evidence().size() + " 条。"
-                + nextStepHint(ticket.status());
+                + nextStepHint(ticket.ticketNo(), ticket.status());
     }
 
-    private String nextStepHint(String status) {
+    private String nextStepHint(String ticketNo, String status) {
         return switch (status) {
-            case "PENDING" -> "建议下一步：受理（发送“受理 " + status + "”前请提供工单号）。";
+            case "PENDING" -> "建议下一步：受理（发送“受理 " + ticketNo + "”）。";
             case "PROCESSING", "MANUAL_REVIEW" -> "建议下一步：核实（核实 <工单号> affectsUse=true/false）。";
             case "REPAIRED" -> "建议下一步：关闭（关闭 <工单号>）。";
             default -> "工单已关闭。";
@@ -392,14 +392,29 @@ public class AgentOrchestrator {
         return sb.toString();
     }
 
-    private String summarizeRelations(RelationPage page, String ticketNo) {
-        if (page.items().isEmpty()) {
+    private String summarizeRelations(RelationPreview preview, String ticketNo) {
+        if (preview.items().isEmpty() && preview.candidateTicketNos().isEmpty()) {
             return "工单 " + ticketNo + " 暂无重复反馈关联候选。";
         }
-        StringBuilder sb = new StringBuilder("工单 " + ticketNo + " 的关联候选：");
-        for (RelationItem item : page.items()) {
-            sb.append("\n- 关联 ").append(item.relationId()).append(" ↔ ").append(item.relatedTicketNo())
-                    .append("（").append(item.status()).append("）");
+        Map<String, RelationItem> existing = preview.items().stream()
+                .collect(Collectors.toMap(RelationItem::relatedTicketNo, item -> item, (first, second) -> first));
+        StringBuilder sb = new StringBuilder("工单 ").append(ticketNo).append(" 的重复反馈候选（只读）：");
+        List<String> listed = new ArrayList<>();
+        for (String candidate : preview.candidateTicketNos()) {
+            listed.add(candidate);
+            RelationItem relation = existing.get(candidate);
+            sb.append("\n- ").append(candidate);
+            if (relation == null) {
+                sb.append("（候选，未建立关联记录）");
+            } else {
+                sb.append("（").append(relation.status()).append("，关联 ").append(relation.relationId()).append("）");
+            }
+        }
+        for (RelationItem item : preview.items()) {
+            if (!listed.contains(item.relatedTicketNo())) {
+                sb.append("\n- ").append(item.relatedTicketNo())
+                        .append("（").append(item.status()).append("，关联 ").append(item.relationId()).append("）");
+            }
         }
         return sb.toString();
     }
@@ -440,8 +455,8 @@ public class AgentOrchestrator {
     }
 
     private AgentActionProposal proposalFromRelations(String sessionId, StudentPrincipal admin,
-                                                      String ticketNo, RelationPage page) {
-        Optional<RelationItem> pending = page.items().stream()
+                                                      String ticketNo, List<RelationItem> items) {
+        Optional<RelationItem> pending = items.stream()
                 .filter(i -> "PENDING".equals(i.status())).findFirst();
         if (pending.isEmpty()) {
             return null;

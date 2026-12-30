@@ -19,6 +19,7 @@ import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -100,6 +101,39 @@ class AgentIntegrationTest {
         String statusValue = jdbcTemplate.queryForObject(
                 "SELECT ticket_status FROM feedback_ticket WHERE ticket_no = ?", String.class, ticketNo);
         assertEquals("PROCESSING", statusValue);
+    }
+
+    @Test
+    @DisplayName("工单详情待受理提示使用实际工单号而非状态值")
+    void ticketDetailHintUsesTicketNumber() throws Exception {
+        String ticketNo = "FB-20261216-" + UUID.randomUUID().toString().replace("-", "")
+                .substring(0, 16).toUpperCase();
+        insertTicket(ticketNo);
+        String sessionId = createSession();
+        JsonNode data = sendMessage(sessionId, ticketNo + " 现在什么状态");
+        assertEquals("TICKET_DETAIL", data.path("intent").asText());
+        String reply = data.path("reply").asText();
+        assertTrue(reply.contains("受理 " + ticketNo));
+        assertFalse(reply.contains("受理 PENDING"));
+    }
+
+    @Test
+    @DisplayName("只读 relation_candidates 不写入 ticket_relation")
+    void relationCandidatesToolIsReadOnly() throws Exception {
+        String first = "FB-20261216-" + UUID.randomUUID().toString().replace("-", "")
+                .substring(0, 16).toUpperCase();
+        String second = "FB-20261216-" + UUID.randomUUID().toString().replace("-", "")
+                .substring(0, 16).toUpperCase();
+        insertTicket(first);
+        insertTicket(second);
+        int relationCountBefore = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ticket_relation", Integer.class);
+        String sessionId = createSession();
+        JsonNode data = sendMessage(sessionId, first + " 有没有重复反馈");
+        assertEquals("RELATION_CANDIDATES", data.path("intent").asText());
+        assertTrue(data.path("reply").asText().contains(second));
+        assertEquals(relationCountBefore, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ticket_relation", Integer.class));
     }
 
     @Test

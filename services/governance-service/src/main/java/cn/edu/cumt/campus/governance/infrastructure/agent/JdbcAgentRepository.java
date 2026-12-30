@@ -249,7 +249,27 @@ public class JdbcAgentRepository {
     }
 
     /**
-     * 更新提案状态与结果。
+     * 原子认领待执行提案：将 PENDING 或超过执行租约的 EXECUTING 置为 EXECUTING。
+     *
+     * @param proposalId 提案编号
+     * @param operatorId 确认管理员标识
+     * @param now        当前时间
+     * @param staleBefore 可回收的 EXECUTING 认领时间上限
+     * @return 是否认领成功
+     */
+    public boolean claimProposalForExecution(String proposalId, String operatorId, Instant now,
+                                             Instant staleBefore) {
+        int rows = jdbcTemplate.update(
+                "UPDATE agent_action_proposal SET status = 'EXECUTING', decided_at = ?, decided_by = ? "
+                        + "WHERE proposal_id = ? AND expires_at > ? "
+                        + "AND (status = 'PENDING' "
+                        + "OR (status = 'EXECUTING' AND decided_at IS NOT NULL AND decided_at <= ?))",
+                toUtcDateTime(now), operatorId, proposalId, toUtcDateTime(now), toUtcDateTime(staleBefore));
+        return rows == 1;
+    }
+
+    /**
+     * 完成已认领提案的执行状态更新（EXECUTED/FAILED）。
      *
      * @param proposalId 提案编号
      * @param status     新状态
@@ -258,8 +278,26 @@ public class JdbcAgentRepository {
      * @param resultJson 结果 JSON
      * @return 受影响行数
      */
-    public int updateProposalStatus(String proposalId, String status, Instant decidedAt,
-                                    String decidedBy, String resultJson) {
+    public int completeProposalExecution(String proposalId, String status, Instant decidedAt,
+                                         String decidedBy, String resultJson) {
+        return jdbcTemplate.update(
+                "UPDATE agent_action_proposal SET status = ?, decided_at = ?, decided_by = ?, result_json = ? "
+                        + "WHERE proposal_id = ? AND status = 'EXECUTING'",
+                status, toUtcDateTime(decidedAt), decidedBy, resultJson, proposalId);
+    }
+
+    /**
+     * 更新仍为 PENDING 的提案状态（拒绝/过期）。
+     *
+     * @param proposalId 提案编号
+     * @param status     新状态
+     * @param decidedAt  决定时间
+     * @param decidedBy  决定人
+     * @param resultJson 结果 JSON
+     * @return 受影响行数
+     */
+    public int updatePendingProposalStatus(String proposalId, String status, Instant decidedAt,
+                                           String decidedBy, String resultJson) {
         return jdbcTemplate.update(
                 "UPDATE agent_action_proposal SET status = ?, decided_at = ?, decided_by = ?, result_json = ? "
                         + "WHERE proposal_id = ? AND status = 'PENDING'",

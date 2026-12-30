@@ -18,8 +18,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.UUID;
+import java.util.Map;
 
 /**
  * 治理效能 Agent 动作提案的人工确认与执行服务。
@@ -29,6 +30,8 @@ public class AgentProposalService {
 
     /** 提案状态常量。 */
     public static final String STATUS_PENDING = "PENDING";
+    /** 执行认领中状态。 */
+    public static final String STATUS_EXECUTING = "EXECUTING";
     /** 已拒绝状态。 */
     public static final String STATUS_REJECTED = "REJECTED";
     /** 已执行状态。 */
@@ -39,6 +42,7 @@ public class AgentProposalService {
     public static final String STATUS_FAILED = "FAILED";
 
     private static final Logger log = LoggerFactory.getLogger(AgentProposalService.class);
+    private static final Duration EXECUTION_CLAIM_TIMEOUT = Duration.ofSeconds(30);
 
     private final JdbcAgentRepository repository;
     private final StudentAuthenticator authenticator;
@@ -57,17 +61,18 @@ public class AgentProposalService {
      * @param relationService        关联服务
      * @param reportService          报告服务
      * @param objectMapper           JSON 序列化器
+     * @param clock                  时钟
      */
     public AgentProposalService(JdbcAgentRepository repository, StudentAuthenticator authenticator,
                                 TicketWorkflowService ticketWorkflowService, RelationService relationService,
-                                ReportService reportService, ObjectMapper objectMapper) {
+                                ReportService reportService, ObjectMapper objectMapper, Clock clock) {
         this.repository = repository;
         this.authenticator = authenticator;
         this.ticketWorkflowService = ticketWorkflowService;
         this.relationService = relationService;
         this.reportService = reportService;
         this.objectMapper = objectMapper;
-        this.clock = Clock.systemUTC();
+        this.clock = clock;
     }
 
     /**
@@ -82,27 +87,42 @@ public class AgentProposalService {
     public AgentActionProposal confirm(String authorization, String proposalId, String traceId) {
         StudentPrincipal admin = requireAdmin(authorization);
         AgentActionProposal proposal = loadOwnedProposal(proposalId, admin);
-        ensurePendingAndFresh(proposal);
-        JsonNode params = parseParams(proposal.paramsJson());
         Instant now = clock.instant();
+        ensureExecutableAndFresh(proposal, now);
+        JsonNode params = parseParams(proposal.paramsJson());
+        Instant staleBefore = now.minus(EXECUTION_CLAIM_TIMEOUT);
+        if (!repository.claimProposalForExecution(proposalId, admin.userId(), now, staleBefore)) {
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
+        Object result;
         try {
-            Object result = execute(proposal.action(), authorization, params, traceId);
-            String resultJson = toJson(result);
-            repository.updateProposalStatus(proposalId, STATUS_EXECUTED, now, admin.userId(), resultJson);
-            repository.insertAudit(proposal.sessionId(), admin.userId(), "PROPOSAL_EXECUTED",
-                    toJson(java.util.Map.of("proposalId", proposalId, "action", proposal.action())), traceId, now);
-            return repository.findProposal(proposalId).orElse(proposal);
+            result = execute(proposal.action(), authorization, params, proposalId, traceId);
         } catch (ApiException exception) {
-            String errorJson = toJson(java.util.Map.of(
+            Instant failedAt = clock.instant();
+            String errorJson = toJson(Map.of(
                     "code", exception.errorCode().code(), "message", exception.errorCode().message()));
-            repository.updateProposalStatus(proposalId, STATUS_FAILED, now, admin.userId(), errorJson);
+            repository.completeProposalExecution(proposalId, STATUS_FAILED, failedAt, admin.userId(), errorJson);
             repository.insertAudit(proposal.sessionId(), admin.userId(), "PROPOSAL_FAILED",
-                    toJson(java.util.Map.of("proposalId", proposalId, "code", exception.errorCode().code())),
-                    traceId, now);
+                    toJson(Map.of("proposalId", proposalId, "code", exception.errorCode().code())),
+                    traceId, failedAt);
             log.warn("event=agent_proposal_failed proposalId={} action={} code={} traceId={}",
                     proposalId, proposal.action(), exception.errorCode().code(), traceId);
             throw exception;
         }
+        String resultJson = toJson(result);
+        Instant doneAt = clock.instant();
+        int completed = repository.completeProposalExecution(
+                proposalId, STATUS_EXECUTED, doneAt, admin.userId(), resultJson);
+        if (completed != 1) {
+            AgentActionProposal latest = repository.findProposal(proposalId).orElse(proposal);
+            if (!STATUS_EXECUTED.equals(latest.status())) {
+                throw new ApiException(ErrorCode.CONFLICT);
+            }
+            return latest;
+        }
+        repository.insertAudit(proposal.sessionId(), admin.userId(), "PROPOSAL_EXECUTED",
+                toJson(Map.of("proposalId", proposalId, "action", proposal.action())), traceId, doneAt);
+        return repository.findProposal(proposalId).orElse(proposal);
     }
 
     /**
@@ -117,11 +137,15 @@ public class AgentProposalService {
     public AgentActionProposal reject(String authorization, String proposalId, String traceId) {
         StudentPrincipal admin = requireAdmin(authorization);
         AgentActionProposal proposal = loadOwnedProposal(proposalId, admin);
-        ensurePendingAndFresh(proposal);
         Instant now = clock.instant();
-        repository.updateProposalStatus(proposalId, STATUS_REJECTED, now, admin.userId(), null);
+        ensurePendingAndFresh(proposal, now);
+        int updated = repository.updatePendingProposalStatus(
+                proposalId, STATUS_REJECTED, now, admin.userId(), null);
+        if (updated != 1) {
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
         repository.insertAudit(proposal.sessionId(), admin.userId(), "PROPOSAL_REJECTED",
-                toJson(java.util.Map.of("proposalId", proposalId, "action", proposal.action())), traceId, now);
+                toJson(Map.of("proposalId", proposalId, "action", proposal.action())), traceId, now);
         return repository.findProposal(proposalId).orElse(proposal);
     }
 
@@ -151,19 +175,31 @@ public class AgentProposalService {
         return proposal;
     }
 
-    private void ensurePendingAndFresh(AgentActionProposal proposal) {
-        if (!STATUS_PENDING.equals(proposal.status())) {
+    private void ensureExecutableAndFresh(AgentActionProposal proposal, Instant now) {
+        String status = proposal.status();
+        if (!STATUS_PENDING.equals(status) && !STATUS_EXECUTING.equals(status)) {
             throw new ApiException(ErrorCode.CONFLICT);
         }
-        Instant now = clock.instant();
-        if (proposal.expiresAt() != null && proposal.expiresAt().isBefore(now)) {
-            repository.updateProposalStatus(proposal.proposalId(), STATUS_EXPIRED, now, proposal.operatorId(), null);
+        if (proposal.expiresAt() != null && !proposal.expiresAt().isAfter(now)) {
+            repository.updatePendingProposalStatus(
+                    proposal.proposalId(), STATUS_EXPIRED, now, proposal.operatorId(), null);
             throw new ApiException(ErrorCode.CONFLICT);
         }
     }
 
-    private Object execute(String action, String authorization, JsonNode params, String traceId) {
-        String idem = "agent-" + UUID.randomUUID();
+    private void ensurePendingAndFresh(AgentActionProposal proposal, Instant now) {
+        if (!STATUS_PENDING.equals(proposal.status())) {
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
+        if (proposal.expiresAt() != null && !proposal.expiresAt().isAfter(now)) {
+            repository.updatePendingProposalStatus(
+                    proposal.proposalId(), STATUS_EXPIRED, now, proposal.operatorId(), null);
+            throw new ApiException(ErrorCode.CONFLICT);
+        }
+    }
+
+    private Object execute(String action, String authorization, JsonNode params, String proposalId, String traceId) {
+        String idem = "agent-" + proposalId;
         return switch (action) {
             case "ACCEPT" -> ticketWorkflowService.accept(
                     authorization, idem, requireText(params, "ticketNo"), requireLong(params, "version"), traceId);
