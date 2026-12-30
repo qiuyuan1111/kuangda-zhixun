@@ -64,7 +64,6 @@ class CollectionAndNoticeUploadIntegrationTest {
     @Autowired private MockSampleAcademicFetcher mockFetcher;
     @Autowired private CollectionOrchestrator orchestratorService;
     @Autowired private CollectionScheduler collectionScheduler;
-    @Autowired private ResourceProperties resourceProperties;
 
     @Autowired private BuildingRepository buildingRepository;
     @Autowired private ClassroomRepository classroomRepository;
@@ -200,43 +199,49 @@ class CollectionAndNoticeUploadIntegrationTest {
 
     @Test
     void shouldCollectTodayAndTomorrowOnceAt0800AndSkipHourlyPollingByDefault() {
-        ResourceProperties.Collector collector = resourceProperties.getCollector();
-        boolean prevEnabled = collector.isEnabled();
-        boolean prevHourly = collector.isHourlyPollingEnabled();
-        Integer prevDailyHour = collector.getDailyRunHour();
-        try {
-            collector.setEnabled(true);
-            collector.setHourlyPollingEnabled(false);
-            collector.setDailyRunHour(8);
+        OpeningRuleEntity rule = openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc().orElseThrow();
+        rule.setPrefetchHourLocal(8);
+        openingRuleRepository.saveAndFlush(rule);
 
-            assertThat(collectionScheduler.resolveDailyCollectionHour()).isEqualTo(8);
-            assertThat(collectionScheduler.isDailyCollectionHour(8)).isTrue();
-            assertThat(collectionScheduler.isDailyCollectionHour(9)).isFalse();
-            assertThat(collectionScheduler.isDailyCollectionHour(21)).isFalse();
+        // 使用独立局部配置与调度器实例，避免修改 Spring 单例影响并发 @Scheduled 触发
+        ResourceProperties isolatedProps = new ResourceProperties();
+        isolatedProps.getCollector().setEnabled(true);
+        isolatedProps.getCollector().setHourlyPollingEnabled(false);
+        isolatedProps.getCollector().setDailyRunHour(null);
+        CollectionScheduler isolatedScheduler = new CollectionScheduler(
+                isolatedProps, orchestratorService, openingRuleRepository);
 
-            // 当天多次整点轮询默认关闭：调用 runHourlyTodayRound 不产生任何采集任务或公告
-            collectionScheduler.runHourlyTodayRound();
-            assertThat(noticeRepository.count()).isZero();
-            assertThat(taskRepository.count()).isZero();
+        // 配置留空时回落读取开放规则 prefetchHourLocal=8
+        assertThat(isolatedScheduler.resolveDailyCollectionHour()).isEqualTo(8);
+        assertThat(isolatedScheduler.isDailyCollectionHour(8)).isTrue();
+        assertThat(isolatedScheduler.isDailyCollectionHour(9)).isFalse();
+        assertThat(isolatedScheduler.isDailyCollectionHour(21)).isFalse();
 
-            // 每日 08:00 执行一次：先采当天 25 项，再采后一天（次日）25 项，共 50 份待审清单
-            List<CollectionOrchestrator.RoundSummary> summaries =
-                    collectionScheduler.runDailyTodayAndNextDayRoundFor(TEST_DATE);
-            assertThat(summaries).hasSize(2);
-            assertThat(summaries.get(0).roundId()).isEqualTo("20261216-0800");
-            assertThat(summaries.get(0).targetDate()).isEqualTo(TEST_DATE);
-            assertThat(summaries.get(0).parsedCount()).isEqualTo(25);
+        // 显式设置 dailyRunHour 时允许覆盖，置回 null 后重新回落规则
+        isolatedProps.getCollector().setDailyRunHour(9);
+        assertThat(isolatedScheduler.resolveDailyCollectionHour()).isEqualTo(9);
+        assertThat(isolatedScheduler.isDailyCollectionHour(9)).isTrue();
+        isolatedProps.getCollector().setDailyRunHour(null);
+        assertThat(isolatedScheduler.resolveDailyCollectionHour()).isEqualTo(8);
 
-            assertThat(summaries.get(1).roundId()).isEqualTo("20261216-0800-NEXT");
-            assertThat(summaries.get(1).targetDate()).isEqualTo(TEST_DATE.plusDays(1));
-            assertThat(summaries.get(1).parsedCount()).isEqualTo(25);
+        // 当天多次整点轮询默认关闭：调用 runHourlyTodayRound 不产生任何采集任务或公告
+        isolatedScheduler.runHourlyTodayRound();
+        assertThat(noticeRepository.count()).isZero();
+        assertThat(taskRepository.count()).isZero();
 
-            assertThat(noticeRepository.count()).isEqualTo(50);
-        } finally {
-            collector.setEnabled(prevEnabled);
-            collector.setHourlyPollingEnabled(prevHourly);
-            collector.setDailyRunHour(prevDailyHour);
-        }
+        // 每日 08:00 执行一次：先采当天 25 项，再采后一天（次日）25 项，共 50 份待审清单
+        List<CollectionOrchestrator.RoundSummary> summaries =
+                isolatedScheduler.runDailyTodayAndNextDayRoundFor(TEST_DATE);
+        assertThat(summaries).hasSize(2);
+        assertThat(summaries.get(0).roundId()).isEqualTo("20261216-0800");
+        assertThat(summaries.get(0).targetDate()).isEqualTo(TEST_DATE);
+        assertThat(summaries.get(0).parsedCount()).isEqualTo(25);
+
+        assertThat(summaries.get(1).roundId()).isEqualTo("20261216-0800-NEXT");
+        assertThat(summaries.get(1).targetDate()).isEqualTo(TEST_DATE.plusDays(1));
+        assertThat(summaries.get(1).parsedCount()).isEqualTo(25);
+
+        assertThat(noticeRepository.count()).isEqualTo(50);
     }
 
     @Test

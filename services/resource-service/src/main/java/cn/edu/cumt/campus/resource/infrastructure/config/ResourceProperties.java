@@ -141,7 +141,7 @@ public class ResourceProperties {
     public static class Collector {
         private boolean enabled = true;
         private boolean hourlyPollingEnabled = false;
-        private Integer dailyRunHour = 8;
+        private Integer dailyRunHour;
         private String fetcherMode = "mock";
         private String workDir = "./data/collector";
         private String campus = "南湖校区";

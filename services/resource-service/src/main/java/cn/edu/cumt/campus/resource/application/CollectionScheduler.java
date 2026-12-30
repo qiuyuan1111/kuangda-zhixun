@@ -17,8 +17,11 @@ import java.util.List;
 
 /**
  * 教务空闲教室定时调度器（FR-A-014 / BR-A-007 / BR-A-020）：
- * - 默认每天北京时间 08:00 自动执行一次：采集当天 25 项 + 次日（后一天）25 项（共 50 项）；
+ * - 默认每天按开放规则 {@code opening_rule.prefetch_hour_local}（IF-A-11b，迁移基线默认 21，生产已调为 8）
+ *   自动执行一次：采集当天 25 项 + 次日（后一天）25 项（共 50 项）；
+ * - 可通过 {@code campus.resource.collector.daily-run-hour} 显式覆盖触发小时（默认留空，以开放规则为准）；
  * - 当天多次整点轮询默认关闭（由 {@code campus.resource.collector.hourly-polling-enabled} 控制）；
+ * - 注意：单次窗口触发时若服务不可用则当天不会自动补跑，需人工触发/补传；
  * - 启动时与每 5 分钟自动扫描 UPLOADING / UPLOAD_FAILED 任务就地续传。
  */
 @Component
@@ -26,7 +29,7 @@ public class CollectionScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(CollectionScheduler.class);
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
-    private static final int DEFAULT_DAILY_COLLECTION_HOUR = 8;
+    private static final int DEFAULT_PREFETCH_HOUR = 21;
     private static final int MIN_HOUR_OF_DAY = 0;
     private static final int MAX_HOUR_OF_DAY = 23;
 
@@ -42,19 +45,19 @@ public class CollectionScheduler {
         this.openingRuleRepository = openingRuleRepository;
     }
 
-    /** 当前开放规则配置的次日预取小时（prefetchHourLocal，缺省 8）。 */
+    /** 当前开放规则配置的次日预取小时（prefetchHourLocal，对齐迁移基线缺省 21）。 */
     public int resolvePrefetchHour() {
         return openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc()
                 .map(OpeningRuleEntity::getPrefetchHourLocal)
                 .filter(hour -> hour >= MIN_HOUR_OF_DAY && hour <= MAX_HOUR_OF_DAY)
-                .orElse(DEFAULT_DAILY_COLLECTION_HOUR);
+                .orElse(DEFAULT_PREFETCH_HOUR);
     }
 
     public boolean isPrefetchHour(int hour) {
         return hour == resolvePrefetchHour();
     }
 
-    /** 每日单次双日采集触发小时：优先取配置 dailyRunHour（默认 8），未配置时回落开放规则 prefetchHourLocal。 */
+    /** 每日单次双日采集触发小时：默认留空以开放规则 prefetchHourLocal（IF-A-11b）为准，仅在显式配置时覆盖。 */
     public int resolveDailyCollectionHour() {
         Integer configured = properties.getCollector().getDailyRunHour();
         if (configured != null && configured >= MIN_HOUR_OF_DAY && configured <= MAX_HOUR_OF_DAY) {

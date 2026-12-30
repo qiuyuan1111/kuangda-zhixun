@@ -64,7 +64,7 @@ campus:
     collector:
       enabled: ${COLLECTOR_ENABLED:true}
       hourly-polling-enabled: ${COLLECTOR_HOURLY_POLLING_ENABLED:false}
-      daily-run-hour: ${COLLECTOR_DAILY_RUN_HOUR:8}
+      daily-run-hour: ${COLLECTOR_DAILY_RUN_HOUR:}
       # 可选：mock | http | playwright
       fetcher-mode: ${COLLECTOR_FETCHER_MODE:mock}
       work-dir: ${COLLECTOR_WORK_DIR:./data/collector}

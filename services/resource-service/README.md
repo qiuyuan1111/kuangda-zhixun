@@ -30,8 +30,8 @@
 | `OBS_ENDPOINT` / `OBS_BUCKET` / `OBS_REGION` | 空 / `campus-resource-obs` / `cn-east-3` | `obs` 模式 S3/OBS 接入点、桶名与区域 |
 | `OBS_ACCESS_KEY` / `OBS_SECRET_KEY` | 空 | `obs` 模式 AK/SK（仅通过环境变量注入） |
 | `COLLECTOR_ENABLED` / `COLLECTOR_FETCHER_MODE` | `true` / `mock` | 教务采集调度开关与模式（`mock` / `http` / `playwright`） |
-| `COLLECTOR_HOURLY_POLLING_ENABLED` | `false` | 是否启用 08:00~20:00 当天多次整点轮询（默认关闭，改为每日单次采集当天 + 次日） |
-| `COLLECTOR_DAILY_RUN_HOUR` | `8` | 每日单次双日采集触发小时（北京时间，0~23，默认 `8` 即上午 08:00 采当天 25 项 + 次日 25 项；留空时回落读取开放规则 `prefetchHourLocal`） |
+| `COLLECTOR_HOURLY_POLLING_ENABLED` | `false` | 是否启用 08:00~20:00 当天多次整点轮询（默认关闭，改为每日单次采集当天 + 次日；单次窗口触发时若服务不可用则当天不会自动补跑，需人工触发/补传） |
+| `COLLECTOR_DAILY_RUN_HOUR` | 空 | 每日单次双日采集覆盖小时（北京时间，0~23）。**默认留空**，由开放规则 `opening_rule.prefetch_hour_local`（`IF-A-11b`，迁移基线 `21`，生产已调为 `8`）动态控制；仅在显式配置时覆盖规则值 |
 | `JWXT_QUERY_URL` / `JWXT_EXPORT_URL` / `JWXT_REFERER_URL` / `JWXT_BASE_URL` | `https://jwxt.cumt.edu.cn/...` | 教务采集目标地址（默认强制 HTTPS，且 `query-url` 与 `export-url` 必须同源并命中主机白名单） |
 | `JWXT_ALLOW_INSECURE_HTTP` | `false` | 显式 HTTP opt-in 开关（默认 `false` 拒绝明文 HTTP）。2026-12-23 实测 `jwxt.cumt.edu.cn:443` TCP 超时、HTTP 返回 302 至 `http://.../login_slogin.html`；**仅限本机或受信校园网络调试时显式设为 `true` 并配合 `http://` 地址使用，存在明文传输风险，禁止用于公网/生产环境** |
 | `JWXT_COOKIE` / `JWXT_COOKIE_FILE` / `JWXT_STORAGE_STATE` | 空 / `./data/collector/jwxt_cookie.txt` / `./data/collector/jwxt_auth_state.json` | 教务采集会话凭据（仅本地/部署注入，禁止入库；`JWXT_COOKIE` 为空时自动读取 `JWXT_COOKIE_FILE`；落盘时自动尝试收敛为仅当前用户可读写权限 POSIX `0600`，调试完毕请及时删除） |
