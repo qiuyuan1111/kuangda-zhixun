@@ -13,11 +13,15 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.List;
 
 /**
- * 教务空闲教室 14 轮定时调度器（FR-A-014 / BR-A-007 / BR-A-020）：
- * - 北京时间 08:00 至 20:00 每逢整点：采集当天 25 项（5 栋楼 × 5 双节段）；
- * - 北京时间 21:00：采集当天 25 项 + 预取次日 25 项（共 50 项）；
+ * 教务空闲教室定时调度器（FR-A-014 / BR-A-007 / BR-A-020）：
+ * - 默认每天按开放规则 {@code opening_rule.prefetch_hour_local}（IF-A-11b，迁移基线默认 21，生产已调为 8）
+ *   自动执行一次：采集当天 25 项 + 次日（后一天）25 项（共 50 项）；
+ * - 可通过 {@code campus.resource.collector.daily-run-hour} 显式覆盖触发小时（默认留空，以开放规则为准）；
+ * - 当天多次整点轮询默认关闭（由 {@code campus.resource.collector.hourly-polling-enabled} 控制）；
+ * - 注意：单次窗口触发时若服务不可用则当天不会自动补跑，需人工触发/补传；
  * - 启动时与每 5 分钟自动扫描 UPLOADING / UPLOAD_FAILED 任务就地续传。
  */
 @Component
@@ -25,6 +29,9 @@ public class CollectionScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(CollectionScheduler.class);
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int DEFAULT_PREFETCH_HOUR = 21;
+    private static final int MIN_HOUR_OF_DAY = 0;
+    private static final int MAX_HOUR_OF_DAY = 23;
 
     private final ResourceProperties properties;
     private final CollectionOrchestrator orchestrator;
@@ -38,27 +45,43 @@ public class CollectionScheduler {
         this.openingRuleRepository = openingRuleRepository;
     }
 
-    /** 当前开放规则配置的次日预取小时（prefetchHourLocal，缺省 21）。 */
+    /** 当前开放规则配置的次日预取小时（prefetchHourLocal，对齐迁移基线缺省 21）。 */
     public int resolvePrefetchHour() {
         return openingRuleRepository.findFirstByCurrentTrueOrderByVersionSeqDesc()
                 .map(OpeningRuleEntity::getPrefetchHourLocal)
-                .filter(hour -> hour >= 0 && hour <= 23)
-                .orElse(21);
+                .filter(hour -> hour >= MIN_HOUR_OF_DAY && hour <= MAX_HOUR_OF_DAY)
+                .orElse(DEFAULT_PREFETCH_HOUR);
     }
 
     public boolean isPrefetchHour(int hour) {
         return hour == resolvePrefetchHour();
     }
 
-    /** 08:00 至 20:00 每小时整点（13 轮），各查当天 25 项；若配置的预取小时落在该区间，由预取轮次统一执行 */
+    /** 每日单次双日采集触发小时：默认留空以开放规则 prefetchHourLocal（IF-A-11b）为准，仅在显式配置时覆盖。 */
+    public int resolveDailyCollectionHour() {
+        Integer configured = properties.getCollector().getDailyRunHour();
+        if (configured != null && configured >= MIN_HOUR_OF_DAY && configured <= MAX_HOUR_OF_DAY) {
+            return configured;
+        }
+        return resolvePrefetchHour();
+    }
+
+    public boolean isDailyCollectionHour(int hour) {
+        return hour == resolveDailyCollectionHour();
+    }
+
+    /** 可选整点轮询（默认关闭）；显式开启时在 08:00~20:00 查当天 25 项，且避开每日双日采集整点避免重复 */
     @Scheduled(cron = "0 0 8-20 * * *", zone = "Asia/Shanghai")
     public void runHourlyTodayRound() {
         if (!properties.getCollector().isEnabled()) {
             return;
         }
+        if (!properties.getCollector().isHourlyPollingEnabled()) {
+            return;
+        }
         ZonedDateTime now = ZonedDateTime.now(CAMPUS_ZONE);
-        if (isPrefetchHour(now.getHour())) {
-            log.info("当前整点 {} 与开放规则 prefetchHourLocal 相同，跳过普通整点轮次，交由预取轮次执行", now.getHour());
+        if (isDailyCollectionHour(now.getHour())) {
+            log.info("当前整点 {} 与每日双日采集时间相同，跳过普通整点轮次避免重复", now.getHour());
             return;
         }
         LocalDate today = now.toLocalDate();
@@ -68,8 +91,8 @@ public class CollectionScheduler {
     }
 
     /**
-     * 按开放规则 prefetchHourLocal 动态触发末轮预取：每小时整点检查一次当前小时是否等于配置的预取小时，
-     * 命中时查当天 25 项 + 预取次日 25 项（默认 21:00 即第 14 轮）。
+     * 每小时整点检查是否到达每日双日采集小时（默认 08:00，北京时间），
+     * 命中时执行一次：当天 25 项 + 后一天（次日）25 项，共 50 项。
      */
     @Scheduled(cron = "0 0 * * * *", zone = "Asia/Shanghai")
     public void runConfiguredPrefetchHourRound() {
@@ -77,29 +100,39 @@ public class CollectionScheduler {
             return;
         }
         ZonedDateTime now = ZonedDateTime.now(CAMPUS_ZONE);
-        if (!isPrefetchHour(now.getHour())) {
+        if (!isDailyCollectionHour(now.getHour())) {
             return;
         }
         LocalDate today = now.toLocalDate();
-        runEveningTodayAndNextDayRoundFor(today);
+        runDailyTodayAndNextDayRoundFor(today);
     }
 
-    /** 末轮双日轮次核心执行逻辑（先查当天 25 项，再预取次日 25 项，共 50 项）；轮次号使用配置的预取小时 */
-    public java.util.List<CollectionOrchestrator.RoundSummary> runEveningTodayAndNextDayRoundFor(LocalDate today) {
-        LocalDate tomorrow = today.plusDays(1);
-        int prefetchHour = resolvePrefetchHour();
+    /** 每日单次双日采集入口（使用当前生效的每日触发小时，默认 08:00）。 */
+    public List<CollectionOrchestrator.RoundSummary> runDailyTodayAndNextDayRoundFor(LocalDate today) {
+        return runDailyTodayAndNextDayRoundFor(today, resolveDailyCollectionHour());
+    }
 
-        String todayRoundId = CollectionOrchestrator.buildRoundId(today, prefetchHour, false);
-        log.info("触发 {}:00 当天末轮采集 roundId={} targetDate={}", prefetchHour, todayRoundId, today);
+    /** 兼容旧调用方：按开放规则 prefetchHourLocal 执行当天 + 次日双日采集。 */
+    public List<CollectionOrchestrator.RoundSummary> runEveningTodayAndNextDayRoundFor(LocalDate today) {
+        return runDailyTodayAndNextDayRoundFor(today, resolvePrefetchHour());
+    }
+
+    /** 双日轮次核心执行逻辑（先查当天 25 项，再查后一天/次日 25 项，共 50 项）。 */
+    public List<CollectionOrchestrator.RoundSummary> runDailyTodayAndNextDayRoundFor(LocalDate today,
+                                                                                     int scheduleHour) {
+        LocalDate tomorrow = today.plusDays(1);
+
+        String todayRoundId = CollectionOrchestrator.buildRoundId(today, scheduleHour, false);
+        log.info("触发 {}:00 当天采集轮次 roundId={} targetDate={}", scheduleHour, todayRoundId, today);
         CollectionOrchestrator.RoundSummary s1 =
                 orchestrator.executeRoundForDate(today, todayRoundId, "SCHEDULED");
 
-        String nextRoundId = CollectionOrchestrator.buildRoundId(today, prefetchHour, true);
-        log.info("触发 {}:00 次日预取轮次 roundId={} targetDate={}", prefetchHour, nextRoundId, tomorrow);
+        String nextRoundId = CollectionOrchestrator.buildRoundId(today, scheduleHour, true);
+        log.info("触发 {}:00 次日预取轮次 roundId={} targetDate={}", scheduleHour, nextRoundId, tomorrow);
         CollectionOrchestrator.RoundSummary s2 =
                 orchestrator.executeRoundForDate(tomorrow, nextRoundId, "SCHEDULED");
 
-        return java.util.List.of(s1, s2);
+        return List.of(s1, s2);
     }
 
     /** 服务启动后自动检查未完成上传的任务并就地续传（BR-A-020 / NFR-A-004） */

@@ -2,6 +2,18 @@ import type { RouteRecordRaw } from 'vue-router'
 
 const routes: RouteRecordRaw[] = [
   {
+    path: '/boxue',
+    name: 'seatmap-boxue',
+    component: () => import('./views/BoxueView.vue'),
+    meta: {
+      title: '博学楼导览',
+      module: 'D',
+      roles: ['STUDENT'],
+      navLabel: '博学楼',
+      navOrder: 15,
+    },
+  },
+  {
     path: '/rooms/B2-B204',
     name: 'seatmap-room-demo',
     component: () => import('./views/SeatMapView.vue'),

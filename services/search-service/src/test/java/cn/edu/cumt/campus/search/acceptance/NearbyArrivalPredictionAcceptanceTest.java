@@ -72,8 +72,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * 同楼同层同空座数下 HIGH / MEDIUM / LOW / INSUFFICIENT 混合概率档按降序排列。
  * 本测试未输出精确空座数冒充到达时预计值。</p>
  *
- * <p>未执行（依赖 Issue #68）：IF-C-05 /api/v1/search/tide 楼宇潮汐画像接口当前因历史样本数据源授权未确认
- * （#68 阻塞，冻结基线未授权 C 读取 B 历史数据）尚未实现，潮汐画像接口验收待 #68 解锁后补充；本 PR 不伪造通过。</p>
+ * <p>范围说明：IF-C-05 /api/v1/search/tide 楼宇潮汐画像接口不在本测试范围；C-10 历史样本已改为
+ * 消费 B IF-B-01 聚合并落 C 自有库 `room_tide_daily`（真实环境），本测试仍以内存 Fake 样本驱动预测引擎；
+ * 测试环境 10 天模拟样本适配器与 Kafka 消费聚合另由单元测试覆盖。</p>
  */
 class NearbyArrivalPredictionAcceptanceTest {
 

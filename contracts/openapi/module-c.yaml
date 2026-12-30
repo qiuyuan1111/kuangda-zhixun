@@ -1264,6 +1264,1245 @@ paths:
       x-db-tables:
       - recommendation_record
       - search_session
+  /api/v1/search/student/register:
+    post:
+      operationId: C_API_07
+      summary: C-API-07 学生账号注册
+      description: 学生自助注册账号：校验学号、姓名、密码、确认密码与头像；学号规范化为小写后唯一。成功后创建学生会话并返回会话令牌与学生资料。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728 / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-07
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      requestBody:
+        required: true
+        description: 注册请求；仅允许 studentNo/name/password/confirmPassword/avatar，多余字段返回 40001。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentRegisterRequest'
+      responses:
+        '200':
+          description: 注册成功。code=0，data 为会话令牌、有效期及学生资料。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/StudentAuthData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 注册成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                      expiresAt: '2027-01-27T10:00:00Z'
+                      student:
+                        id: 3f1c2a4e-7b6d-4c8f-9a10-2b3c4d5e6f70
+                        studentNo: '03210001'
+                        name: 张三
+                        avatar: preset:panda
+                        createdAt: '2026-12-28T10:00:00Z'
+        '400':
+          description: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+                  value:
+                    code: 40001
+                    message: 请求包含未定义字段
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '409':
+          description: 40901 学号已注册
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40901 学号已注册
+                  value:
+                    code: 40901
+                    message: 该学号已注册，请直接登录
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/search/student/login:
+    post:
+      operationId: C_API_08
+      summary: C-API-08 学生账号登录
+      description: 学生使用学号和密码登录。同一学号 15 分钟内累计失败 5 次后锁定 15 分钟（42901）；登录失败统一返回 40101，不区分账号不存在或密码错误。成功后签发新会话。学生账号与对话历史持久化扩展；契约 PR
+        关联 STORY-71412728 / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-08
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      requestBody:
+        required: true
+        description: 登录请求；仅允许 studentNo/password，多余字段返回 40001。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentLoginRequest'
+      responses:
+        '200':
+          description: 登录成功。code=0，data 为新的会话令牌、有效期及学生资料。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/StudentAuthData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 登录成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                      expiresAt: '2027-01-27T10:00:00Z'
+                      student:
+                        id: 3f1c2a4e-7b6d-4c8f-9a10-2b3c4d5e6f70
+                        studentNo: '03210001'
+                        name: 张三
+                        avatar: preset:panda
+                        createdAt: '2026-12-28T10:00:00Z'
+        '400':
+          description: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+                  value:
+                    code: 40001
+                    message: 请求包含未定义字段
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效；登录接口学号或密码错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效；登录接口学号或密码错误
+                  value:
+                    code: 40101
+                    message: 学号或密码错误
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 登录失败次数过多（同一学号 15 分钟内累计失败 5 次后锁定 15 分钟）或请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 42901 登录失败次数过多（同一学号 15 分钟内累计失败 5 次后锁定 15 分钟）或请求过于频繁
+                  value:
+                    code: 42901
+                    message: 登录失败次数过多，请 15 分钟后再试
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/search/student/logout:
+    post:
+      operationId: C_API_09
+      summary: C-API-09 学生账号退出登录
+      description: 吊销 X-Student-Session 对应的服务端学生会话。未携带会话或会话已失效时仍返回成功，保证重复退出幂等。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728 / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-09
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
+      - name: X-Student-Session
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 可选学生会话令牌；提供时吊销对应会话，缺失或失效时仍返回成功（幂等退出）。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 退出成功。code=0，data=null；重复退出同样成功。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 退出成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '400':
+          description: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+                  value:
+                    code: 40001
+                    message: 请求包含未定义字段
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/search/student/me:
+    get:
+      operationId: C_API_10
+      summary: C-API-10 获取当前学生资料
+      description: 根据 X-Student-Session 恢复当前登录学生的账号资料；会话缺失、过期或无效返回 40101，不返回密码哈希或会话令牌。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728
+        / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-10
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: X-Student-Session
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 学生登录会话令牌（注册/登录响应 data.token，1~128 个字符）；缺失、过期或无效返回 40101。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 查询成功。code=0，data 为当前学生资料。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/StudentProfile'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 查询成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      id: 3f1c2a4e-7b6d-4c8f-9a10-2b3c4d5e6f70
+                      studentNo: '03210001'
+                      name: 张三
+                      avatar: preset:panda
+                      createdAt: '2026-12-28T10:00:00Z'
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/search/student/profile:
+    patch:
+      operationId: C_API_11
+      summary: C-API-11 更新学生资料
+      description: 更新当前学生的姓名与头像；name 与 avatar 两项均必填，不允许多余字段。需要有效学生会话。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728 / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-11
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
+      - name: X-Student-Session
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 学生登录会话令牌（注册/登录响应 data.token，1~128 个字符）；缺失、过期或无效返回 40101。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      requestBody:
+        required: true
+        description: 资料更新请求；仅允许 name/avatar，多余字段返回 40001。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentProfileUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功。code=0，data 为更新后的学生资料。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/StudentProfile'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 更新成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      id: 3f1c2a4e-7b6d-4c8f-9a10-2b3c4d5e6f70
+                      studentNo: '03210001'
+                      name: 张三
+                      avatar: preset:panda
+                      createdAt: '2026-12-28T10:00:00Z'
+        '400':
+          description: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+                  value:
+                    code: 40001
+                    message: 请求包含未定义字段
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/search/student/chat-history:
+    get:
+      operationId: C_API_12
+      summary: C-API-12 读取学生对话历史
+      description: 读取当前学生保存在服务端的最近对话快照（最多最近 80 条）。无记录或已清空时返回 messages=[]、anonymousSessionId 为空字符串。需要有效学生会话。学生账号与对话历史持久化扩展；契约
+        PR 关联 STORY-71412728 / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-12
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: X-Student-Session
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 学生登录会话令牌（注册/登录响应 data.token，1~128 个字符）；缺失、过期或无效返回 40101。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 读取成功。code=0，data 为对话历史快照。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/StudentChatHistoryData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 读取成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      messages:
+                      - id: 1
+                        role: user
+                        text: 现在去图书馆还有空教室吗？
+                      - id: 2
+                        role: assistant
+                        text: 已为你找到 2 间可推荐教室。
+                      anonymousSessionId: anon-20261228-001
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    put:
+      operationId: C_API_13
+      summary: C-API-13 保存学生对话历史
+      description: 保存当前学生的对话快照（覆盖式 upsert，仅保留最近 80 条）。messages 为空数组时删除已有记录；messages 最多 80 条，每个元素必须为对象且 role 为 user/assistant，序列化后的 JSON 按 UTF-8 编码的字节数不超过
+        512 KiB；anonymousSessionId 可为 null/字符串，字符串长度 1~128 且不得包含 ISO 控制字符或 U+2028/U+2029。需要有效学生会话。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728
+        / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-13
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
+      - name: X-Student-Session
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 学生登录会话令牌（注册/登录响应 data.token，1~128 个字符）；缺失、过期或无效返回 40101。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      requestBody:
+        required: true
+        description: 对话历史保存请求；仅允许 messages/anonymousSessionId，多余字段返回 40001。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentChatHistorySaveRequest'
+      responses:
+        '200':
+          description: 保存成功。code=0，data 为保存后的对话历史快照（anonymousSessionId 已归一化）；messages 为空数组时删除已有记录，并返回 messages=[]、anonymousSessionId 为空字符串。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/StudentChatHistoryData'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 保存成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data:
+                      messages:
+                      - id: 1
+                        role: user
+                        text: 现在去图书馆还有空教室吗？
+                      - id: 2
+                        role: assistant
+                        text: 已为你找到 2 间可推荐教室。
+                      anonymousSessionId: anon-20261228-001
+        '400':
+          description: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+                  value:
+                    code: 40001
+                    message: 请求包含未定义字段
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/search/student/chat-history/clear:
+    post:
+      operationId: C_API_14
+      summary: C-API-14 清空学生对话历史
+      description: 清空当前学生的服务端对话记录；重复调用保持空记录（幂等）。需要有效学生会话。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728 / TASK-71412731。
+      security:
+      - bearerAuth: []
+      x-interface-id: C-API-14
+      x-allowed-principals:
+      - STUDENT
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
+      - name: X-Student-Session
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description: 学生登录会话令牌（注册/登录响应 data.token，1~128 个字符）；缺失、过期或无效返回 40101。
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 清空成功。code=0，data=null。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: 'null'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+              examples:
+                success:
+                  summary: 清空成功
+                  value:
+                    code: 0
+                    message: ok
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '400':
+          description: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40001 参数缺失或格式错误（请求体字段缺失/类型错误/含未定义字段、Idempotency-Key 缺失或超长等）
+                  value:
+                    code: 40001
+                    message: 请求包含未定义字段
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '401':
+          description: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40101 未登录、Bearer 令牌无效，或 X-Student-Session 缺失/过期/无效
+                  value:
+                    code: 40101
+                    message: 缺少有效的 Bearer 令牌
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '403':
+          description: 40301 角色越权（仅允许普通学生 STUDENT）
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                error:
+                  summary: 40301 角色越权（仅允许普通学生 STUDENT）
+                  value:
+                    code: 40301
+                    message: 仅普通学生可访问学生账号功能
+                    traceId: 550e8400-e29b-41d4-a716-446655440000
+                    data: null
+        '429':
+          description: 42901 请求过于频繁
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 50001 服务内部错误
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -1868,4 +3107,217 @@ components:
       required:
       - anonymousSessionId
       - traceId
+      additionalProperties: false
+    StudentAvatar:
+      description: 学生头像：8 个预设标识之一，或 PNG/JPEG/JPG/WEBP/GIF 的 Base64 data URL（总长度不超过 1,500,000，解码后 1 B~1 MiB）。
+      oneOf:
+      - type: string
+        enum:
+        - preset:book
+        - preset:panda
+        - preset:fox
+        - preset:rabbit
+        - preset:cat
+        - preset:penguin
+        - preset:koala
+        - preset:bear
+      - type: string
+        pattern: ^data:image/(png|jpeg|jpg|webp|gif);base64,
+        maxLength: 1500000
+        description: 头像图片 Base64 data URL。
+    StudentProfile:
+      type: object
+      description: 学生账号资料（不包含密码哈希与会话令牌）。
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 学生账号内部标识。
+        studentNo:
+          type: string
+          pattern: ^[a-z0-9_-]{4,20}$
+          description: 规范化后的学号/账号（小写）。
+        name:
+          type: string
+          minLength: 2
+          maxLength: 20
+          description: 姓名（已去除首尾空白）。
+        avatar:
+          $ref: '#/components/schemas/StudentAvatar'
+        createdAt:
+          type: string
+          format: date-time
+          description: 账号创建时间（UTC）。
+      required:
+      - id
+      - studentNo
+      - name
+      - avatar
+      - createdAt
+      additionalProperties: false
+    StudentAuthData:
+      type: object
+      description: 注册/登录成功响应数据：会话令牌、有效期与学生资料。会话令牌仅在注册/登录成功时返回。
+      properties:
+        token:
+          type: string
+          minLength: 43
+          maxLength: 128
+          description: 学生会话令牌（URL-safe Base64，256 位随机值）；后续学生账号与对话历史接口通过 X-Student-Session 请求头传递。
+        expiresAt:
+          type: string
+          format: date-time
+          description: 会话有效期截止时间（UTC，默认签发后 30 天）。
+        student:
+          $ref: '#/components/schemas/StudentProfile'
+      required:
+      - token
+      - expiresAt
+      - student
+      additionalProperties: false
+    StudentRegisterRequest:
+      type: object
+      properties:
+        studentNo:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{4,20}$
+          description: 学号/账号，4~20 位字母、数字、下划线或短横线；服务端规范化为小写。
+        name:
+          type: string
+          minLength: 2
+          maxLength: 20
+          description: 姓名，去除首尾空白后 2~20 个字符。
+        password:
+          type: string
+          minLength: 6
+          maxLength: 32
+          writeOnly: true
+          description: 登录密码，6~32 位。
+        confirmPassword:
+          type: string
+          minLength: 6
+          maxLength: 32
+          writeOnly: true
+          description: 确认密码，必须与 password 一致。
+        avatar:
+          $ref: '#/components/schemas/StudentAvatar'
+      required:
+      - studentNo
+      - name
+      - password
+      - confirmPassword
+      - avatar
+      additionalProperties: false
+    StudentLoginRequest:
+      type: object
+      properties:
+        studentNo:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{4,20}$
+          description: 学号/账号；服务端规范化为小写。
+        password:
+          type: string
+          minLength: 6
+          maxLength: 32
+          writeOnly: true
+          description: 登录密码，6~32 位。
+      required:
+      - studentNo
+      - password
+      additionalProperties: false
+    StudentProfileUpdateRequest:
+      type: object
+      description: 更新当前学生资料；name 与 avatar 两项均必填，不允许多余字段。
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 20
+          description: 姓名，去除首尾空白后 2~20 个字符。
+        avatar:
+          $ref: '#/components/schemas/StudentAvatar'
+      required:
+      - name
+      - avatar
+      additionalProperties: false
+    StudentChatMessage:
+      type: object
+      description: 前端聊天消息快照条目。服务端校验每个元素为对象且 role 为 user/assistant；其余字段按客户端快照原样保存。
+      properties:
+        id:
+          type: integer
+          description: 客户端消息序号。
+        role:
+          type: string
+          enum:
+          - user
+          - assistant
+          description: 消息角色：user=学生，assistant=Agent。
+        text:
+          type: string
+          description: 消息正文。
+        clarify:
+          type: string
+          description: Agent 追问文案（assistant 可选）。
+        candidates:
+          type: object
+          additionalProperties: true
+          description: 候选教室结果快照（assistant 可选）。
+        tide:
+          type: object
+          additionalProperties: true
+          description: 潮汐/附近推荐结果快照（assistant 可选）。
+        fallback:
+          type: string
+          description: 解析超时或失败时的回退提示（assistant 可选）。
+        keep:
+          type: object
+          additionalProperties: true
+          description: 回退时保留的已识别槽位（assistant 可选）。
+        rejected:
+          type: string
+          description: 写意图或提示注入拒绝说明（assistant 可选）。
+        error:
+          type: string
+          description: 流式对话错误提示（assistant 可选）。
+      required:
+      - role
+      additionalProperties: true
+    StudentChatHistoryData:
+      type: object
+      description: 当前学生服务端对话历史快照（最多最近 80 条）。
+      properties:
+        messages:
+          type: array
+          maxItems: 80
+          items:
+            $ref: '#/components/schemas/StudentChatMessage'
+          description: 对话消息快照；无记录或已清空时为空数组。
+        anonymousSessionId:
+          type: string
+          minLength: 0
+          maxLength: 128
+          description: 匿名会话标识；无记录、已清空或 PUT 空数组删除后返回空字符串。
+      required:
+      - messages
+      - anonymousSessionId
+      additionalProperties: false
+    StudentChatHistorySaveRequest:
+      type: object
+      properties:
+        messages:
+          type: array
+          maxItems: 80
+          items:
+            $ref: '#/components/schemas/StudentChatMessage'
+          description: 对话消息快照；最多 80 条，每个元素必须为对象且 role 为 user/assistant；序列化后的 JSON 按 UTF-8 编码的字节数不超过 512 KiB（按 UTF-8 字节长度计算，不是 Java 字符数）；空数组等价于删除已保存记录。
+        anonymousSessionId:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 128
+          description: 匿名会话标识；可为 null。非 null 时须为 1~128 个字符（空串返回 40001），不得包含 ISO 控制字符或 U+2028/U+2029；服务端保存前去除首尾空白后再校验，null 归一化为空字符串。
+      required:
+      - messages
       additionalProperties: false

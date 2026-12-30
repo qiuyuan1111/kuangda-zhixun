@@ -64,6 +64,7 @@ public class OutboxKafkaRelay {
      */
     @Scheduled(fixedDelayString = "${campus.governance.outbox.poll-interval-ms:1000}")
     public int pollAndDispatch() {
+        long startedNanos = System.nanoTime();
         Instant now = now();
         List<OutboxEventRow> due = repository.findDispatchable(now, batchSize);
         int dispatched = 0;
@@ -101,7 +102,15 @@ public class OutboxKafkaRelay {
                 }
             }
         }
+        if (!due.isEmpty()) {
+            log.info("event=outbox_poll due={} dispatched={} durationMs={}",
+                    due.size(), dispatched, elapsedMs(startedNanos));
+        }
         return dispatched;
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     private Instant now() {

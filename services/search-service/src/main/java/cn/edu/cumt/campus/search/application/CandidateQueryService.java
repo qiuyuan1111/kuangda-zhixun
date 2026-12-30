@@ -97,8 +97,8 @@ public class CandidateQueryService {
     /** 业务时钟：所有投影获取时间、座位时效与热点缓存校验共用同一时间源，便于测试注入可控时钟。 */
     private Clock clock = Clock.systemUTC();
 
-    /** 测试用可控时钟入口（仅同包测试可调用，不改变生产装配）。 */
-    void useClock(Clock clock) {
+    /** 测试用可控时钟入口（生产仍使用系统 UTC 时钟）。 */
+    public void useClock(Clock clock) {
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
     }
 

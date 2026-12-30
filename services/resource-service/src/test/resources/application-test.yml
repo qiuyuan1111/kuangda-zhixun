@@ -48,6 +48,8 @@ campus:
       local-root: ./target/test-data/obs
     collector:
       enabled: false
+      hourly-polling-enabled: false
+      daily-run-hour:
       fetcher-mode: mock
       work-dir: ./target/test-data/collector
     agent:

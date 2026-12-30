@@ -14,4 +14,12 @@ import java.util.List;
 public interface TideSamplePort {
 
     List<RoomTideSample> listRoomHistory(String roomId, LocalDate arrivalDate, String slot, String traceId);
+
+    /**
+     * 当前样本是否来自测试环境模拟数据；真实 Kafka 聚合与空实现均返回 false。
+     * 仅用于回答文案明确标注模拟数据，不改变契约字段。
+     */
+    default boolean simulated() {
+        return false;
+    }
 }
