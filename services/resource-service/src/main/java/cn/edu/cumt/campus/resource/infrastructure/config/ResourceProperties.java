@@ -140,6 +140,8 @@ public class ResourceProperties {
 
     public static class Collector {
         private boolean enabled = true;
+        private boolean hourlyPollingEnabled = false;
+        private Integer dailyRunHour;
         private String fetcherMode = "mock";
         private String workDir = "./data/collector";
         private String campus = "南湖校区";
@@ -161,6 +163,22 @@ public class ResourceProperties {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+
+        public boolean isHourlyPollingEnabled() {
+            return hourlyPollingEnabled;
+        }
+
+        public void setHourlyPollingEnabled(boolean hourlyPollingEnabled) {
+            this.hourlyPollingEnabled = hourlyPollingEnabled;
+        }
+
+        public Integer getDailyRunHour() {
+            return dailyRunHour;
+        }
+
+        public void setDailyRunHour(Integer dailyRunHour) {
+            this.dailyRunHour = dailyRunHour;
         }
 
         public String getFetcherMode() {
