@@ -39,7 +39,9 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - `GET /api/v1/governance/health-events`（E-API-20）：`GOVERNANCE_ADMIN` 分页筛选（`page/pageSize/roomId/status`），返回 `items[eventId,sourceModule,healthType,status,occurredAt,detectedAt]`、`page`、`pageSize`、`total`。
 - `GET /api/v1/governance/health-events/{eventId}`（E-API-21）：返回事件 `eventId/healthType/status` 与日志 `logs[action,occurredAt,evidence]`，证据为 JSON 对象。
 - `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；并支持 `campus.governance.health.stale-thresholds` 按故障类别/来源覆盖阈值。
-- Kafka 消费（`HealthEventMessageListener`，`campus.governance.health.kafka-enabled=true` 开启）：消费 A `campus.health.notice.v1`（health.notice）与 B `campus.monitor.invalid.v1`（monitor.invalid），映射为 `HealthSignal` 写入健康事件（含恢复信号），通过 `inbox_event` 按 `consumerGroup+sourceModule+eventId` 去重；未开启/无 Kafka 时测试与本地可继续使用内部 `recordSignal`。定时巡检调度器仍需 A/B 业务健康查询接口（当前冻结契约未定义），待联调补充。
+- Kafka 消费（`HealthEventMessageListener`，`campus.governance.health.kafka-enabled=true` 开启）：消费 A `campus.health.notice.v1`（health.notice）与 B `campus.monitor.invalid.v1`（monitor.invalid），映射为 `HealthSignal` 写入健康事件（含恢复信号），通过 `inbox_event` 按 `consumerGroup+sourceModule+eventId` 去重；未开启/无 Kafka 时测试与本地可继续使用内部 `recordSignal`。
+- FR-E-009 定时巡检框架：`HealthPatrolScheduler`（`campus.governance.health.patrol-enabled=true` 开启，`@Scheduled` 定时执行）→ `HealthPatrolService` → 已注册的 `HealthPatrolProbe` 探针（`domain.port.HealthPatrolProbe`）→ `HealthDiagnosisService.recordSignalInTransaction` 落库；探针异常被隔离记录，非法信号跳过并告警。A 模块 HTTP 探针 `ResourceHealthPatrolProbe`（`patrol-a-enabled=true`，调用 A-API-29/30）与 B 模块 HTTP 探针 `MonitorHealthPatrolProbe`（`patrol-b-enabled=true`，调用 B-HEALTH-01 `/api/v1/monitor/health/rooms`）均仅使用 SERVICE_E 令牌；探针均带本地 HTTP 桩测试。
+- 测试数据：`database/governance/testdata/demo_seed_governance.sql` 提供可重复执行的 E 模块演示/测试数据（仅隔离测试库使用）。
 ## 已实现切片（US-E-003 / TASK-71279120）
 
 管理员工单受理与状态流转（Issue #328），要求 `GOVERNANCE_ADMIN` 角色：
@@ -153,6 +155,9 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 | `GOVERNANCE_OUTBOX_KAFKA_ENABLED` / `GOVERNANCE_HEALTH_KAFKA_ENABLED` | 开启 restriction.changed Outbox 投递中继 / A、B 健康事件 Kafka 消费 | `false` |
 | `GOVERNANCE_KAFKA_GROUP_ID` | 健康事件消费组 | `campus-e-governance-v1` |
 | `GOVERNANCE_HEALTH_NOTICE_TOPIC` / `GOVERNANCE_MONITOR_INVALID_TOPIC` | 健康事件订阅 Topic | `campus.health.notice.v1` / `campus.monitor.invalid.v1` |
+| `GOVERNANCE_HEALTH_PATROL_ENABLED` / `GOVERNANCE_HEALTH_PATROL_INTERVAL_MS` / `GOVERNANCE_HEALTH_PATROL_INITIAL_DELAY_MS` | FR-E-009 定时巡检开关与间隔（需注册 HealthPatrolProbe） | `false` / `5000` / `5000` |
+| `GOVERNANCE_HEALTH_PATROL_A_ENABLED` | 启用 A 模块健康巡检 HTTP 探针（调用 A-API-29/30，需 `RESOURCE_BASE_URL` 与具备 SERVICE_E 角色的服务令牌） | `false` |
+| `GOVERNANCE_HEALTH_PATROL_B_ENABLED` / `MONITOR_BASE_URL` | 启用 B 模块健康巡检 HTTP 探针与 B 服务基地址（调用 B-HEALTH-01，需 SERVICE_E 令牌） | `false` / `http://127.0.0.1:8082` |
 | `campus.governance.health.stale-thresholds` | 按故障类别/来源覆盖 T 的规则表（配置新增，无需改代码） | 空 |
 | `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换）；`EXTERNAL` 令牌可配 `allowed-rooms` | 空 |
 | `campus.governance.report.template` / `template-version` | Word 报告模板资源位置与版本标识（新增模板仅需新增资源并改配置） | `classpath:report-templates/default-v1.txt` / `V1` |
@@ -209,16 +214,6 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 
 验证方式：`mvn test`（JDK 21，H2 + 本地桩）共 124 项用例通过；`tools/nfr/*.py` 通过 `python -m py_compile` 语法检查，`tools/nfr/*.mjs` 通过 `node --check` 语法检查。
 
-## Agent 只读业务工具接口（E-API-22 ~ E-API-26）
+## 结题缺口补齐 Agent（EGCA，tools/gap_agent）
 
-按组长 Agent 体系设计（C 为统一业务 Agent，A/B/D/E 提供只读业务工具），E 模块新增独立只读工具接口，供统一 Agent 通过 `SERVICE_C` 服务令牌或 `GOVERNANCE_ADMIN` 令牌调用（不改既有 E-API/IF-E 冻结接口语义，契约见 `contracts/openapi/module-e.yaml` 与 `campus-openapi.yaml`）：
-
-- `GET /api/v1/governance/agent-tools/tickets`（E-API-22）：工单只读分页查询，参数 `page/pageSize/roomId/status/type`，响应结构与 E-API-08 一致。
-- `GET /api/v1/governance/agent-tools/tickets/{ticketNo}`（E-API-23）：工单只读详情（摘要、审计与证据），响应结构与 E-API-09 一致。
-- `GET /api/v1/governance/agent-tools/health-events`（E-API-24）：健康事件只读分页查询，参数 `page/pageSize/roomId/status`，响应结构与 E-API-20 一致。
-- `GET /api/v1/governance/agent-tools/health-events/{eventId}`（E-API-25）：健康事件只读详情与日志，响应结构与 E-API-21 一致。
-- `GET /api/v1/governance/agent-tools/report-scope`（E-API-26）：只读解析结构化范围或自然语言 `prompt` 为规范化报告范围（`from/to/roomId/prompt`），**不创建报告任务、不写库、不导出文件**；报告导出仍由 `GOVERNANCE_ADMIN` 通过 IF-E-07a 人工确认，符合《编程规范说明》12.1 人工复核要求。
-
-权限与约束：仅 `SERVICE_C` 与 `GOVERNANCE_ADMIN` 可访问；`STUDENT`、`SERVICE_D`、`EXTERNAL` 等返回 403/40301，未认证返回 401/40101；所有工具只读，不修改工单、健康事件、报告任务、快照或私有存储。工具接口与既有管理端接口隔离，既有接口权限保持不变。
-
-验证：`AgentToolIntegrationTest` 覆盖 SERVICE_C/管理员只读访问、越权 401/403、报告范围自然语言解析及零写入断言；全量 `mvn test` 见 PR 证据。
+模块 E 的结题验收辅助工具（Python 3.12，不参与 `mvn test`）：解析课程结业报告要求 docx、扫描工作区文档/仓库/证据，生成缺口台账与 Playbook 草稿，执行章节/引用/防造假/契约一致性自检，并受 L0-L3 人工门禁约束。详见 `tools/gap_agent/README.md`；验证方式：在 `tools/gap_agent/` 下执行 `python -m pytest tests -q`。

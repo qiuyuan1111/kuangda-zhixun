@@ -8,6 +8,8 @@ import {
   acceptTicket,
   closeTicket,
   getTicket,
+  handoverTicket,
+  layoutMappingTicket,
   listTickets,
   PROBLEM_TYPE_OPTIONS,
   repairTicket,
@@ -37,6 +39,8 @@ const conditionByTicket = ref<Record<string, string>>({})
 const verifyForm = reactive({ affectsUse: true, conclusion: '', evidence: '' })
 const repairForm = reactive({ conditionId: '', conclusion: '', evidence: '' })
 const closeForm = reactive({ conclusion: '', closeReason: '' })
+const layoutForm = reactive({ newLayoutVersion: 2, newPosId: '', reliable: true, evidence: '' })
+const handoverForm = reactive({ noticeVersion: '', date: '', slot: '', evidence: '' })
 
 const verified = computed(() => detail.value?.audit?.some((item) => item.action === 'VERIFY') ?? false)
 const nextStep = computed(() =>
@@ -99,6 +103,14 @@ function resetForms() {
   repairForm.evidence = ''
   closeForm.conclusion = ''
   closeForm.closeReason = ''
+  layoutForm.newLayoutVersion = 2
+  layoutForm.newPosId = ''
+  layoutForm.reliable = true
+  layoutForm.evidence = ''
+  handoverForm.noticeVersion = ''
+  handoverForm.date = ''
+  handoverForm.slot = ''
+  handoverForm.evidence = ''
 }
 
 async function openTicket(row: AdminTicketSummary) {
@@ -221,7 +233,61 @@ async function doClose() {
   }
 }
 
+async function doLayoutMapping() {
+  if (!detail.value || actionLoading.value) return
+  if (!layoutForm.evidence.trim() || (layoutForm.reliable && !layoutForm.newPosId.trim())) {
+    actionError.value = '请填写布局映射证据；可靠映射还需填写新位置标识'
+    return
+  }
+  actionLoading.value = true
+  actionError.value = ''
+  actionMessage.value = ''
+  try {
+    await layoutMappingTicket(detail.value.ticket.ticketNo, {
+      version: detail.value.ticket.version,
+      newLayoutVersion: Number(layoutForm.newLayoutVersion),
+      newPosId: layoutForm.reliable ? layoutForm.newPosId.trim() : null,
+      reliable: layoutForm.reliable,
+      evidence: layoutForm.evidence.trim(),
+    })
+    actionMessage.value = '布局映射已登记'
+    await refreshAction(detail.value.ticket.ticketNo)
+  } catch (error) {
+    handleActionError(error)
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function doHandover() {
+  if (!detail.value || actionLoading.value) return
+  if (!handoverForm.noticeVersion.trim() || !handoverForm.date.trim()
+    || !handoverForm.slot.trim() || !handoverForm.evidence.trim()) {
+    actionError.value = '请填写公告版本、日期、时段和移交证据'
+    return
+  }
+  actionLoading.value = true
+  actionError.value = ''
+  actionMessage.value = ''
+  try {
+    await handoverTicket(detail.value.ticket.ticketNo, {
+      version: detail.value.ticket.version,
+      noticeVersion: handoverForm.noticeVersion.trim(),
+      date: handoverForm.date.trim(),
+      slot: handoverForm.slot.trim(),
+      evidence: handoverForm.evidence.trim(),
+    })
+    actionMessage.value = '公告错误移交已登记'
+    await refreshAction(detail.value.ticket.ticketNo)
+  } catch (error) {
+    handleActionError(error)
+  } finally {
+    actionLoading.value = false
+  }
+}
+
 function search() {
+
   page.value = 1
   loadTickets()
 }
@@ -362,6 +428,44 @@ onMounted(loadTickets)
               <el-input v-model="closeForm.closeReason" placeholder="例如：已修复并复核" />
             </el-form-item>
             <el-button type="primary" :loading="actionLoading" @click="doClose">关闭工单</el-button>
+          </el-form>
+        </div>
+
+        <div v-if="detail.ticket.status !== 'CLOSED'" class="workflow-box">
+          <h3>布局映射（E-API-16）</h3>
+          <el-form label-position="top" size="small">
+            <el-form-item label="新布局版本" required>
+              <el-input-number v-model="layoutForm.newLayoutVersion" :min="1" />
+            </el-form-item>
+            <el-form-item label="是否可靠映射">
+              <el-switch v-model="layoutForm.reliable" active-text="可靠" inactive-text="不可靠（转人工复核）" />
+            </el-form-item>
+            <el-form-item label="新位置标识" :required="layoutForm.reliable">
+              <el-input v-model="layoutForm.newPosId" placeholder="可靠映射时必填，如 P-B2B204-V2-0106" />
+            </el-form-item>
+            <el-form-item label="映射依据" required>
+              <el-input v-model="layoutForm.evidence" type="textarea" :rows="2" placeholder="例如：布局 V2 坐标对照记录" />
+            </el-form-item>
+            <el-button type="primary" :loading="actionLoading" @click="doLayoutMapping">提交布局映射</el-button>
+          </el-form>
+        </div>
+
+        <div v-if="detail.ticket.status === 'PROCESSING' || detail.ticket.status === 'MANUAL_REVIEW'" class="workflow-box">
+          <h3>公告错误人工移交（E-API-14）</h3>
+          <el-form label-position="top" size="small">
+            <el-form-item label="原公告版本" required>
+              <el-input v-model="handoverForm.noticeVersion" placeholder="如 NTC-20261227-000001" maxlength="36" />
+            </el-form-item>
+            <el-form-item label="目标日期" required>
+              <el-input v-model="handoverForm.date" placeholder="如 2026-12-27" maxlength="10" />
+            </el-form-item>
+            <el-form-item label="时段" required>
+              <el-input v-model="handoverForm.slot" placeholder="如 S3" maxlength="16" />
+            </el-form-item>
+            <el-form-item label="移交证据" required>
+              <el-input v-model="handoverForm.evidence" type="textarea" :rows="2" placeholder="例如：现场公告截图与核对依据" />
+            </el-form-item>
+            <el-button type="primary" :loading="actionLoading" @click="doHandover">提交人工移交</el-button>
           </el-form>
         </div>
 

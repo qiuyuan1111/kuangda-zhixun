@@ -355,3 +355,41 @@ async def test_slot_missing_ambiguous_or_closed(api, live, slots, code):
     live.policy.write_text(json.dumps(policy | {"slots": slots}))
     res = await http.get(ROOT + "/latest", headers=live.headers())
     assert res.json()["code"] == code and not live.calls and not reader.method_calls
+
+
+HEALTH = "/api/v1/monitor/health/rooms"
+
+
+async def test_health_is_a_separate_service_grant(api, live, monkeypatch):
+    from unittest.mock import MagicMock
+
+    http, reader = api
+    tx = MagicMock()
+    cursor = tx.return_value.__enter__.return_value
+    cursor.fetchall.return_value = []
+    monkeypatch.setattr(main.ReadPool, "transaction", tx)
+    assert (await http.get(HEALTH)).status_code == 401
+    assert (await http.get(HEALTH, headers={"Authorization": "Bearer bad"})).status_code == 401
+    headers = live.headers("e", scope="health.read")
+    assert (await http.get(HEALTH, headers=headers)).status_code == 403
+    policy = json.loads(live.policy.read_text())
+    for grant in policy["clients"].values():
+        grant["health"] = {"B3-B101": "health.read", "other": "other.scope"}
+    live.policy.write_text(json.dumps(policy))
+    for identity in ("c", "d"):
+        assert (await http.get(HEALTH, headers=live.headers(identity, scope="health.read"))).status_code == 403
+    assert (await http.get(HEALTH, headers=live.headers("e"))).status_code == 403
+    assert (await http.get(HEALTH + "?roomId=other", headers=headers)).status_code == 403
+    assert (await http.get(ROOT + "/latest", headers=headers)).status_code == 403
+    for query in ("?roomId=", "?roomId=a&roomId=b", "?extra=1"):
+        assert (await http.get(HEALTH + query, headers=headers)).status_code == 400
+    tx.assert_not_called()
+    for query in ("", "?roomId=B3-B101"):
+        response = await http.get(HEALTH + query, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["data"] == []
+        assert response.json()["traceId"] == headers["X-Trace-Id"]
+        assert cursor.execute.call_args.args[1] == (("B3-B101",),)
+    assert cursor.execute.call_count == 2
+    assert not live.calls
+    reader.current.assert_not_called()

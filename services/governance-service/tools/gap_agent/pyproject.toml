@@ -1,0 +1,17 @@
+[project]
+name = "gap-agent"
+version = "1.0.0"
+description = "EGCA: E 模块结题缺口补齐 Agent（规则+LLM 混合，工具调用与人工门禁）"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]

@@ -37,6 +37,30 @@ const routes: RouteRecordRaw[] = [
       navOrder: 10,
     },
   },
+  {
+    path: '/admin/governance/reports',
+    name: 'governance-reports',
+    component: () => import('./views/GovernanceReportsView.vue'),
+    meta: { title: '运营报告', module: 'E', roles: ['GOVERNANCE_ADMIN'], navLabel: '运营报告', navOrder: 20 },
+  },
+  {
+    path: '/admin/governance/health-events',
+    name: 'governance-health-events',
+    component: () => import('./views/HealthEventsView.vue'),
+    meta: { title: '健康事件', module: 'E', roles: ['GOVERNANCE_ADMIN'], navLabel: '健康事件', navOrder: 21 },
+  },
+  {
+    path: '/admin/governance/statistics',
+    name: 'governance-statistics',
+    component: () => import('./views/GovernanceStatisticsView.vue'),
+    meta: { title: '分类统计', module: 'E', roles: ['GOVERNANCE_ADMIN'], navLabel: '分类统计', navOrder: 22 },
+  },
+  {
+    path: '/admin/governance/relations',
+    name: 'governance-relations',
+    component: () => import('./views/GovernanceRelationsView.vue'),
+    meta: { title: '关联处置', module: 'E', roles: ['GOVERNANCE_ADMIN'], navLabel: '关联处置', navOrder: 23 },
+  },
 ]
 
 export default routes
