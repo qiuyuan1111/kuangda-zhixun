@@ -90,9 +90,12 @@ class Component:
    env.update({k:v for k,v in os.environ.items() if k.upper().startswith('ASR_')})
    if os.environ.get('LLM_API_KEY','').strip():
     env.update({k:v for k,v in os.environ.items() if k.upper().startswith(('AGENT_','LLM_'))})
-   data={'campus':{'search':{'auth':{'tokens':{s.tokens['STUDENT']:dict(role='STUDENT',operatorId='student01')}}}}}
+   # 固定坐标优先于高德地理编码；apiKey 置空后不发起高德请求，路径耗时降级为直线估算。
+   manual_coordinates=json.loads((Path(__file__).resolve().parent/'geo_fixed.json').read_text(encoding='utf8'))
+   data={'campus':{'search':{'auth':{'tokens':{s.tokens['STUDENT']:dict(role='STUDENT',operatorId='student01')}},
+     'geo':{'enabled':True,'precomputeOnStartup':True,'apiKey':'','manualCoordinates':manual_coordinates}}}}
    env.update(UPSTREAM_RESOURCE_URL=HOST+'38381',UPSTREAM_MONITOR_URL=HOST+'38382',UPSTREAM_GOVERNANCE_URL=HOST+'38385',UPSTREAM_SERVICE_TOKEN=s.services['C'],
-     GEO_ENABLED='false',CACHE_HOT_NEAR_TTL_SECONDS='0',CACHE_HOT_FAR_TTL_SECONDS='0',CACHE_ELIGIBILITY_TTL_SECONDS='0',CACHE_RESTRICTION_TTL_SECONDS='0',
+     CACHE_HOT_NEAR_TTL_SECONDS='0',CACHE_HOT_FAR_TTL_SECONDS='0',CACHE_ELIGIBILITY_TTL_SECONDS='0',CACHE_RESTRICTION_TTL_SECONDS='0',
      CACHE_MONITOR_TTL_SECONDS='0',QUERY_TOTAL_BUDGET_MS='8000',UPSTREAM_READ_TIMEOUT_MS='4500',UPSTREAM_CONNECT_TIMEOUT_MS='800',OPEN_WEEK_CHECK_ENABLED='false')
   env['SPRING_APPLICATION_JSON']=json.dumps(data,separators=(',',':'))
   return env
