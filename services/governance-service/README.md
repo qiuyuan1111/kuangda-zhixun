@@ -217,3 +217,15 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 ## 结题缺口补齐 Agent（EGCA，tools/gap_agent）
 
 模块 E 的结题验收辅助工具（Python 3.12，不参与 `mvn test`）：解析课程结业报告要求 docx、扫描工作区文档/仓库/证据，生成缺口台账与 Playbook 草稿，执行章节/引用/防造假/契约一致性自检，并受 L0-L3 人工门禁约束。详见 `tools/gap_agent/README.md`；验证方式：在 `tools/gap_agent/` 下执行 `python -m pytest tests -q`。
+
+## 性能耗时日志
+
+治理服务统一输出结构化耗时日志，便于实时观察用户请求与后台任务延迟并定位性能瓶颈（字段遵循 `contracts/common/log_fields.csv`）：
+
+- **所有 HTTP 请求**（`RequestTimingFilter`，事件 `request_timing`）：记录 `method`、`route`（路由模板，不含查询串/请求体/令牌）、`traceId`、`status`、`durationMs`、`outcome`（`SUCCESS`/`DENIED`/`FAILURE`）；覆盖 E-API-08~E-API-26、IF-E-01/02/03/07 等全部 E 接口；
+- **学生反馈提交/本人列表**：`event=feedback_submit` / `event=feedback_mine_list` 带 `durationMs`；
+- **异步报告任务**（`ReportTaskWorker`）：`event=report_generated` 带 `async=true`、`durationMs`、`outcome`；
+- **发件箱 Kafka 中继**（`OutboxKafkaRelay`）：有到期事件时输出 `event=outbox_poll due=... dispatched=... durationMs=...`；
+- **健康事件 Kafka 消费**（`HealthEventMessageListener`）：`event=health_kafka_consumed` 带 `durationMs`。
+
+示例查询（本地/容器日志）：`grep 'event=request_timing' governance.log | sort -t= -k8 -nr` 可对比接口耗时；如需慢请求阈值告警可在日志平台按 `durationMs` 聚合。
