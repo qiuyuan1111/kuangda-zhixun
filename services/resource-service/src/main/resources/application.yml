@@ -63,6 +63,8 @@ campus:
       overdue-initial-delay-ms: ${REVIEW_OVERDUE_INITIAL_DELAY_MS:60000}
     collector:
       enabled: ${COLLECTOR_ENABLED:true}
+      hourly-polling-enabled: ${COLLECTOR_HOURLY_POLLING_ENABLED:false}
+      daily-run-hour: ${COLLECTOR_DAILY_RUN_HOUR:8}
       # 可选：mock | http | playwright
       fetcher-mode: ${COLLECTOR_FETCHER_MODE:mock}
       work-dir: ${COLLECTOR_WORK_DIR:./data/collector}
