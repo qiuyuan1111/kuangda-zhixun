@@ -1,9 +1,33 @@
 <script setup lang="ts">
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import dayjs from 'dayjs'
+import utc from 'dayjs/plugin/utc'
 import { ApiError } from '@/api/client'
 import { createReport, downloadReport, getReport, type ReportView } from '../api'
 
+dayjs.extend(utc)
+
 const form = reactive({ from: '', to: '', roomId: '', prompt: '' })
+const fromDate = ref<Date | null>(null)
+const toDate = ref<Date | null>(null)
+
+function toUtcIso(value: Date | null): string {
+  return value ? dayjs(value).utc().format('YYYY-MM-DDTHH:mm:ss[Z]') : ''
+}
+
+function onFromChange(value: Date | null) {
+  fromDate.value = value
+  form.from = toUtcIso(value)
+}
+
+function onToChange(value: Date | null) {
+  toDate.value = value
+  form.to = toUtcIso(value)
+}
+
+const invalidRange = computed(() =>
+  Boolean(fromDate.value && toDate.value && fromDate.value.getTime() > toDate.value.getTime()),
+)
 const report = ref<ReportView | null>(null)
 const loading = ref(false)
 const downloading = ref(false)
@@ -54,16 +78,24 @@ async function submit() {
   if (loading.value) return
   errorMessage.value = ''
   message.value = ''
-  if (!form.from.trim() && !form.to.trim() && !form.roomId.trim() && !form.prompt.trim()) {
+  if (!form.from && !form.to && !form.roomId.trim() && !form.prompt.trim()) {
     errorMessage.value = '请至少填写时间范围、教室或自然语言描述之一'
+    return
+  }
+  if (invalidRange.value) {
+    errorMessage.value = '起始时间不能晚于结束时间'
+    return
+  }
+  if (form.prompt.trim() && !form.from && !form.to && !form.roomId.trim()) {
+    errorMessage.value = '自然语言范围需包含日期（如 2026-12-27）或教室（如 教室 B2-B204）'
     return
   }
   loading.value = true
   stopPolling()
   try {
     const result = await createReport({
-      from: form.from.trim() || undefined,
-      to: form.to.trim() || undefined,
+      from: form.from || undefined,
+      to: form.to || undefined,
       roomId: form.roomId.trim() || undefined,
       prompt: form.prompt.trim() || undefined,
     })
@@ -112,11 +144,34 @@ onBeforeUnmount(stopPolling)
     </div>
     <div class="panel padded stack">
       <div class="filters">
-        <label>起始时间<input v-model="form.from" placeholder="如 2026-12-27T00:00:00Z" /></label>
-        <label>结束时间<input v-model="form.to" placeholder="如 2026-12-27T23:59:59.999Z" /></label>
+        <label>起始时间
+          <el-date-picker
+            :model-value="fromDate"
+            type="datetime"
+            :teleported="false"
+            placeholder="选择起始日期时间"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            clearable
+            @update:model-value="onFromChange"
+          />
+        </label>
+        <label>结束时间
+          <el-date-picker
+            :model-value="toDate"
+            type="datetime"
+            :teleported="false"
+            placeholder="选择结束日期时间"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            clearable
+            @update:model-value="onToChange"
+          />
+        </label>
         <label>教室标识<input v-model="form.roomId" placeholder="如 B2-B204" maxlength="64" /></label>
       </div>
-      <label>自然语言范围<input v-model="form.prompt" placeholder="如 2026-12-27 教室 B2-B204 的运营报告" maxlength="500" /></label>
+      <label>自然语言范围<input v-model="form.prompt" placeholder="如 2026-12-27 教室 B2-B204" maxlength="500" /></label>
+      <p v-if="invalidRange" role="alert" class="alert">起始时间不能晚于结束时间</p>
       <div class="row">
         <button class="btn primary" :disabled="loading" @click="submit">{{ loading ? '提交中…' : '生成报告' }}</button>
       </div>
@@ -144,5 +199,6 @@ onBeforeUnmount(stopPolling)
 <style scoped>
 .reports{display:grid;gap:18px}.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 label{display:grid;gap:6px;font-size:13px;color:var(--muted)}input{height:36px;border:1px solid var(--line);border-radius:8px;padding:0 10px}
+.el-date-picker{width:100%}
 .row{display:flex;align-items:center;gap:12px}.alert{color:#b42318}
 </style>
