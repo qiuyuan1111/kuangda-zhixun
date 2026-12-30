@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -35,6 +36,7 @@ public class GlobalExceptionHandler {
         String traceId = resolveTraceId(request);
         return ResponseEntity
                 .status(HttpStatus.valueOf(ex.getErrorCode().getHttpStatus()))
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResponse.error(ex.getErrorCode(), ex.getMessage(), traceId));
     }
 
@@ -70,6 +72,7 @@ public class GlobalExceptionHandler {
                 : "请求参数非法";
         return ResponseEntity
                 .status(HttpStatus.valueOf(ErrorCode.BAD_REQUEST.getHttpStatus()))
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResponse.error(ErrorCode.BAD_REQUEST, safeMsg, traceId));
     }
 
@@ -79,6 +82,7 @@ public class GlobalExceptionHandler {
         log.error("未处理异常 traceId={} path={}", traceId, request.getRequestURI(), ex);
         return ResponseEntity
                 .status(HttpStatus.valueOf(ErrorCode.INTERNAL_ERROR.getHttpStatus()))
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR, null, traceId));
     }
 

@@ -265,9 +265,9 @@ class NearbyCacheAndOverloadTest {
     }
 
     @Test
-    void eligibilityVersionOfTargetBuildingArrivalSlotInvalidatesCache() throws Exception {
+    void currentQueryDoesNotAdvanceArrivalByTravelTimeAndStillRevalidatesEligibility() throws Exception {
         properties.getCache().setEligibilityTtlSeconds(1);
-        clock.set(Instant.parse("2026-12-17T01:58:00Z")); // 09:58 Asia/Shanghai -> 参考到达 S3
+        clock.set(Instant.parse("2026-12-17T01:58:00Z")); // 09:58 Asia/Shanghai -> 当前参考到达 S3
         resource.mapping = twoSlotMapping();
         service = new NearbySearchService(resource, monitor, resource.governance, store, properties,
                 new InMemoryProjectionCacheFactory(), clock);
@@ -275,11 +275,6 @@ class NearbyCacheAndOverloadTest {
                 List.of(new RoomEligibility("J1-101", "J1", "教一", 1, "101", "公用多媒体",
                         RoomEligibility.AVAILABLE, null, false, "N-S3", "R-S3", null, null)),
                 List.of(), "SNAP-S3-V1"));
-        EligibilitySnapshot s5First = new EligibilitySnapshot(
-                List.of(new RoomEligibility("J1-101", "J1", "教一", 1, "101", "公用多媒体",
-                        RoomEligibility.AVAILABLE, null, false, "N-V1", "R-V1", null, null)),
-                List.of(), "SNAP-S5-V1");
-        resource.snapshotBySlot.put("2026-12-17|S5", s5First);
 
         NearbyQuery query = new NearbyQuery("D1", null, null, false, "anon-slot");
         NearbyResult first = service.query(query, TRACE);
@@ -287,21 +282,21 @@ class NearbyCacheAndOverloadTest {
                 first.items().stream().map(NearbyRoomItem::roomId).toList());
         assertEquals(1, resource.arrivalChecks.get());
         assertTrue(resource.requestedEligibilityKeys.contains("2026-12-17|S3"));
-        assertTrue(resource.requestedEligibilityKeys.contains("2026-12-17|S5"),
-                "目标楼 D1->J1 骑行 180s 跨入 S5，应纳入版本依赖");
+        assertFalse(resource.requestedEligibilityKeys.contains("2026-12-17|S5"),
+                "未明确到达时刻时目标楼也按当前时刻查询，不得用路程耗时自动推进到下一时段");
 
-        // 等待 A 资格投影 1s 短 TTL 过期（TtlCache 基于真实时钟）；S5 投影版本与教室变化，而参考到达时段 S3 未变。
-        resource.snapshotBySlot.put("2026-12-17|S5", new EligibilitySnapshot(
+        // 等待 A 资格投影 1s 短 TTL 过期（TtlCache 基于真实时钟）；S3 投影版本与教室变化。
+        resource.snapshotBySlot.put("2026-12-17|S3", new EligibilitySnapshot(
                 List.of(new RoomEligibility("J1-102", "J1", "教一", 1, "102", "公用多媒体",
                         RoomEligibility.AVAILABLE, null, false, "N-V2", "R-V2", null, null)),
-                List.of(), "SNAP-S5-V2"));
+                List.of(), "SNAP-S3-V2"));
         monitor.freeSeats.put("J1-102", 7);
         Thread.sleep(1100);
 
         NearbyResult second = service.query(query, TRACE);
         assertEquals(List.of("J1-102"),
                 second.items().stream().map(NearbyRoomItem::roomId).toList(),
-                "目标楼到达时段 A 投影变化必须换键重算，不得命中旧结果");
+                "当前时段 A 投影变化必须换键重算，不得命中旧结果");
         assertNotEquals(first.recommendId(), second.recommendId());
         assertEquals(2, resource.arrivalChecks.get());
     }
