@@ -24,7 +24,7 @@
 - [座位图](../../frontend/src/modules/d/views/SeatMapSvg.vue) 沿用项目绿色主题。实时座位图、图例和回放共用[对勾、人形、书包、问号](../../frontend/src/modules/d/views/SeatIcon.vue)及四态名称。实时图的锁表示 E 暂停推荐，“!”表示限制待核。两者都保留 B 的四态统计，均不计入可推荐空座。状态无法确认时可用数显示“—”。
 - 学生点击可推荐空座，再点“反馈此座位”，D-API-05 签发上下文，经 IF-D-04 进入 E 反馈页。换版、闭室、选择变更或资格失效时放弃已失效的跳转。C-API-06 跨会话绑定仍待 C 确认，当前按普通详情展示。点图例仅在本页突出同类座位。
 - 触控区域最小 44×44 CSS px，座位支持键盘激活。按 25% 逐级缩放（100% 至 200%），以滑动和小图定位查看大教室。窄屏选位后在底部显示操作栏。选择座位不会预留座位。
-- 在 `frontend/` 按公共说明安装依赖后执行 `npm run build`、`npm run test -- --run`。移动端调整后构建成功，17 个测试文件共 102 项通过，其中 D 19 项。开发入口为 `npm run dev`，接口需要可用的服务与认证代理。D 服务在本目录执行 `mvn -B -ntp clean verify`，316 项通过。单独运行 `mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 未通过，现有认证实现有 4 条中级可变引用告警，涉及 `SeatMapAuthProperties`、`SeatMapBearerAuthFilter`、`SeatMapPrincipal`。
+- 在 `frontend/` 按公共说明安装依赖后执行 `npm run build`、`npm run test -- --run`。移动端调整后构建成功，17 个测试文件共 102 项通过，其中 D 19 项。开发入口为 `npm run dev`，接口需要可用的服务与认证代理。D 服务在本目录执行 `mvn -B -ntp clean verify`，359 项通过（含新增 Agent 只读工具 43 项）。单独运行 `mvn -B -ntp compile com.github.spotbugs:spotbugs-maven-plugin:4.10.5.0:check` 未通过，现有认证实现有 4 条中级可变引用告警，涉及 `SeatMapAuthProperties`、`SeatMapBearerAuthFilter`、`SeatMapPrincipal`。
 - M2 原版开发的 [PR #394](https://github.com/qiuyuan1111/kuangda-zhixun/pull/394) 已合入 `develop`，合入提交 `f7d36fd4`。CodeArts 的 Task 71382619、71382620 及 Story 71382617 已按该次合入核实并关闭。新增导览及本次修正需单独评审，未计入上述合入记录。
 
 ### 本机补测结果
@@ -101,10 +101,25 @@ UI-21 座位分布标题旁保留“智选同行 / 选座助手”按钮。学�
   - 数据库：`MYSQL_HOST`/`MYSQL_PORT`、`SEATMAP_DB_NAME`（默认 `campus_seatmap`）、`SEATMAP_DB_USER`、`SEATMAP_DB_PASSWORD`；`spring.datasource.url` 使用 UTC 连接参数。Redis：`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`。
   - Kafka：`KAFKA_BOOTSTRAP_SERVERS`、`SEATMAP_KAFKA_LISTENER_AUTO_STARTUP`；topic/group 默认值与 `@KafkaListener` 一致。
   - 上游服务：`RESOURCE_BASE_URL`（默认 `http://127.0.0.1:8081`）、`MONITOR_BASE_URL`（`http://127.0.0.1:8082`）、`GOVERNANCE_BASE_URL`（`http://127.0.0.1:8085`）、`SEATMAP_UPSTREAM_BUDGET`（默认 `PT1S`）；服务间调用令牌 `SEATMAP_SERVICE_TOKEN`（`SERVICE_D`，未配置时上游调用按依赖不可用失败，不影响进程启动）。
-  - 其它：`SEATMAP_PAGE_TTL`（`PT10M`）、`SEATMAP_LAYOUT_RECHECK`（`PT2S`）、`SEATMAP_FEEDBACK_IDEMPOTENCY_TTL`（`PT24H`）、`SEATMAP_SERVICE_VERSION`（`dev`）、`SEATMAP_STREAM_TICK`（`PT0.2S`）、`SEATMAP_STREAM_QUEUE_CAPACITY`（`64`）、`SEATMAP_STREAM_POLL_TIMEOUT`（`PT5S`）、`SEATMAP_STREAM_RECHECK`（`PT2S`）、`SEATMAP_KAFKA_ERROR_HANDLER_ENABLED`（`true`）、`SEATMAP_KAFKA_DLT_MODULE`（`d`）、`FLYWAY_ENABLED`（默认 `false`，生产 Flyway 不在运行时依赖中）。
+  - Agent 工具开关：`SEATMAP_AGENT_TOOLS_ENABLED`（默认 `false`，对应 `seatmap.agent-tools.enabled`；仅置为 `true` 时暴露 D-API-06~D-API-08，且调用身份必须是 `seatmap.auth.tokens` 中配置为 `SERVICE_C` 且 `allowedRooms` 命中该教室的服务令牌）。
+- 其它：`SEATMAP_PAGE_TTL`（`PT10M`）、`SEATMAP_LAYOUT_RECHECK`（`PT2S`）、`SEATMAP_FEEDBACK_IDEMPOTENCY_TTL`（`PT24H`）、`SEATMAP_SERVICE_VERSION`（`dev`）、`SEATMAP_STREAM_TICK`（`PT0.2S`）、`SEATMAP_STREAM_QUEUE_CAPACITY`（`64`）、`SEATMAP_STREAM_POLL_TIMEOUT`（`PT5S`）、`SEATMAP_STREAM_RECHECK`（`PT2S`）、`SEATMAP_KAFKA_ERROR_HANDLER_ENABLED`（`true`）、`SEATMAP_KAFKA_DLT_MODULE`（`d`）、`FLYWAY_ENABLED`（默认 `false`，生产 Flyway 不在运行时依赖中）。
 - 服务端身份与令牌：不提供默认放行身份。`seatmap.auth.tokens`（默认 `{}`）可按服务器配置映射 `token -> {operatorId, role, sessionId, allowedRooms}`，由 `SeatMapBearerAuthFilter` 解析 `Authorization: Bearer` 并写入 `SeatMapPrincipal`，`SeatMapDetailIdentityResolver`/`SeatMapReplayIdentityResolver` 生成 `Caller`（`roomAllowed` 必须命中 `allowedRooms` 或通配 `*`；学生角色还需非空 `sessionId`）。未配置或令牌不匹配时请求保持未认证（业务接口返回 40101），健康端点不依赖身份。真实认证层可提供自定义 `DetailController.IdentityResolver`/`ReplayController.IdentityResolver` Bean 替换默认装配。
 - 健康检查默认仅探测进程存活：`SEATMAP_HEALTH_DB_ENABLED`/`SEATMAP_HEALTH_REDIS_ENABLED` 默认 `false`，避免在隔离 TEST 基础设施未就绪时进程启动失败；具备真实 MySQL/Redis 后置为 `true` 启用数据库/Redis 健康指标。
 - 启动验证记录（2026-12-21）：`mvn -o -B -ntp clean test` -> **Tests run: 316, Failures: 0, Errors: 0, Skipped: 0**；`mvn -B -ntp -DskipTests package` -> BUILD SUCCESS；设置本地测试用 `SEATMAP_FEEDBACK_CONTEXT_KEY` 后 `java -jar target/seatmap-service-0.1.0-SNAPSHOT.jar` 启动日志 `Tomcat started on port 8084 (http)` / `Started SeatMapServiceApplication in 2.614 seconds`，`curl http://127.0.0.1:8084/actuator/health` -> HTTP 200 `{"status":"UP"}`。未执行：真实 MySQL/Redis/Kafka 连接与迁移、A/B/C/E 实例联调、洁净环境部署复现、前端联调；Kafka 监听在无本地 broker 时仅记录连接告警。
+
+## Agent 只读业务工具接口（D-API-06~D-API-08，提案）
+
+按组长方案 A（C 为统一业务 Agent，A/B/D/E 提供只读业务工具）及 C 的字段反馈，D 提供单间教室的可用性、无编号座位图和查询依据只读工具；不新开聊天入口，不做跨教室搜索或排序，不改变既有 IF-D-01/IF-D-02/IF-D-03、D-API-05 的权限。
+
+- 契约提案（独立契约 PR，见 `contracts/openapi/module-d.yaml` 与 `campus-openapi.yaml`）：
+  - `D-API-06` `GET /api/v1/seatmap/agent-tools/rooms/{roomId}/availability?date=YYYY-MM-DD&slot=S3[&minFree=N][&expectedLayoutVersion=V]`：返回统一上下文、`totalSeats`、四态 `counts`、`restrictedCount`、`restrictionUnknownCount`、`recommendableFree`、回显 `minFree` 与 `minFreeResult`（`MET/NOT_MET/UNKNOWN`）。`minFreeResult` 仅比较 `recommendableFree`（已确认空闲且 `restricted=false`），不是四态 `FREE` 总数；`null` 仅表示无法确认，不能当成 0；仅全部座位可判定且不足时为 `NOT_MET`。四态统计与限制计数相互独立，不重复扣减。
+  - `D-API-07` `GET /api/v1/seatmap/agent-tools/rooms/{roomId}/seat-map?date=...&slot=...[&expectedLayoutVersion=V]`：返回与 availability 同口径 `summary`、`gridRows`、`gridCols`、`sortOrder=ROW_MAJOR` 及无编号座位点（`row/col` 从 1 开始、`x/y` 为 A 原值、四态、独立 `restricted` 标记）；不含 `posId`、`seatKey`、页面键或可操作凭据。
+  - `D-API-08` `GET /api/v1/seatmap/agent-tools/rooms/{roomId}/context?date=...&slot=...[&expectedLayoutVersion=V]`：返回统一上下文：`roomId/date/slot/noticeSlot/noticeVersion/ruleVersion/buildingId/buildingName/floor/roomNo/layoutVersion/source/observedAt/dataStatus/reasonCode`；`dataStatus` 为 `OK/PARTIAL/STALE/MISSING`，`reasonCode` 为 `OK/PARTIAL/NO_OBSERVATION/MONITOR_EXPIRED/MONITOR_INVALID/STATE_UNKNOWN/RESTRICTION_UNKNOWN`。
+- 版本与错误语义：三个接口均支持可选 `expectedLayoutVersion`（首版非强制）；正常响应始终返回实际 `layoutVersion`。版本不一致返回 HTTP 409 / code `40901`，响应头 `X-Reason-Code=LAYOUT_VERSION_MISMATCH`、`X-Current-Layout-Version=<当前版本>`；投影缺失或版本落后返回 40901 且 `X-Reason-Code=PROJECTION_NOT_READY`；`layout_head` 版本/容量/发布时间或坐标行列位置不一致返回 40901 且 `X-Reason-Code=LAYOUT_CONFLICT`。为保持公共错误信封 `data=null`，所有失败响应通过 `X-Reason-Code`（以及 409 的 `X-Current-Layout-Version`）返回机器可读信息：`INVALID_PARAMETER`、`UNAUTHENTICATED`、`FORBIDDEN`、`ROOM_CLOSED`、`ELIGIBILITY_UNKNOWN`、`LAYOUT_MISSING`、`LAYOUT_VERSION_MISMATCH`、`PROJECTION_NOT_READY`、`LAYOUT_CONFLICT`、`RATE_LIMITED`、`INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE`。
+- 权限与只读约束：首版仅允许 `SERVICE_C` 调用并逐间校验授权范围；复用 A 的开放资格与已发布布局（`buildingId/buildingName` 取自 A IF-A-01 台账）、D 已同步的 B 四态与 E 限制；使用 `JdbcLayoutProjection.readExisting` 只读现有投影，不补写布局，不创建 Redis 页面映射，不签发反馈上下文，不写工单，不订阅 SSE。资格无法确认或教室关闭返回 40302 且不读布局/人数；无观测/超龄/限制待核不记 0 空座。
+- 开关与令牌：默认关闭，需设置 `SEATMAP_AGENT_TOOLS_ENABLED=true`，并在 `seatmap.auth.tokens` 为 `SERVICE_C` 角色配置 `allowedRooms`（或 `*`）。未配置或未授权返回 40101/40301。真实部署可提供自定义 `AgentToolController.IdentityResolver` Bean 替换默认装配。
+- 验证：`mvn -B -ntp clean verify` → 359 项通过（新增 `AgentToolIntegrationTest` 40 项、`AgentToolWiringTest` 3 项；覆盖统一上下文、人数三态、旧版期望冲突、投影未就绪、失败头 reasonCode、只读零写入、角色/范围越权及只读数据库账户权限断言）；本机演示和响应样例保留在工作区 `D模块Agent只读工具/`，未提交仓库。
+- 待确认：最终接口编号/命名、合并顺序及 CodeArts/GitHub 工作项关联按组长口径；当前实现默认关闭。
 
 ## D-01 学生详情准入与座位快照
 
