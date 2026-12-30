@@ -60,7 +60,8 @@ public final class AgentIntentParser {
         Map<String, String> params = params(text);
 
         if (ticketNo != null && action != null) {
-            return new AgentIntent(INTENT_ACTION, ticketNo, roomId, status, type, groupBy, date, reportId, action, params);
+            return new AgentIntent(INTENT_ACTION, ticketNo, roomId, status, type, groupBy, date, reportId,
+                    action, params);
         }
         if (ticketNo != null && (text.contains("关联") || text.contains("重复"))) {
             return new AgentIntent(INTENT_RELATION_CANDIDATES, ticketNo, roomId, status, type, groupBy,
@@ -71,24 +72,29 @@ public final class AgentIntentParser {
                     date, reportId, null, params);
         }
         if (reportId != null) {
-            return new AgentIntent(INTENT_REPORT_STATUS, null, roomId, status, type, groupBy, date, reportId, null, params);
+            return new AgentIntent(INTENT_REPORT_STATUS, null, roomId, status, type, groupBy, date, reportId,
+                    null, params);
         }
         if (text.contains("报告") || text.contains("导出")) {
             return new AgentIntent(INTENT_CREATE_REPORT, null, roomId, status, type, groupBy, date, reportId,
                     "CREATE_REPORT", params);
         }
         if (text.contains("健康") || text.toLowerCase().contains("health") || text.contains("巡检")) {
-            return new AgentIntent(INTENT_HEALTH_EVENTS, null, roomId, status, type, groupBy, date, reportId, null, params);
+            return new AgentIntent(INTENT_HEALTH_EVENTS, null, roomId, status, type, groupBy, date, reportId,
+                    null, params);
         }
         if (text.contains("统计") || text.contains("汇总") || text.contains("分布")) {
-            return new AgentIntent(INTENT_TICKET_STATS, null, roomId, status, type, groupBy, date, reportId, null, params);
+            return new AgentIntent(INTENT_TICKET_STATS, null, roomId, status, type, groupBy, date, reportId,
+                    null, params);
         }
         if (text.contains("效能") || text.contains("效率") || text.contains("绩效")) {
-            return new AgentIntent(INTENT_EFFICIENCY, null, roomId, status, type, groupBy, date, reportId, null, params);
+            return new AgentIntent(INTENT_EFFICIENCY, null, roomId, status, type, groupBy, date, reportId,
+                    null, params);
         }
         if (text.contains("积压") || text.contains("超时") || text.contains("工单") || text.contains("列表")
                 || text.contains("哪些") || status != null) {
-            return new AgentIntent(INTENT_TICKET_LIST, null, roomId, status, type, groupBy, date, reportId, null, params);
+            return new AgentIntent(INTENT_TICKET_LIST, null, roomId, status, type, groupBy, date, reportId,
+                    null, params);
         }
         return AgentIntent.of(INTENT_HELP, null, roomId, status, type, groupBy, date, reportId, null);
     }

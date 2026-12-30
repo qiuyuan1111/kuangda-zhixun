@@ -141,7 +141,8 @@ public class HealthEventMessageListener {
                     return Optional.<HealthEvent>empty();
                 }
                 Optional<HealthEvent> event = healthDiagnosisService.recordSignalInTransaction(parsed.signal());
-                log.info("event=health_kafka_consumed eventType={} source={} eventId={} traceId={} durationMs={} outcome=SUCCESS",
+                log.info("event=health_kafka_consumed eventType={} source={} eventId={} traceId={} "
+                                + "durationMs={} outcome=SUCCESS",
                         parsed.eventType(), parsed.sourceModule(), parsed.eventId(), parsed.traceId(),
                         elapsedMs(startedNanos));
                 return event;
