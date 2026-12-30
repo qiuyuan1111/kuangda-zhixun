@@ -63,6 +63,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NearbySearchServiceTest {
 
     private static final ZoneId CAMPUS = ZoneId.of("Asia/Shanghai");
+    /** 固定业务时钟：2026-12-28 10:00（北京时间），避免测试在零点附近到达时刻跨日/跨时段。 */
+    private static final Instant FIXED_NOW = Instant.parse("2026-12-28T02:00:00Z");
+    private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, CAMPUS);
+    private static final OffsetDateTime FIXED_ARRIVAL = OffsetDateTime.ofInstant(FIXED_NOW.plusSeconds(600), CAMPUS);
+    private static final OffsetDateTime FIXED_NOW_LOCAL = OffsetDateTime.ofInstant(FIXED_NOW, CAMPUS);
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655440000";
 
     private FakeResource resource;
@@ -81,7 +86,7 @@ class NearbySearchServiceTest {
         properties = new SearchProperties();
         resource.mapping = fullDayMapping();
         service = new NearbySearchService(resource, monitor, governance, store, properties,
-                new InMemoryProjectionCacheFactory());
+                new InMemoryProjectionCacheFactory(), FIXED_CLOCK);
     }
 
     @Test
@@ -90,7 +95,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00)),
@@ -116,7 +121,7 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J1-305", 2);
         monitor.freeSeats.put("J2-101", 7);
 
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = FIXED_ARRIVAL;
         NearbyResult result = service.query(
                 new NearbyQuery("D1", arriveAt, null, false, "anon-1"), TRACE);
 
@@ -154,7 +159,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00)),
                 Map.of(
@@ -171,10 +176,10 @@ class NearbySearchServiceTest {
         service.close();
         service = new NearbySearchService(resource, monitor, governance, store, properties,
                 new InMemoryProjectionCacheFactory(),
-                (roomId, date, slot, trace) -> samples, Clock.systemUTC());
+                (roomId, date, slot, trace) -> samples, FIXED_CLOCK);
 
         NearbyResult result = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-tide"), TRACE);
+                new NearbyQuery("D1", FIXED_ARRIVAL, null, false, "anon-tide"), TRACE);
 
         assertEquals(1, result.items().size());
         NearbyRoomItem item = result.items().get(0);
@@ -194,7 +199,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"),
                 new BuildingBrief("J3", "教三", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00),
@@ -208,7 +213,7 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J2-201", 4);
         monitor.freeSeats.put("J3-301", 8);
 
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = FIXED_ARRIVAL;
         NearbyResult result = service.query(
                 new NearbyQuery("D1", arriveAt, null, false, "anon-1"), TRACE);
 
@@ -225,7 +230,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"),
                 new BuildingBrief("J3", "教三", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00),
@@ -238,7 +243,7 @@ class NearbySearchServiceTest {
         resource.arrivalEligibility.put("J3-301", RoomEligibility.AVAILABLE);
 
         NearbyResult result = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+                new NearbyQuery("D1", FIXED_ARRIVAL, null, false, "anon-1"), TRACE);
 
         assertEquals(List.of("J1", "J2"),
                 result.targetBuildings().stream().map(b -> b.buildingId()).toList());
@@ -251,7 +256,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00)),
@@ -260,7 +265,7 @@ class NearbySearchServiceTest {
                         key("D1", "J1", TravelMode.RIDE), leg(60, TravelTimeSource.ROUTE),
                         key("D1", "J2", TravelMode.WALK), leg(600, TravelTimeSource.ROUTE),
                         key("D1", "J2", TravelMode.RIDE), leg(300, TravelTimeSource.ROUTE))));
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = FIXED_ARRIVAL;
         resource.snapshot = new EligibilitySnapshot(List.of(
                 room("J1-101", "J1", 1, "101", "AVAILABLE"),
                 room("J2-201", "J2", 2, "201", "AVAILABLE")),
@@ -288,7 +293,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00)),
@@ -297,7 +302,7 @@ class NearbySearchServiceTest {
                         key("D1", "J1", TravelMode.RIDE), leg(60, TravelTimeSource.ROUTE),
                         key("D1", "J2", TravelMode.WALK), leg(600, TravelTimeSource.ROUTE),
                         key("D1", "J2", TravelMode.RIDE), leg(300, TravelTimeSource.ROUTE))));
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = FIXED_ARRIVAL;
         resource.snapshot = new EligibilitySnapshot(List.of(
                 room("J1-101", "J1", 1, "101", "公用多媒体", "AVAILABLE"),
                 room("J1-201", "J1", 2, "201", "自习室", "AVAILABLE"),
@@ -331,7 +336,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00)),
                 Map.of(
@@ -344,7 +349,7 @@ class NearbySearchServiceTest {
         resource.arrivalFailures.add("J1-201");
 
         BizException ex = assertThrows(BizException.class, () -> service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE));
+                new NearbyQuery("D1", FIXED_ARRIVAL, null, false, "anon-1"), TRACE));
         assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
                 "IF-A-02 对全部候选均不可读时返回 50301，不得伪装成 200 空候选");
     }
@@ -354,7 +359,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00)),
                 Map.of(
@@ -368,7 +373,7 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J1-201", 4);
 
         NearbyResult result = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+                new NearbyQuery("D1", FIXED_ARRIVAL, null, false, "anon-1"), TRACE);
 
         assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
                 "单间 IF-A-02 失败时保守剔除该教室，其余已复核可用教室照常返回");
@@ -426,7 +431,7 @@ class NearbySearchServiceTest {
         resource.arrivalDelays.put("J1-101", 2000L);
 
         BizException ex = assertThrows(BizException.class, () -> service.query(
-                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE));
+                new NearbyQuery("J1", FIXED_ARRIVAL, null, true, "anon-1"), TRACE));
         assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode(),
                 "仅查本楼且唯一候选 IF-A-02 复核超时、无可用结果时返回 50301，不得返回 200 空列表");
     }
@@ -445,7 +450,7 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J1-201", 4);
 
         NearbyResult result = service.query(
-                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+                new NearbyQuery("J1", FIXED_ARRIVAL, null, true, "anon-1"), TRACE);
 
         assertEquals(List.of("J1-201"), result.items().stream().map(NearbyRoomItem::roomId).toList(),
                 "部分复核超时但已有可用复核结论时，保留可用候选而非整体 50301");
@@ -464,7 +469,7 @@ class NearbySearchServiceTest {
         resource.arrivalEligibility.put("J1-201", RoomEligibility.UNAVAILABLE);
 
         NearbyResult result = service.query(
-                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+                new NearbyQuery("J1", FIXED_ARRIVAL, null, true, "anon-1"), TRACE);
 
         assertTrue(result.items().isEmpty(), "部分超时且其余教室明确不可用时返回空候选（非全部不可读，不返回 50301）");
         assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList());
@@ -483,7 +488,7 @@ class NearbySearchServiceTest {
         resource.arrivalEligibility.put("J1-201", RoomEligibility.UNAVAILABLE);
 
         NearbyResult result = service.query(
-                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, true, "anon-1"), TRACE);
+                new NearbyQuery("J1", FIXED_ARRIVAL, null, true, "anon-1"), TRACE);
 
         assertTrue(result.items().isEmpty(), "全部教室均明确不可用返回 200 空候选，不得返回 50301");
         assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList());
@@ -496,7 +501,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00)),
@@ -512,7 +517,7 @@ class NearbySearchServiceTest {
         resource.arrivalEligibility.put("J2-201", RoomEligibility.AVAILABLE);
         monitor.freeSeats.put("J1-101", 5);
         monitor.freeSeats.put("J2-201", 5);
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = FIXED_ARRIVAL;
 
         NearbyResult walk = service.query(
                 new NearbyQuery("D1", arriveAt, TravelMode.WALK, false, "anon-1"), TRACE);
@@ -534,7 +539,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"));
-        Instant stale = Instant.now().minus(Duration.ofHours(25));
+        Instant stale = FIXED_NOW.minus(Duration.ofHours(25));
         GeoCoordinate start = new GeoCoordinate(117.00, 34.00);
         GeoCoordinate dest = new GeoCoordinate(117.01, 34.00);
         store.replace(matrix(stale,
@@ -549,18 +554,18 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J1-101", 5);
 
         NearbyResult staleResult = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+                new NearbyQuery("D1", FIXED_ARRIVAL, null, false, "anon-1"), TRACE);
         assertEquals("FALLBACK", staleResult.targetBuildings().get(0).pathSource());
         int expectedWalk = (int) Math.ceil(GeoDistancePolicy.estimateSeconds(start, dest, 80, 1.25) / 60.0);
         assertEquals(expectedWalk, staleResult.targetBuildings().get(0).walkMinutes());
         assertFalse(staleResult.degradeReason().contains("NO_COORD"));
 
         resource.buildings = List.of(new BuildingBrief("J1", "教一", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING)),
                 Map.of()));
         NearbyResult missingResult = service.query(
-                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE);
+                new NearbyQuery("J1", FIXED_ARRIVAL, null, false, "anon-1"), TRACE);
         assertEquals("FALLBACK", missingResult.targetBuildings().get(0).pathSource());
         assertEquals(List.of("J1"), missingResult.targetBuildings().stream().map(b -> b.buildingId()).toList());
         assertTrue(missingResult.degradeReason().contains("NO_COORD"));
@@ -572,7 +577,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00)),
                 Map.of()));
@@ -583,7 +588,7 @@ class NearbySearchServiceTest {
         resource.arrivalEligibility.put("J2-201", RoomEligibility.AVAILABLE);
         monitor.freeSeats.put("J1-101", 5);
         monitor.freeSeats.put("J2-201", 8);
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = FIXED_ARRIVAL;
 
         for (boolean sameBuildingOnly : new boolean[]{true, false}) {
             NearbyResult result = service.query(
@@ -603,7 +608,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(new BuildingGeo("J1", "教一", "TEACHING", null, GeoSource.MISSING),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00)),
                 Map.of()));
@@ -616,7 +621,7 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J2-201", 8);
 
         NearbyResult result = service.query(
-                new NearbyQuery("J1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-coord"), TRACE);
+                new NearbyQuery("J1", FIXED_ARRIVAL, null, false, "anon-coord"), TRACE);
 
         assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
                 "起点缺坐标时只给本楼候选，不使用其他楼坐标伪造跨楼耗时");
@@ -632,7 +637,7 @@ class NearbySearchServiceTest {
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         new BuildingGeo("J2", "教二", "TEACHING", null, GeoSource.MISSING)),
@@ -646,7 +651,7 @@ class NearbySearchServiceTest {
         monitor.freeSeats.put("J2-201", 8);
 
         NearbyResult result = service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-unselected"), TRACE);
+                new NearbyQuery("D1", FIXED_ARRIVAL, null, false, "anon-unselected"), TRACE);
 
         assertEquals(List.of("J1"), result.targetBuildings().stream().map(b -> b.buildingId()).toList(),
                 "起点与候选楼坐标齐全时正常检索最近候选楼，不因其他楼缺坐标全局降级为仅本楼");
@@ -660,7 +665,7 @@ class NearbySearchServiceTest {
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00)),
                 Map.of(
@@ -670,7 +675,7 @@ class NearbySearchServiceTest {
                 List.of(room("J1-101", "J1", 1, "101", "AVAILABLE")), List.of(), "SNAP-1");
         resource.arrivalEligibility.put("J1-101", RoomEligibility.AVAILABLE);
         // 无 B 监测快照 → freeSeatNow 必须为 null，不得折算为 0
-        OffsetDateTime farArrival = OffsetDateTime.now(CAMPUS).plusHours(5);
+        OffsetDateTime farArrival = FIXED_NOW_LOCAL.plusHours(5);
 
         NearbyResult result = service.query(
                 new NearbyQuery("D1", farArrival, null, false, "anon-1"), TRACE);
@@ -687,11 +692,11 @@ class NearbySearchServiceTest {
     void pastArrivalAndUnknownStartBuildingAreRejected() {
         resource.buildings = List.of(new BuildingBrief("D1", "宿舍1", "DORM"));
         BizException past = assertThrows(BizException.class, () -> service.query(
-                new NearbyQuery("D1", OffsetDateTime.now(CAMPUS).minusMinutes(1), null, false, "anon-1"), TRACE));
+                new NearbyQuery("D1", FIXED_NOW_LOCAL.minusMinutes(1), null, false, "anon-1"), TRACE));
         assertEquals(ErrorCode.BAD_REQUEST, past.getErrorCode());
 
         BizException missing = assertThrows(BizException.class, () -> service.query(
-                new NearbyQuery("NO_SUCH", OffsetDateTime.now(CAMPUS).plusMinutes(10), null, false, "anon-1"), TRACE));
+                new NearbyQuery("NO_SUCH", FIXED_ARRIVAL, null, false, "anon-1"), TRACE));
         assertEquals(ErrorCode.NOT_FOUND, missing.getErrorCode());
     }
 
@@ -1110,7 +1115,7 @@ class NearbySearchServiceTest {
             for (int i = 0; i < count; i++) {
                 seats.add(new SeatState("P" + i, SeatState.AVAILABLE, true));
             }
-            Instant captured = captureTime != null ? captureTime : Instant.now().minusSeconds(1);
+            Instant captured = captureTime != null ? captureTime : FIXED_NOW.minusSeconds(1);
             return Optional.of(new MonitorFrame(roomId, 1, captured, seats));
         }
     }

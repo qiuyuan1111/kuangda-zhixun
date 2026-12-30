@@ -158,7 +158,8 @@ public class NearbySearchService {
                 cacheFactory, tideSamplePort, Clock.systemUTC());
     }
 
-    NearbySearchService(ResourceQueryPort resourceQueryPort,
+    /** 供测试注入可控时钟的构造器；生产装配使用带 TideSamplePort 的重载。 */
+    public NearbySearchService(ResourceQueryPort resourceQueryPort,
                         MonitorQueryPort monitorQueryPort,
                         GovernanceQueryPort governanceQueryPort,
                         TravelTimeMatrixStore matrixStore,
@@ -237,7 +238,7 @@ public class NearbySearchService {
         Reach startReach = computeReach(start, start, matrix, matrixFresh, query.travelMode());
         Instant referenceArrivalInstant = query.arriveAt() != null
                 ? query.arriveAt().toInstant()
-                : now.plusSeconds(Math.max(0, startReach.costSeconds()));
+                : now;
         Arrival referenceArrival = resolveArrival(referenceArrivalInstant, traceId);
         if (referenceArrival == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "到达时刻无法匹配教学时段");
@@ -257,7 +258,7 @@ public class NearbySearchService {
             Reach reach = ordered.get(i);
             Instant arrivalInstant = query.arriveAt() != null
                     ? query.arriveAt().toInstant()
-                    : now.plusSeconds(Math.max(0, reach.costSeconds()));
+                    : now;
             Arrival arrival = resolveArrival(arrivalInstant, traceId);
             if (arrival != null) {
                 arrivalDeps.putIfAbsent(arrival.date() + "|" + arrival.slot(), arrival);
@@ -664,7 +665,7 @@ public class NearbySearchService {
 
             Instant arrivalInstant = query.arriveAt() != null
                     ? query.arriveAt().toInstant()
-                    : now.plusSeconds(Math.max(0, reach.costSeconds()));
+                    : now;
             Arrival arrival = resolveArrival(arrivalInstant, traceId);
             if (arrival == null) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "到达时刻无法匹配教学时段");

@@ -54,8 +54,8 @@ class ResourceNearbyAdapterTest {
         ResourceHttpAdapter adapter = new ResourceHttpAdapter(http, new SearchProperties());
         http.next = json("""
                 {"slotMapping":{"doubleSlots":{
-                  "3-4":{"slots":["S3","S4"],"start":"10:10","end":"12:00"},
-                  "5-6":{"slots":["S5","S6"],"start":"14:00","end":"15:40"}
+                  "3-4":{"slots":["S3","S4"],"start":"10:15","end":"12:00"},
+                  "5-6":{"slots":["S5","S6"],"start":"14:00","end":"15:45"}
                 }}}
                 """);
         OpeningSlotMapping mapping = adapter.getOpeningSlotMapping("trace");
@@ -106,7 +106,7 @@ class ResourceNearbyAdapterTest {
                 {"roomId":"J1-305","date":"2026-12-17","slot":"S3","periodPair":"3-4",
                  "eligibility":"UNAVAILABLE","reason":"CLOSED",
                  "noticeVersion":"N-1","ruleVersion":"R-1",
-                 "validFrom":"2026-12-17T10:10:00+08:00","validTo":"2026-12-17T12:00:00+08:00"}
+                 "validFrom":"2026-12-17T10:15:00+08:00","validTo":"2026-12-17T12:00:00+08:00"}
                 """);
         Optional<RoomEligibility> result =
                 adapter.getRoomEligibility("J1-305", LocalDate.parse("2026-12-17"), "S3", "trace");
