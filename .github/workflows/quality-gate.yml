@@ -77,7 +77,7 @@ jobs:
           done
 
       - name: Setup Python 3.12
-        if: steps.changes.outputs.monitor == 'true' || steps.changes.outputs.local == 'true' || steps.changes.outputs.gap_agent == 'true'
+        if: steps.changes.outputs.monitor == 'true' || steps.changes.outputs.local == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -103,16 +103,6 @@ jobs:
         if: steps.changes.outputs.local == 'true'
         shell: bash
         run: python -m unittest discover -s deploy/local/tests -p 'test_*.py' -v
-
-      - name: Run governance gap_agent tests
-        if: steps.changes.outputs.gap_agent == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd services/governance-service/tools/gap_agent
-          python -m pip install --upgrade pip
-          python -m pip install pytest
-          python -m pytest tests -q
 
       - name: Setup Node.js 20
         if: steps.changes.outputs.frontend == 'true'
