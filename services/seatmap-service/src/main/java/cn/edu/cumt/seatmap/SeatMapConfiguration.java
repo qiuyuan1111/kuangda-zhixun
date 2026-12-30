@@ -12,6 +12,7 @@ import cn.edu.cumt.seatmap.application.SeatMapReplay;
 import cn.edu.cumt.seatmap.application.SeatStreamService;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
+import cn.edu.cumt.seatmap.infrastructure.AgentToolsConfiguration;
 import cn.edu.cumt.seatmap.infrastructure.AesGcmFeedbackContextSigner;
 import cn.edu.cumt.seatmap.infrastructure.EventJsonParser;
 import cn.edu.cumt.seatmap.infrastructure.JdbcAccessAudit;
@@ -49,7 +50,8 @@ import java.util.concurrent.TimeUnit;
 
 /** 认证层提供 IdentityResolver 与使用 SERVICE_D 的 ResourceEligibilityClient。 */
 @Configuration(proxyBeanMethods = false)
-@Import({DetailController.class, DetailErrorAdvice.class, StreamController.class, SeatMapKafkaConfiguration.class})
+@Import({DetailController.class, DetailErrorAdvice.class, StreamController.class, SeatMapKafkaConfiguration.class,
+        AgentToolsConfiguration.class})
 public class SeatMapConfiguration {
     @Bean
     RedisPageMappings seatMapPages(StringRedisTemplate redis,

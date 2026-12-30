@@ -1,0 +1,173 @@
+/* D 页沿用公共主题，仅在这里补充触控尺寸与小屏排版。 */
+body:has(.d-screen) .mast .identity {
+  min-height: 44px;
+}
+body:has(.d-screen) .mast .tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.d-screen {
+  --accent: var(--teal);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.d-screen :is(button, .btn, .back, select, input, a) {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+.d-screen .btn {
+  font-size: 14px;
+}
+.d-screen :is(button, .btn):disabled {
+  opacity: 1;
+  background-color: #edf2ef;
+  color: #53675f;
+  border-color: var(--line);
+}
+.d-screen .back {
+  margin: 0;
+  font-size: 14px;
+}
+.d-screen .muted {
+  font-size: 14px;
+}
+.d-screen .chip {
+  font-size: 13px;
+}
+.d-screen :is(button, a, input, select):focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 2px;
+}
+.d-screen label {
+  display: grid;
+  gap: 5px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.d-screen :is(select, input) {
+  font-size: 16px;
+}
+.d-screen .blank {
+  line-height: 1.8;
+}
+@media (max-width: 640px) {
+  /* 在 320px 视口中为非覆盖式滚动条留出空间，只有座位画布可横向滚动。 */
+  body:has(.d-screen) {
+    min-width: 0;
+  }
+  body:has(.d-screen) .stage {
+    padding-top: 12px;
+  }
+  body:has(.d-screen) .mast .bar {
+    padding-top: 4px;
+  }
+  body:has(.d-screen) .mast .brand {
+    min-height: 44px;
+  }
+  .d-screen .padded {
+    padding: 14px;
+  }
+  .d-screen .muted {
+    font-size: 13px;
+  }
+  body:has(.d-screen) .mast .tabs {
+    margin-top: 0;
+    gap: 24px;
+  }
+}
+@media (max-width: 340px) {
+  body:has(.d-screen) .wrap {
+    width: calc(100% - 20px);
+  }
+}
+
+/* D 学生端同行 Agent / 现场报修面板使用的局部语义类（不改公共 base.css）。 */
+.d-screen .eyebrow,
+.repair-sheet .eyebrow {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--teal);
+}
+.d-screen .link-btn,
+.repair-sheet .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 32px;
+}
+.d-screen .link-btn:hover,
+.repair-sheet .link-btn:hover {
+  text-decoration: underline;
+}
+.d-screen .link-btn.subtle,
+.repair-sheet .link-btn.subtle {
+  color: var(--muted);
+  font-weight: 500;
+}
+.d-screen .badge,
+.repair-sheet .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  background: #edf5f2;
+  color: #315e55;
+  white-space: nowrap;
+}
+.d-screen .badge.good,
+.repair-sheet .badge.good {
+  background: #e1f5ea;
+  color: #0a6a50;
+}
+.d-screen .badge.warn,
+.repair-sheet .badge.warn {
+  background: #fff0d8;
+  color: #8a4908;
+}
+.d-screen .badge.danger,
+.repair-sheet .badge.danger {
+  background: #fdebe6;
+  color: #9c3624;
+}
+.d-screen .badge.info,
+.repair-sheet .badge.info {
+  background: #e7f0fb;
+  color: #295687;
+}
+.d-screen .badge.muted,
+.repair-sheet .badge.muted {
+  background: #eef2f3;
+  color: #5d6f72;
+}
+.d-screen .btn.ghost,
+.repair-sheet .btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--teal);
+}
+.d-screen .btn.ghost:not(:disabled):hover,
+.repair-sheet .btn.ghost:not(:disabled):hover {
+  background: #eef7f4;
+  border-color: #c5ded5;
+}
+.repair-sheet .btn {
+  min-height: 44px;
+}
+.repair-sheet :is(button, a, input, select):focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 2px;
+}

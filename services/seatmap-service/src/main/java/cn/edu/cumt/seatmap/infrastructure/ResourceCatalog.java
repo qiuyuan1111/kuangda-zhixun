@@ -1,5 +1,6 @@
 package cn.edu.cumt.seatmap.infrastructure;
 
+import cn.edu.cumt.seatmap.application.AgentSeatTools;
 import cn.edu.cumt.seatmap.application.DetailPage.Room;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader.Catalog;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader.Resources;
@@ -21,9 +22,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /** 仅在 IF-A-02 通过后使用。缓存不提供准入依据。 */
-public final class ResourceCatalog implements Catalog {
-    private record Location(Room room, boolean closed) {}
-    private static final Location UNKNOWN = new Location(new Room(null, null, null), false);
+public final class ResourceCatalog implements Catalog, AgentSeatTools.Catalog {
+    private record Location(Room room, String buildingId, boolean closed) {}
+    private static final Location UNKNOWN = new Location(new Room(null, null, null), null, false);
     private final ResourceEligibilityClient resource;
     private final Cache<String, PublishedLayout> layouts;
     private final Cache<RoomSlot, Location> rooms;
@@ -43,6 +44,19 @@ public final class ResourceCatalog implements Catalog {
         }
         var layout = layouts.get(slot.roomId(), id -> fetch(id, null, traceId));
         return new Resources(result.room(), false, Optional.ofNullable(layout));
+    }
+
+    @Override
+    public AgentSeatTools.Resources lookupForAgent(RoomEligibility eligible, UUID traceId) {
+        RoomSlot slot = new RoomSlot(eligible.roomId(), eligible.date(), eligible.slot());
+        Location result = rooms.get(slot, key -> locate(key, traceId));
+        var info = new AgentSeatTools.RoomInfo(result.buildingId(), result.room().building(),
+                result.room().floor(), result.room().roomNo());
+        if (result.closed()) {
+            return new AgentSeatTools.Resources(info, true, Optional.empty());
+        }
+        var layout = layouts.get(slot.roomId(), id -> fetch(id, null, traceId));
+        return new AgentSeatTools.Resources(info, false, Optional.ofNullable(layout));
     }
 
     public void invalidate(String roomId) {
@@ -101,7 +115,8 @@ public final class ResourceCatalog implements Catalog {
                         JsonNode floor = item.path("floor");
                         return new Location(new Room(item.path("buildingName").textValue(),
                                 floor.isIntegralNumber() && floor.canConvertToInt() && floor.intValue() >= 0
-                                        ? floor.intValue() : null, item.path("roomNo").textValue()), closed);
+                                        ? floor.intValue() : null, item.path("roomNo").textValue()),
+                                item.path("buildingId").textValue(), closed);
                     }
                 }
                 if (data.get("items").isEmpty() || (long) page * integer(data, "pageSize") >= data.path("total").asLong()) {

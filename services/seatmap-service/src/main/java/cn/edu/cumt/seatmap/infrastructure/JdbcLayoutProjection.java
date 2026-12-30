@@ -1,6 +1,7 @@
 package cn.edu.cumt.seatmap.infrastructure;
 
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader.Projection;
+import cn.edu.cumt.seatmap.domain.ProjectionNotReadyException;
 import cn.edu.cumt.seatmap.domain.PublishedLayout;
 import cn.edu.cumt.seatmap.domain.PublishedLayout.Position;
 import cn.edu.cumt.seatmap.domain.SeatObservation;
@@ -60,6 +61,15 @@ public final class JdbcLayoutProjection implements Projection {
             throw conflict();
         }
         return loaded;
+    }
+
+    /** 只读查询遇到投影缺失或版本落后时抛出 ProjectionNotReadyException；版本/几何不一致仍由 current 抛冲突。 */
+    public Map<String, SeatObservation> readExisting(PublishedLayout layout) {
+        var rows = current(layout);
+        if (rows == null) {
+            throw new ProjectionNotReadyException("布局投影尚未就绪");
+        }
+        return Map.copyOf(rows);
     }
 
     void verify(PublishedLayout layout) {
