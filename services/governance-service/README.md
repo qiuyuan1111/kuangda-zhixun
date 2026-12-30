@@ -229,3 +229,20 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 - **健康事件 Kafka 消费**（`HealthEventMessageListener`）：`event=health_kafka_consumed` 带 `durationMs`。
 
 示例查询（本地/容器日志）：`grep 'event=request_timing' governance.log | sort -t= -k8 -nr` 可对比接口耗时；如需慢请求阈值告警可在日志平台按 `durationMs` 聚合。
+
+## 治理效能 Agent（GEA）
+
+E 模块业务运行辅助 Agent（设计见《E 模块治理效能 Agent 设计说明书 V1.0》），面向 `GOVERNANCE_ADMIN`，默认只读查询 + 建议，写操作生成动作提案，必须人工确认后才调用既有 E 写接口（沿用幂等键、版本乐观锁与状态机）。
+
+接口（`AgentController`，`/api/v1/governance/agent`，仅 `GOVERNANCE_ADMIN`）：
+
+- `POST /sessions`：创建会话，返回 `sessionId`；
+- `POST /sessions/{sessionId}/messages`：发送消息（`{"message": "..."}`），返回 `intent`、`reply`、`toolCalls`、`degraded` 与可选 `proposal`；
+- `GET /sessions/{sessionId}`：查询会话消息、工具调用与提案；
+- `POST /proposals/{proposalId}/confirm`：确认动作提案并执行（ACCEPT/VERIFY/REPAIR/CLOSE/HANDOVER/RELATION_CONFIRM/RELATION_REJECT/CREATE_REPORT）；
+- `POST /proposals/{proposalId}/reject`：否决提案；
+- `GET /tools`：列出可用只读工具（ticket_list/ticket_detail/ticket_stats/health_events/relation_candidates/report_status）。
+
+实现：`AgentIntentParser`（规则意图与槽位解析）+ `AgentOrchestrator`（感知—决策—行动编排与审计）+ `AgentProposalService`（提案确认/否决）+ `AgentLlmClient`（可选 OpenAI 兼容 LLM，关闭或失败降级规则）+ `JdbcAgentRepository`（会话/消息/工具调用/提案/审计）。迁移：`V20261230_011__add_agent_tables.sql`。管理端页面：`/admin/governance/agent`（治理助手）。
+
+配置（`campus.governance.agent.*`）：`GOVERNANCE_AGENT_ENABLED`（默认 true）、`GOVERNANCE_AGENT_PROPOSAL_TTL`（默认 10m）、`GOVERNANCE_AGENT_LLM_ENABLED`（默认 false）、`GOVERNANCE_AGENT_LLM_TIMEOUT_MS`（默认 3000）、`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`。
