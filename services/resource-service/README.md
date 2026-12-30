@@ -137,3 +137,30 @@
 权限与约束：仅 `SERVICE_C` 与 `RESOURCE_ADMIN` 可访问；其他身份返回 `403/40301`，未认证返回 `401/40101`；严格只读零写入；既有 `IF-A-03` 与 `IF-A-10a` 权限保持不变。
 
 验证：`AgentToolIntegrationTest` 覆盖权限隔离、筛选逻辑、结构化异常摘要、脱敏无 `posId`/无幂等键、零写入与旧接口隔离；详见对应 PR 测试证据。
+
+## 健康巡检只读接口（A-API-29 ~ A-API-30，对接 FR-E-009）
+
+面向模块 E 主动健康巡检（`HealthPatrolProbe`），模块 A 新增两个最小权限只读接口（契约见 `contracts/openapi/module-a.yaml` 与 `campus-openapi.yaml`，关联 Issue `#564` / `STORY-71411622`）：
+
+- `GET /api/v1/resource/health/notices`（A-API-29）：支持 `date` / `slot` / `buildingId` / `roomId` / `page` / `pageSize`；返回 `checkedAt` 与教室时段公告健康状态（`HEALTHY` / `NOTICE_EXPIRED` / `NOTICE_MISSING` / `SOURCE_UNAVAILABLE`），不含原件、审核备注或审核人信息。
+- `GET /api/v1/resource/health/collection-tasks`（A-API-30）：支持 `date` / `from` / `to` / `buildingId` / `status` / `latestOnly`（默认 `true`，先按 `(targetDate, buildingId, periodPair)` 取最新任务再按 `status` 过滤）/ `page` / `pageSize`；返回 `checkedAt` 与脱敏采集任务健康摘要（`SUCCESS` / `FETCH_FAILED` / `UPLOAD_FAILED` / `RUNNING`、`lastSuccessAt`、`completedAt`、脱敏 `errorReason`），不含 `uploadIdempotencyKey`、凭据、URL 或文件路径。
+
+权限与约束：**仅允许 `SERVICE_E` 调用**；其余角色（含 `RESOURCE_ADMIN`/`COLLECTOR_SVC`/`SERVICE_B`/`SERVICE_C`/`SERVICE_D`/`STUDENT`）返 `40301`，未认证返 `40101`；严格只读零写入。验证见 `ResourceHealthPatrolIntegrationTest`（`TC-HP-01` ~ `TC-HP-10`）。
+
+## 模块 A 管理端专属 Agent（ResourceCopilot 智能核验助手）
+
+在保持方案 A 与冻结契约完全不变的前提下，分支 `feat/a-resource-copilot-agent` 在模块 A 管理端独立实现了「矿大资源公告多模态录入与智能核验助手（ResourceCopilot）」：
+
+- **定位与角色边界**：仅限 `RESOURCE_ADMIN` 访问，不向学生端开放、不与 C 模块学生寻座 Agent 冲突；覆盖四类管理端高频痛点：`PATROL`（待审公告与采集异常巡检）、`DIAGNOSE_NOTICE`（公告明细异常诊断与跨楼栋修复建议）、`SCHEDULE_PARSE`（自然语言调课/停课/临关解析与动作草案）、`NOTICE_INGEST`（公众号图文/通知文本多模态录入草案）。
+- **状态机（FSM，9 态枚举）**：`IDLE → PERCEIVING → PLANNING → EXECUTING_TOOL → VERIFYING → AWAITING_HUMAN_CONFIRM → COMPLETED / DEGRADED_FALLBACK / REJECTED`。
+- **双模式策略规划与 3 秒硬超时降级**：`AgentPlannerPort` 封装 `DeterministicRulePlanner`（确定性规则兜底）与 `OpenAiCompatiblePlannerAdapter`（兼容 OpenAI Chat Completions / 视觉多模态，强制 `3000ms` 硬超时，超时或未配置外部模型时自动降级并明确标记 `DEGRADED_FALLBACK`，绝不阻塞业务）。
+- **6 个只读工具白名单（`AgentToolRegistry`）**：`inspect_pending_queue`、`diagnose_notice_anomalies`、`analyze_capacity_drift`、`inspect_collection_health`、`resolve_classroom_catalog`、`preview_publish_impact`（全程 `@Transactional(readOnly = true)`，不含 `posId`、幂等键及个人凭据）。
+- **强制人机协同确认（HITL）与安全防线**：Agent 仅可生成 `ActionProposal` 动作草案，严禁自主执行任何写库/发布/停用操作；人工确认通过后通过原有受保护 UseCase（`IF-A-07a/b`、`IF-A-08`、`IF-A-09`、`IF-A-10d`）落库并全量写入 `resource_audit_log`。Prompt 注入拦截直接终止会话并记录 `SECURITY` 审计日志。
+- **接口与前端入口**：
+  - `GET /api/v1/resource/copilot/capabilities`
+  - `POST /api/v1/resource/copilot/sessions`、`GET /api/v1/resource/copilot/sessions`、`GET /api/v1/resource/copilot/sessions/{sessionId}`
+  - `POST /api/v1/resource/copilot/sessions/{sessionId}/proposals/{proposalId}/confirm`
+  - `POST /api/v1/resource/copilot/sessions/{sessionId}/proposals/{proposalId}/reject`
+  - 前端路由：`/admin/resource/agent`（`frontend/src/modules/a/views/ResourceCopilotView.vue`）
+- **配置项（均可选，无外部密钥也可全功能运行）**：`RESOURCE_AGENT_ENABLED`（默认 `true`）、`RESOURCE_AGENT_DEFAULT_PLANNER`（默认 `AUTO`）、`RESOURCE_AGENT_WORK_DIR`（默认 `./data/agent`，落盘 `sessions.json`，零 Flyway 迁移侵入）、`RESOURCE_AGENT_LLM_BASE_URL`、`RESOURCE_AGENT_LLM_API_KEY`、`RESOURCE_AGENT_LLM_MODEL`（默认 `gpt-4o-mini`）、`RESOURCE_AGENT_TIMEOUT_MS`（默认 `3000`）、`RESOURCE_AGENT_MAX_STEPS`（默认 `4`）、`RESOURCE_AGENT_PROMPT_VERSION`（默认 `RESOURCE-COPILOT-V1.0`）。
+- **测试覆盖**：`ResourceCopilotAgentTest`（9 组集成/安全/HITL/连续行修正/跨楼栋过滤/模拟超时降级用例）与前端 `copilotRules.test.ts`、`copilotApi.test.ts`。

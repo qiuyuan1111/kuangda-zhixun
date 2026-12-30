@@ -14,6 +14,7 @@ from .api import create_app
 from .application import Submit
 from .config import runtime_env
 from .domain import Fault
+from .health import health_router
 from .http_response import respond
 from .infrastructure.access import AdminAccess, Catalog
 from .infrastructure.mysql import MySQL, ReadPool
@@ -70,6 +71,7 @@ def build():
         return resources.current_layout(room, trace, now, slot)
 
     app = create_app(Submit(db, resources), access, env["B_ENV"], lifespan=lifespan)
+    app.include_router(health_router(reads, authorize, clock))
     app.include_router(read_router(FrameReader(reads), authorize, active, clock=clock))
 
     @app.get("/health", include_in_schema=False)

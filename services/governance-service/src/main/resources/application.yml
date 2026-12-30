@@ -47,6 +47,13 @@ campus:
       # Kafka 健康事件消费（A health.notice / B monitor.invalid），生产按环境开启
       kafka-enabled: ${GOVERNANCE_HEALTH_KAFKA_ENABLED:false}
       consumer-group: ${GOVERNANCE_KAFKA_GROUP_ID:campus-e-governance-v1}
+      # FR-E-009 定时巡检：默认关闭，需配置探针实现后开启
+      patrol-enabled: ${GOVERNANCE_HEALTH_PATROL_ENABLED:false}
+      patrol-interval-ms: ${GOVERNANCE_HEALTH_PATROL_INTERVAL_MS:5000}
+      patrol-initial-delay-ms: ${GOVERNANCE_HEALTH_PATROL_INITIAL_DELAY_MS:5000}
+      patrol-a-enabled: ${GOVERNANCE_HEALTH_PATROL_A_ENABLED:false}
+      patrol-b-enabled: ${GOVERNANCE_HEALTH_PATROL_B_ENABLED:false}
+      patrol-b-base-url: ${MONITOR_BASE_URL:http://127.0.0.1:8082}
       topics:
         health-notice: ${GOVERNANCE_HEALTH_NOTICE_TOPIC:campus.health.notice.v1}
         monitor-invalid: ${GOVERNANCE_MONITOR_INVALID_TOPIC:campus.monitor.invalid.v1}

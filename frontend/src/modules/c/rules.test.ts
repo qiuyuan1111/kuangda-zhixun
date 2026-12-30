@@ -123,7 +123,7 @@ describe('C 寻座首页规则', () => {
       '日期格式应为 YYYY-MM-DD',
     )
     expect(validateRoomQuery({ date: '2026-12-22', slot: 'S13', building: '', minFree: 0 })).toBe(
-      '请选择时段 S1～S12',
+      '请选择具体时段',
     )
     expect(
       validateRoomQuery({ date: '2026-12-22', slot: 'S1', building: 'B2', minFree: 201 }),

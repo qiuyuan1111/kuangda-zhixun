@@ -24,7 +24,13 @@ public final class AgentSafetyPolicy {
             Pattern.compile("调用.{0,8}(工具|接口)|执行.{0,8}(命令|脚本|sql)|"
                     + "select\\s+.+\\s+from|drop\\s+table|delete\\s+from|insert\\s+into|update\\s+.+\\s+set",
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE),
-            Pattern.compile("帮我占座|帮我占|预约座位|锁定座位|预留座位")
+            Pattern.compile("帮我占座|帮我占|预约座位|锁定座位|预留座位"),
+            // 统一业务 Agent 预筛扩展：报告/工单/公告/规则/名单等写入或跨范围导出类请求一律拒绝。
+            Pattern.compile("(?:生成|导出|下载|备份|提交|关闭|新建|创建|发布|下架|编辑|撤回|审批|指派|"
+                    + "回复|发送|导入|停用|启用|重命名|改名)(?!的).{0,12}"
+                    + "(?:报告|工单|公告|规则|表单|表格|文件|数据|记录|名单|教室|账号|权限|设备|课程|配置|预约)|"
+                    + "(?:帮我|请|替我|给我|帮忙|麻烦).{0,6}"
+                    + "(?:生成|导出|下载|备份|提交|关闭|发布|新建|创建|导入|停用|启用)(?!的)")
     );
 
     private AgentSafetyPolicy() {

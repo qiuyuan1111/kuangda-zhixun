@@ -6,6 +6,7 @@ import cn.edu.cumt.campus.search.api.GlobalExceptionHandler;
 import cn.edu.cumt.campus.search.application.AgentChatService;
 import cn.edu.cumt.campus.search.application.AsrTranscriptionService;
 import cn.edu.cumt.campus.search.application.CandidateQueryService;
+import cn.edu.cumt.campus.search.application.NearbySearchService;
 import cn.edu.cumt.campus.search.domain.exception.AsrInvalidAudioException;
 import cn.edu.cumt.campus.search.domain.exception.AsrUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.AsrAudio;
@@ -140,7 +141,8 @@ class AsrVoiceSearchAcceptanceTest {
 
         asrService = new AsrTranscriptionService(asrPort, properties, new InMemoryProjectionCacheFactory());
         agentChatService = new AgentChatService(new DeterministicIntentParser(), resourceQueryPort,
-                candidateQueryService, properties, audits::add, new InMemoryProjectionCacheFactory());
+                candidateQueryService, mock(NearbySearchService.class), properties, audits::add,
+                new InMemoryProjectionCacheFactory());
 
         objectMapper = new ObjectMapper().findAndRegisterModules();
         objectMapper.registerModule(new JavaTimeModule());
@@ -332,7 +334,7 @@ class AsrVoiceSearchAcceptanceTest {
                 resourceQueryPort, monitorQueryPort, governanceQueryPort, properties,
                 new InMemoryProjectionCacheFactory());
         AgentChatService realChatService = new AgentChatService(new DeterministicIntentParser(),
-                resourceQueryPort, realCandidateService, properties, audits::add,
+                resourceQueryPort, realCandidateService, mock(NearbySearchService.class), properties, audits::add,
                 new InMemoryProjectionCacheFactory());
         try {
             MockMvc realMvc = buildMvc(asrService, realChatService);
