@@ -5,6 +5,7 @@ import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.domain.port.EventPublisher;
 import cn.edu.cumt.campus.resource.domain.port.IdempotencyStore;
+import cn.edu.cumt.campus.resource.infrastructure.config.ShowcaseOverrideProvider;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ResourceAuditLogEntity;
@@ -66,6 +67,7 @@ public class ResourceManagementUseCase {
     private final EventPublisher eventPublisher;
     private final IdempotencyStore idempotencyStore;
     private final ObjectMapper objectMapper;
+    private final ShowcaseOverrideProvider showcaseOverrideProvider;
 
     public ResourceManagementUseCase(BuildingRepository buildingRepository,
                                      ClassroomRepository classroomRepository,
@@ -74,7 +76,8 @@ public class ResourceManagementUseCase {
                                      ResourceAuditLogRepository auditLogRepository,
                                      EventPublisher eventPublisher,
                                      IdempotencyStore idempotencyStore,
-                                     ObjectMapper objectMapper) {
+                                     ObjectMapper objectMapper,
+                                     ShowcaseOverrideProvider showcaseOverrideProvider) {
         this.buildingRepository = buildingRepository;
         this.classroomRepository = classroomRepository;
         this.seatLayoutRepository = seatLayoutRepository;
@@ -83,6 +86,7 @@ public class ResourceManagementUseCase {
         this.eventPublisher = eventPublisher;
         this.idempotencyStore = idempotencyStore;
         this.objectMapper = objectMapper;
+        this.showcaseOverrideProvider = showcaseOverrideProvider;
     }
 
     /**
@@ -394,11 +398,16 @@ public class ResourceManagementUseCase {
         classroomRepository.findByRoomId(roomId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "教室不存在: " + roomId));
 
+        if (version != null && version < 1) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "version 必须是正整数");
+        }
+        Optional<Map<String, Object>> showcaseLayout = showcaseOverrideProvider.getShowcaseLayout(roomId, version);
+        if (showcaseLayout.isPresent()) {
+            return showcaseLayout.get();
+        }
+
         SeatLayoutEntity layout;
         if (version != null) {
-            if (version < 1) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "version 必须是正整数");
-            }
             layout = seatLayoutRepository.findByRoomIdAndLayoutVersion(roomId, version)
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
                             "未找到指定布局版本: " + roomId + " v" + version));
