@@ -48,6 +48,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -100,7 +101,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AgentChatAcceptanceTest {
 
     private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
-    private static final LocalDate TODAY = LocalDate.now(BEIJING);
+    /** 固定时钟：2026-12-27 10:30（北京时间，教学时段内），避免跨零点导致“明天”日期漂移。 */
+    private static final Instant FIXED_NOW = Instant.parse("2026-12-27T02:30:00Z");
+    private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, BEIJING);
+    private static final LocalDate TODAY = LocalDate.of(2026, 12, 27);
     private static final LocalDate TOMORROW = TODAY.plusDays(1);
     private static final String TRACE_ID = "7f6c1a2b-3d4e-4f5a-8b9c-0d1e2f3a4b5c";
     private static final String STUDENT_TOKEN = "test-student-token";
@@ -137,15 +141,16 @@ class AgentChatAcceptanceTest {
         parser = new SwitchableParser(new DeterministicIntentParser());
         candidateQueryService = new CandidateQueryService(resource, monitor, governance, properties,
                 new InMemoryProjectionCacheFactory());
+        candidateQueryService.useClock(FIXED_CLOCK);
         nearbySearchService = mock(NearbySearchService.class);
-        OffsetDateTime generatedAt = OffsetDateTime.now(BEIJING);
+        OffsetDateTime generatedAt = OffsetDateTime.ofInstant(FIXED_NOW, BEIJING);
         when(nearbySearchService.query(any(), eq(TRACE_ID))).thenReturn(new NearbyResult("rec-tc017",
                 List.of(new NearbyBuilding("J1", "教1楼", 6, 3, "MATRIX")),
                 List.of(new NearbyRoomItem("J1-305", "J1", 3, "305", "AVAILABLE",
                         4, null, null, "HIGH", "SAME_DAY", "MEASURED", 0, "楼内排序")),
                 List.of(), "tide-1.0", "floor-1.0", generatedAt, generatedAt.plusSeconds(900), List.of()));
         agentChatService = new AgentChatService(parser, resource, candidateQueryService, nearbySearchService,
-                properties, audits::add, new InMemoryProjectionCacheFactory());
+                monitor, governance, properties, audits::add, new InMemoryProjectionCacheFactory(), FIXED_CLOCK);
 
         objectMapper = new ObjectMapper().findAndRegisterModules();
         objectMapper.registerModule(new JavaTimeModule());
@@ -180,7 +185,7 @@ class AgentChatAcceptanceTest {
         for (int i = 1; i <= 6; i++) {
             seats305.add(new SeatState(String.format("POS-%02d", i), SeatState.AVAILABLE, true));
         }
-        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1, Instant.now().minusSeconds(5), seats305));
+        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1, FIXED_NOW.minusSeconds(5), seats305));
         monitor.frames.put("J1-306", freshFrame("J1-306", 2));
         monitor.frames.put("J1-307", freshFrame("J1-307", 5));
         governance.restrictions.put("J1-305", new RestrictionSnapshot("J1-305", 1, 1, List.of(
@@ -298,7 +303,7 @@ class AgentChatAcceptanceTest {
     void tcC009_expiredMonitoringFallsBackWithNoValidDataWithoutFabricatedSeats() throws Exception {
         resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
         monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1,
-                Instant.now().minusSeconds(FRESH_THRESHOLD_SECONDS + 300L), seatsAvailable(5)));
+                FIXED_NOW.minusSeconds(FRESH_THRESHOLD_SECONDS + 300L), seatsAvailable(5)));
 
         SseStream stream = chat("明天 S3 教1楼 至少1个空座", null, "tc-009-empty-1");
 
@@ -442,11 +447,12 @@ class AgentChatAcceptanceTest {
      */
     @Test
     void tcC017_tideSlotsClarifiedOnePerRoundAndKeptOnSafeFallback() throws Exception {
-        SseStream first = chat("明天 S3 附近有空教室吗", "sess-tide-clar-1", "tc-017-tide-1");
+        SseStream first = chat("明天 附近有空教室吗", "sess-tide-clar-1", "tc-017-tide-1");
         assertEquals(List.of("session", "clarify", "done"), first.names());
         assertEquals(1, first.event("clarify").data().get("round").asInt());
-        assertEquals(List.of("START_PLACE"),
-                toTextList(first.event("clarify").data().get("missingSlots")));
+        assertEquals(List.of("ARRIVE_AT"),
+                toTextList(first.event("clarify").data().get("missingSlots")),
+                "首句未给起点/目标楼时不再追问楼栋，按时间优先只澄清到达时刻");
 
         SseStream second = chat("我在宿舍1", "sess-tide-clar-1", "tc-017-tide-2");
         assertEquals(List.of("session", "clarify", "done"), second.names());
@@ -470,11 +476,12 @@ class AgentChatAcceptanceTest {
      */
     @Test
     void tcC017_bareTimeReplyOnArriveAtClarifyUsesConfirmedDate() throws Exception {
-        SseStream first = chat("明天 S3 附近有空教室吗", "sess-tide-time-1", "tc-017-time-1");
+        SseStream first = chat("明天 附近有空教室吗", "sess-tide-time-1", "tc-017-time-1");
         assertEquals(List.of("session", "clarify", "done"), first.names());
         assertEquals(1, first.event("clarify").data().get("round").asInt());
-        assertEquals(List.of("START_PLACE"),
-                toTextList(first.event("clarify").data().get("missingSlots")));
+        assertEquals(List.of("ARRIVE_AT"),
+                toTextList(first.event("clarify").data().get("missingSlots")),
+                "首句未给起点/目标楼时不再追问楼栋，先澄清到达时刻");
 
         SseStream second = chat("梅苑", "sess-tide-time-1", "tc-017-time-2");
         assertEquals(List.of("session", "clarify", "done"), second.names());
@@ -497,12 +504,13 @@ class AgentChatAcceptanceTest {
      */
     @Test
     void tcC017_walkTravelModePersistsAcrossClarify() throws Exception {
-        SseStream first = chat("我想步行去附近找空教室", "sess-tide-walk-1", "tc-017-walk-1");
+        SseStream first = chat("明天 我在梅苑 步行去附近找空教室", "sess-tide-walk-1", "tc-017-walk-1");
         assertEquals(List.of("session", "clarify", "done"), first.names());
-        assertEquals(List.of("START_PLACE"),
-                toTextList(first.event("clarify").data().get("missingSlots")));
+        assertEquals(List.of("ARRIVE_AT"),
+                toTextList(first.event("clarify").data().get("missingSlots")),
+                "带起点但缺到达时刻时先澄清时间，出行方式保留到下一轮");
 
-        SseStream second = chat("梅苑", "sess-tide-walk-1", "tc-017-walk-2");
+        SseStream second = chat("10:00", "sess-tide-walk-1", "tc-017-walk-2");
         assertEquals(List.of("session", "delta", "tide", "done"), second.names());
         ArgumentCaptor<NearbyQuery> captor = ArgumentCaptor.forClass(NearbyQuery.class);
         verify(nearbySearchService).query(captor.capture(), eq(TRACE_ID));
@@ -567,7 +575,7 @@ class AgentChatAcceptanceTest {
         for (int i = 1; i <= 9; i++) {
             seats.add(new SeatState(String.format("P-%02d", i), SeatState.AVAILABLE, true));
         }
-        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1, Instant.now().minusSeconds(5), seats));
+        monitor.frames.put("J1-305", new MonitorFrame("J1-305", 1, FIXED_NOW.minusSeconds(5), seats));
         governance.restrictions.put("J1-305", new RestrictionSnapshot("J1-305", 1, 1, List.of(
                 new RestrictionItem("P-01", true, "暂停推荐"),
                 new RestrictionItem("P-02", true, "暂停推荐"))));
@@ -598,7 +606,7 @@ class AgentChatAcceptanceTest {
      */
     @Test
     void tcC017_threeSecondHardTimeoutFallsBackAndKeepsTideSlots() throws Exception {
-        SseStream clarify = chat("明天 S3 我在宿舍1 附近", "sess-tide-timeout-1", "tc-017-to-1");
+        SseStream clarify = chat("明天 我在宿舍1 附近", "sess-tide-timeout-1", "tc-017-to-1");
         assertEquals(List.of("session", "clarify", "done"), clarify.names());
         assertEquals(List.of("ARRIVE_AT"),
                 toTextList(clarify.event("clarify").data().get("missingSlots")));
@@ -617,7 +625,8 @@ class AgentChatAcceptanceTest {
         assertTrue(fallback.get("message").asText().contains("普通筛选"));
         JsonNode keep = fallback.get("keep");
         assertEquals(TOMORROW.toString(), keep.get("date").asText());
-        assertEquals("S3", keep.get("slot").asText());
+        assertTrue(keep.get("slot") == null || keep.get("slot").isNull(),
+                "尚未明确时间/时段时不得凭空保留时段");
         assertEquals("D1", keep.get("startPlace").asText());
         assertNull(stream.event("delta"));
         assertNull(stream.event("candidates"));
@@ -650,6 +659,37 @@ class AgentChatAcceptanceTest {
                 "对照用例应等待慢解析约 2200ms 后完成，实际 " + elapsedMs + "ms");
         assertTrue(elapsedMs < TC_C017_HARD_TIMEOUT_MS + TC_C017_SCHEDULING_TOLERANCE_MS,
                 "解析在 3000ms 期限内完成，耗时不得超过硬超时加调度容差，实际 " + elapsedMs + "ms");
+    }
+
+    /**
+     * 统一业务 Agent 的只读信息意图端到端验收：开放规则、楼栋清单、单间教室状态
+     * 均由真实确定性解析器 + 白名单只读工具链路完成，不生成数值、不发 candidates 事件。
+     */
+    @Test
+    void tcInfo_infoIntentsAnswerFromReadOnlyToolsWithoutCandidatesEvent() throws Exception {
+        resource.items = List.of(room("J1-305", RoomEligibility.AVAILABLE, false));
+        monitor.frames.put("J1-305", freshFrame("J1-305", 4));
+
+        SseStream status = chat("教1楼305现在有没有空座", null, "tc-info-status-1");
+        assertEquals(List.of("session", "delta", "done"), status.names());
+        String statusText = status.event("delta").data().path("text").asText();
+        assertTrue(statusText.contains("当前开放"), statusText);
+        assertTrue(statusText.contains("当前有 4 个可推荐空座"), statusText);
+        assertNull(status.event("candidates"), "信息查询不得伪造候选事件");
+        assertEquals("AGENT_SEARCH", audits.get(audits.size() - 1).action());
+        assertEquals("OK", audits.get(audits.size() - 1).reason());
+
+        SseStream rule = chat("教1楼开放时间是什么", null, "tc-info-rule-1");
+        assertEquals(List.of("session", "delta", "done"), rule.names());
+        String ruleText = rule.event("delta").data().path("text").asText();
+        assertTrue(ruleText.contains("1-2节"), ruleText);
+        assertTrue(ruleText.contains("08:00-09:45"), ruleText);
+
+        SseStream directory = chat("学校有哪些教学楼", null, "tc-info-dir-1");
+        assertEquals(List.of("session", "delta", "done"), directory.names());
+        String dirText = directory.event("delta").data().path("text").asText();
+        assertTrue(dirText.contains("教1楼"), dirText);
+        assertFalse(dirText.contains("梅苑"), "只列教学楼，不带学生公寓");
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -828,7 +868,7 @@ class AgentChatAcceptanceTest {
     }
 
     private static MonitorFrame freshFrame(String roomId, int availableSeats) {
-        return new MonitorFrame(roomId, 1, Instant.now().minusSeconds(5), seatsAvailable(availableSeats));
+        return new MonitorFrame(roomId, 1, FIXED_NOW.minusSeconds(5), seatsAvailable(availableSeats));
     }
 
     private static List<SeatState> seatsAvailable(int availableSeats) {

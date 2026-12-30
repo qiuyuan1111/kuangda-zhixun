@@ -4,6 +4,22 @@ server:
 spring:
   application:
     name: search-service
+  datasource:
+    # C 自有库（campus_search），仅保存 C 权威配置与潮汐日聚合统计；不跨库访问 A/B/E
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${SEARCH_DB_NAME:campus_search}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${SEARCH_DB_USER:svc_search_app}
+    password: ${SEARCH_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      auto-offset-reset: ${KAFKA_AUTO_OFFSET_RESET:earliest}
+      group-id: campus-c-seat_state_published-v1
+    listener:
+      auto-startup: ${TIDE_HISTORY_KAFKA_ENABLED:true}
+      ack-mode: record
 
 management:
   endpoints:
@@ -74,7 +90,8 @@ campus:
       language: ${ASR_LANGUAGE:zh-CN}
       max-duration-ms: ${ASR_MAX_DURATION_MS:10000}
       max-audio-bytes: ${ASR_MAX_AUDIO_BYTES:1048576}
-      connect-timeout-ms: ${ASR_CONNECT_TIMEOUT_MS:200}
+      # 公网 WebSocket 建连（DNS/TCP/TLS/握手）通常需数百毫秒，留出抖动余量，避免 200ms 直接误判不可用
+      connect-timeout-ms: ${ASR_CONNECT_TIMEOUT_MS:3000}
       request-timeout-ms: ${ASR_REQUEST_TIMEOUT_MS:1500}
       idempotency-ttl-seconds: ${ASR_IDEMPOTENCY_TTL_SECONDS:600}
       idempotency-max-entries: ${ASR_IDEMPOTENCY_MAX_ENTRIES:1024}
@@ -113,6 +130,12 @@ campus:
       global-qps: ${NEARBY_GLOBAL_QPS:1000}
       global-burst-capacity: ${NEARBY_GLOBAL_BURST_CAPACITY:5000}
       stale-ttl-seconds: ${NEARBY_STALE_TTL_SECONDS:1800}
+    tide:
+      history:
+        # 历史潮汐样本来源：kafka=消费 IF-B-01 实时聚合（真实环境默认）；simulated=仅测试环境使用的 10 天模拟样本
+        mode: ${TIDE_HISTORY_MODE:kafka}
+        lookback-days: ${TIDE_HISTORY_LOOKBACK_DAYS:30}
+        simulated-days: ${TIDE_HISTORY_SIMULATED_DAYS:10}
     sort:
       # NFR-C-012 可替换透明排序规则：default 委托 CandidateSortPolicy，契约枚举与 sortRule 文案不变
       provider: ${SORT_PROVIDER:default}

@@ -93,6 +93,13 @@ class IflytekAsrAdapterTest {
     }
 
     @Test
+    void defaultConnectTimeoutLeavesRoomForPublicWebSocketHandshake() {
+        SearchProperties.Asr asr = new SearchProperties().getAsr();
+        assertTrue(asr.getConnectTimeoutMs() >= 3000,
+                "公网讯飞 WebSocket 建连默认超时应至少为 3000ms");
+    }
+
+    @Test
     void missingCredentialsMapToUnavailable() {
         SearchProperties properties = new SearchProperties();
         properties.getAsr().setProvider("iflytek");
@@ -215,6 +222,23 @@ class IflytekAsrAdapterTest {
             JsonNode frame = mapper.readTree(socketRef.get().sent.get(i));
             assertEquals(expectedStatus[i], frame.path("data").path("status").asInt(-1));
         }
+    }
+
+    @Test
+    void bufferedRecordingIsSentWithoutRealtimePacing() {
+        SearchProperties properties = iflytekProps();
+        ObjectMapper mapper = new ObjectMapper();
+        AtomicReference<FakeWebSocket> socketRef = new AtomicReference<>();
+        IflytekAsrAdapter adapter = adapterWith(properties, mapper, StubMode.NORMAL, socketRef);
+        byte[] pcm = new byte[64_000]; // 2 秒 16kHz/16bit/单声道录音 = 50 帧
+
+        long startNanos = System.nanoTime();
+        AsrTranscript transcript = adapter.transcribe(audio(wav(1, 1, 16000, 16, pcm)), "t-buffered");
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+
+        assertEquals("你好", transcript.text());
+        assertEquals(50, socketRef.get().sent.size());
+        assertTrue(elapsedMs < 1_000, "已录好的音频不应按 40ms/帧实时重放，实际耗时 " + elapsedMs + "ms");
     }
 
     @Test

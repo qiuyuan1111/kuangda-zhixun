@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   streamAgentChat,
   transcribeAudio,
@@ -9,6 +9,21 @@ import {
   type NearbyData,
 } from '../api'
 import { buildingName, clock } from '@/studio/context'
+import { ApiError } from '@/api/client'
+import StudentAvatar from '@/modules/c/components/StudentAvatar.vue'
+import BrandMark from '@/modules/c/components/BrandMark.vue'
+import StudentAccountDialog from '@/modules/c/components/StudentAccountDialog.vue'
+import { useStudentStore } from '../stores/student'
+import {
+  clearChatHistory,
+  loadChatHistory,
+  saveChatHistory,
+  type ChatHistorySnapshot,
+} from '../chatHistory'
+import {
+  fetchRemoteChatHistory,
+} from '../studentChatApi'
+import { createRemoteHistoryQueue } from '../remoteHistoryQueue'
 import {
   applyTranscription,
   downsampleTo16k,
@@ -24,6 +39,7 @@ import {
   fallbackSearchPath,
   freeSeatText,
   isRecommendable,
+  periodLabel,
   nearbySeatNowText,
   nearbySeatRangeText,
   notRecommendableReason,
@@ -45,14 +61,20 @@ interface ChatMessage {
 
 const input = ref('')
 const messages = ref<ChatMessage[]>([])
+const studentStore = useStudentStore()
+const currentStudent = computed(() => studentStore.currentStudent)
 const streaming = ref(false)
+const authDialogOpen = ref(false)
 const recording = ref(false)
 const transcribing = ref(false)
 const voiceError = ref('')
 const voiceHint = ref('')
 const conversationEl = ref<HTMLElement | null>(null)
 let anonymousSessionId = ''
+let activeOwner = ''
+let activeToken = ''
 let nextMessageId = 1
+let historyLoadSeq = 0
 let chatController: AbortController | null = null
 let recorder: MediaRecorder | null = null
 let mediaStream: MediaStream | null = null
@@ -60,10 +82,139 @@ let audioChunks: Blob[] = []
 let recordTimer: number | undefined
 let unmounted = false
 
+function ownerKeyFor(studentId: string | undefined | null): string {
+  return studentId ? `student:${studentId}` : 'guest'
+}
+
+function currentOwnerKey(): string {
+  return ownerKeyFor(studentStore.currentStudent?.id)
+}
+
+function filterMessages(raw: unknown[]): ChatMessage[] {
+  return raw.filter((item): item is ChatMessage => {
+    if (typeof item !== 'object' || item === null) return false
+    const row = item as Partial<ChatMessage>
+    if (row.role !== 'user' && row.role !== 'assistant') return false
+    if (typeof row.id !== 'number') return false
+    if (row.role === 'assistant') {
+      return Boolean(
+        row.text || row.clarify || row.candidates || row.tide || row.fallback ||
+        row.rejected || row.error,
+      )
+    }
+    return typeof row.text === 'string' && row.text.length > 0
+  })
+}
+
+function applySnapshot(owner: string, snapshot: ChatHistorySnapshot<ChatMessage> | null) {
+  activeOwner = owner
+  activeToken = owner.startsWith('student:') && owner === currentOwnerKey() ? studentStore.token : ''
+  const valid = filterMessages(snapshot?.messages ?? [])
+  messages.value = valid
+  anonymousSessionId = snapshot?.anonymousSessionId ?? ''
+  nextMessageId = valid.reduce((max, item) => Math.max(max, item.id), 0) + 1
+}
+
+function applyChatHistory(owner: string) {
+  applySnapshot(owner, loadChatHistory<ChatMessage>(owner))
+}
+
+const remoteHistoryQueue = createRemoteHistoryQueue<ChatMessage>({
+  currentToken: () => studentStore.token,
+  onUnauthorized: () => studentStore.expireSession(),
+})
+
+function persistChat(owner: string = activeOwner, immediate = false) {
+  if (!owner) return
+  saveChatHistory(owner, messages.value, anonymousSessionId)
+  if (owner === activeOwner && owner.startsWith('student:') && activeToken) {
+    remoteHistoryQueue.save(owner, activeToken, messages.value, anonymousSessionId, immediate)
+  }
+}
+
+async function syncRemoteHistory(owner: string, token: string) {
+  const seq = ++historyLoadSeq
+  try {
+    const remote = await fetchRemoteChatHistory<ChatMessage>(token)
+    if (seq !== historyLoadSeq || activeOwner !== owner || activeToken !== token) return
+    const valid = filterMessages(remote.messages)
+    if (valid.length) {
+      applySnapshot(owner, {
+        messages: valid,
+        anonymousSessionId: remote.anonymousSessionId,
+      })
+      saveChatHistory(owner, messages.value, anonymousSessionId)
+      return
+    }
+    if (messages.value.length) {
+      // 服务端暂无记录（例如刚注册或此前保存失败），把当前对话补存到服务端
+      persistChat(owner, true)
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401 && token === studentStore.token) {
+      studentStore.expireSession()
+    }
+    // 网络异常时继续使用本地缓存，不打断当前对话
+  }
+}
+
+function resetGuestState() {
+  activeOwner = 'guest'
+  activeToken = ''
+  messages.value = []
+  anonymousSessionId = ''
+  nextMessageId = 1
+}
+
+if (studentStore.currentStudent) applyChatHistory(currentOwnerKey())
+else resetGuestState()
+
+watch(
+  () => studentStore.currentStudent?.id ?? '',
+  (newId) => {
+    const nextOwner = ownerKeyFor(newId)
+    if (nextOwner === activeOwner) return
+    const previousOwner = activeOwner
+    if (previousOwner !== 'guest') persistChat(previousOwner)
+    historyLoadSeq++
+    if (!newId) {
+      // 未登录不允许使用对话：清空内存中的学生会话，不读取游客历史
+      resetGuestState()
+      return
+    }
+    const token = studentStore.token
+    const cached = loadChatHistory<ChatMessage>(nextOwner)
+    applySnapshot(nextOwner, cached)
+    void syncRemoteHistory(nextOwner, token)
+  },
+)
+
+watch(
+  messages,
+  () => {
+    if (activeOwner) persistChat(activeOwner)
+  },
+  { deep: true },
+)
+
+function clearConversation() {
+  chatController?.abort()
+  streaming.value = false
+  const owner = activeOwner
+  const token = activeToken
+  historyLoadSeq++
+  messages.value = []
+  anonymousSessionId = ''
+  nextMessageId = 1
+  clearChatHistory(owner)
+  remoteHistoryQueue.clear(owner, token)
+}
+
 function handleAgentEvent(event: AgentChatEvent, assistant: ChatMessage) {
   switch (event.event) {
     case 'session':
       anonymousSessionId = event.data.anonymousSessionId
+      persistChat(activeOwner)
       break
     case 'delta':
       assistant.text += event.data.text
@@ -91,6 +242,10 @@ function handleAgentEvent(event: AgentChatEvent, assistant: ChatMessage) {
 
 async function send() {
   const original = input.value.trim()
+  if (!currentStudent.value || !studentStore.token) {
+    authDialogOpen.value = true
+    return
+  }
   if (!original || streaming.value || recording.value || transcribing.value) return
   messages.value.push({ id: nextMessageId++, role: 'user', text: original })
   const assistant: ChatMessage = { id: nextMessageId++, role: 'assistant', text: '' }
@@ -105,14 +260,18 @@ async function send() {
   try {
     await streamAgentChat(original, anonymousSessionId, (event) => {
       if (!controller.signal.aborted) handleAgentEvent(event, assistant)
-    }, controller.signal)
+    }, controller.signal, studentStore.token)
   } catch (error) {
+    if (error instanceof ApiError && error.status === 401 && studentStore.token) {
+      studentStore.expireSession()
+    }
     if (!controller.signal.aborted && !unmounted) assistant.error = describeChatError(error)
   } finally {
     if (chatController === controller) {
       streaming.value = false
       chatController = null
     }
+    persistChat(activeOwner, true)
   }
 }
 
@@ -235,6 +394,7 @@ watch(
 
 onBeforeUnmount(() => {
   unmounted = true
+  persistChat(activeOwner, true)
   chatController?.abort()
   if (recordTimer !== undefined) window.clearTimeout(recordTimer)
   if (recorder && recorder.state !== 'inactive') recorder.stop()
@@ -286,21 +446,28 @@ onBeforeUnmount(() => {
       <div class="header-copy">
         <h1>智能寻座对话</h1>
       </div>
-      <RouterLink class="search-link" to="/search">普通寻座首页</RouterLink>
+      <div class="header-actions">
+        <button type="button" class="clear-chat" @click="clearConversation">清空对话</button>
+        <RouterLink class="search-link" to="/search">普通寻座首页</RouterLink>
+      </div>
     </header>
 
+    <div v-if="!currentStudent" class="chat-login-gate">
+      <BrandMark :size="64" />
+      <h2>登录后使用智能寻座对话</h2>
+      <p>请先注册或登录学生账号；登录后可以使用对话，并与回答的智能寻座助手交流。</p>
+      <button type="button" class="login-gate-button" @click="authDialogOpen = true">注册 / 登录</button>
+    </div>
+
+    <template v-else>
     <div ref="conversationEl" class="conversation" aria-live="polite">
       <article class="message assistant welcome-message">
         <div class="avatar assistant-avatar" aria-hidden="true">
-          <svg viewBox="0 0 32 32" class="lotus-mark">
-            <path d="M16 25c-5.2-.6-8-3.7-8-7.2 3.5-.1 6.2 1.3 8 4.2 1.8-2.9 4.5-4.3 8-4.2 0 3.5-2.8 6.6-8 7.2Z" fill="#c5a55e" opacity=".86" />
-            <path d="M16 21.6c-2.5-2.9-3.2-6.2-1.4-9.3 1.3-2.2 2.8-3.1 4.2-4 1.4.9 2.9 1.8 4.2 4 1.8 3.1 1.1 6.4-1.4 9.3-.7-2.4-1.6-4-2.8-5.2-1.2 1.2-2.1 2.8-2.8 5.2Z" fill="#b79348" opacity=".9" />
-            <path d="M16 23.5c-2.8-1.6-4.8-3.8-5.6-6.7 2.5.4 4.5 1.8 5.6 4.2 1.1-2.4 3.1-3.8 5.6-4.2-.8 2.9-2.8 5.1-5.6 6.7Z" fill="#8e7a49" opacity=".7" />
-          </svg>
+          <BrandMark class="assistant-mark" :size="36" />
         </div>
         <div class="message-bubble">
           <p class="message-text">
-            您好，我是校园智能寻座助手。您可以直接问我教室空座、就近推荐和到达时空座，比如“今天 S3 博二有哪些空教室”，或者“明天 S3 附近有空教室吗”。也可以使用下方语音按键说话。
+            您好，我是校园智能寻座助手。您可以直接问我教室空座、就近推荐和到达时空闲座位，比如“明天10:30去博二有空座吗”，或者“明天第3-4节博二还有空闲座位吗”。也可以使用下方语音按键说话。
           </p>
         </div>
       </article>
@@ -316,22 +483,18 @@ onBeforeUnmount(() => {
             <span class="sr-only">我：</span>
             <p class="message-text">{{ message.text }}</p>
           </div>
-          <div class="avatar user-avatar" aria-hidden="true">
-            <svg viewBox="0 0 40 40" fill="none">
-              <rect width="40" height="40" rx="12" fill="#006B59" />
-              <path d="M8 14l12-6 12 6-12 6z" fill="#F4CA7D" />
-              <path d="M11 19v6l9 4 9-4v-6M14 28v3m12-3v3" stroke="white" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" />
-            </svg>
-          </div>
+          <StudentAvatar
+            v-if="currentStudent"
+            class="user-avatar student-user-avatar"
+            :avatar="currentStudent.avatar"
+            :name="currentStudent.name"
+            :size="32"
+          />
         </template>
 
         <template v-else>
           <div class="avatar assistant-avatar" aria-hidden="true">
-            <svg viewBox="0 0 32 32" class="lotus-mark">
-              <path d="M16 25c-5.2-.6-8-3.7-8-7.2 3.5-.1 6.2 1.3 8 4.2 1.8-2.9 4.5-4.3 8-4.2 0 3.5-2.8 6.6-8 7.2Z" fill="#c5a55e" opacity=".86" />
-              <path d="M16 21.6c-2.5-2.9-3.2-6.2-1.4-9.3 1.3-2.2 2.8-3.1 4.2-4 1.4.9 2.9 1.8 4.2 4 1.8 3.1 1.1 6.4-1.4 9.3-.7-2.4-1.6-4-2.8-5.2-1.2 1.2-2.1 2.8-2.8 5.2Z" fill="#b79348" opacity=".9" />
-              <path d="M16 23.5c-2.8-1.6-4.8-3.8-5.6-6.7 2.5.4 4.5 1.8 5.6 4.2 1.1-2.4 3.1-3.8 5.6-4.2-.8 2.9-2.8 5.1-5.6 6.7Z" fill="#8e7a49" opacity=".7" />
-            </svg>
+            <BrandMark class="assistant-mark" :size="36" />
           </div>
           <div class="message-bubble">
             <span class="sr-only">寻座助手：</span>
@@ -366,7 +529,7 @@ onBeforeUnmount(() => {
                     <div><dt>楼层</dt><dd>{{ item.floor }} 楼</dd></div>
                     <div><dt>可推荐空座</dt><dd>{{ freeSeatText(item) }}</dd></div>
                     <div><dt>数据时间</dt><dd>{{ item.latestCaptureTime ? clock(item.latestCaptureTime) : '暂无' }}</dd></div>
-                    <div><dt>适用时段</dt><dd>{{ item.noticeSlot || '当前时段' }}</dd></div>
+                    <div><dt>适用时段</dt><dd>{{ item.noticeSlot ? periodLabel(item.noticeSlot) : '当前时段' }}</dd></div>
                     <div>
                       <dt>推荐状态</dt>
                       <dd>{{ isRecommendable(item) ? '可推荐' : notRecommendableReason(item) }}</dd>
@@ -397,7 +560,7 @@ onBeforeUnmount(() => {
                   </tbody>
                 </table>
               </div>
-              <p v-else class="no-route">未提供出发地，仅展示教室空座预测。</p>
+              <p v-else class="no-route">未提供出发地，仅展示各教室当前和到达时的可推荐空闲座位。</p>
               <div class="room-list">
                 <article v-for="item in message.tide.items" :key="item.roomId" class="room-result">
                   <h3>{{ buildingNameFor(message.tide, item.building) }} · {{ item.roomNo }}</h3>
@@ -436,7 +599,7 @@ onBeforeUnmount(() => {
         rows="2"
         maxlength="500"
         aria-label="寻座问题"
-        placeholder="输入寻座问题，例如：今天 S3 博二有哪些空教室…"
+        placeholder="输入寻座问题，例如：明天10:30去博二有空座吗…"
         :disabled="streaming || transcribing"
         @keydown.enter.exact.prevent="send"
       />
@@ -466,6 +629,8 @@ onBeforeUnmount(() => {
       <p v-if="voiceHint" class="voice-hint">{{ voiceHint }}</p>
       <p v-if="voiceError" class="error-text" role="alert">{{ voiceError }}</p>
     </form>
+    </template>
+    <StudentAccountDialog v-model="authDialogOpen" mode="register" />
   </section>
 </template>
 
@@ -534,6 +699,19 @@ onBeforeUnmount(() => {
   font-weight: 600;
   letter-spacing: .12em;
 }
+.header-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+.clear-chat {
+  padding: 7px 12px;
+  border: 1px solid rgba(196, 168, 109, .28);
+  border-radius: 999px;
+  background: rgba(255, 252, 243, .55);
+  color: #8b7b60;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.clear-chat:hover { background: #fffdf6; color: #6b5427; }
 .search-link {
   flex: none;
   padding: 7px 15px;
@@ -575,10 +753,45 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 .assistant-avatar {
-  background: radial-gradient(circle at 34% 28%, #fffaf0 0%, #f2e8d4 68%, #e9dcc2 100%);
-  box-shadow: 0 4px 12px rgba(120, 100, 60, .13), inset 0 0 0 2px rgba(203, 177, 123, .35);
+  flex-basis: 36px;
+  width: 36px;
+  height: 36px;
+  margin-top: 2px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: 0 4px 12px rgba(0, 107, 89, .22);
 }
-.lotus-mark { width: 27px; height: 27px; }
+.assistant-mark { width: 36px; height: 36px; border-radius: 10px; }
+.chat-login-gate {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 14px;
+  min-height: 320px;
+  padding: 36px 24px;
+  text-align: center;
+  border: 1px solid rgba(255, 255, 255, .92);
+  border-radius: 22px;
+  background: rgba(255, 253, 247, .88);
+  box-shadow: 0 8px 24px rgba(112, 96, 63, .08);
+  backdrop-filter: blur(4px);
+}
+.chat-login-gate h2 { margin: 4px 0 0; color: var(--teal); font-size: 22px; letter-spacing: .04em; }
+.chat-login-gate p { max-width: 460px; margin: 0; color: #5a6867; font-size: 14px; line-height: 1.8; }
+.login-gate-button {
+  margin-top: 6px;
+  padding: 10px 28px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #b78c37 0%, #a17520 100%);
+  color: #fffaf0;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(160, 118, 34, .23);
+}
+.login-gate-button:hover { filter: brightness(1.05); }
 .user-avatar {
   flex-basis: 32px;
   width: 32px;
@@ -589,6 +802,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 3px 10px rgba(0, 107, 89, .18);
 }
 .user-avatar svg { display: block; width: 100%; height: 100%; }
+.student-user-avatar { border-radius: 50%; box-shadow: 0 3px 10px rgba(0, 107, 89, .18), 0 0 0 2px rgba(255, 252, 243, .8); }
 .message-bubble {
   max-width: min(80%, 690px);
   padding: 15px 21px;

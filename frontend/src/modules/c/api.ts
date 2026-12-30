@@ -246,6 +246,7 @@ export async function streamAgentChat(
   anonymousSessionId: string,
   onEvent: (event: AgentChatEvent) => void,
   signal?: AbortSignal,
+  studentSessionToken = '',
 ): Promise<void> {
   const traceId = createTraceId()
   const headers = new Headers({
@@ -256,6 +257,9 @@ export async function streamAgentChat(
     'X-Trace-Id': traceId,
     'X-Demo-Role': 'STUDENT',
   })
+  if (studentSessionToken.trim()) {
+    headers.set('X-Student-Session', studentSessionToken.trim())
+  }
   const payload: { message: string; anonymousSessionId?: string } = { message }
   if (anonymousSessionId.trim()) payload.anonymousSessionId = anonymousSessionId.trim()
   let response: Response
