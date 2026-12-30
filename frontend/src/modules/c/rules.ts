@@ -1,5 +1,12 @@
 import { ApiError } from '@/api/client'
-import type { RoomItem, SortOption, StaleState, UnavailableScope } from './api'
+import type {
+  AgentFallbackKeep,
+  NearbyRoomItem,
+  RoomItem,
+  SortOption,
+  StaleState,
+  UnavailableScope,
+} from './api'
 
 const STALE_LABELS: Record<StaleState, string> = {
   FRESH: '新鲜 FRESH',
@@ -125,7 +132,7 @@ export function validateRoomQuery(input: {
 }): string | null {
   if (!input.date) return '请选择查询日期'
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return '日期格式应为 YYYY-MM-DD'
-  if (!/^S([1-9]|1[0-2])$/.test(input.slot)) return '请选择时段 S1～S12'
+  if (!/^S([1-9]|1[0-2])$/.test(input.slot)) return '请选择具体时段'
   const building = input.building.trim()
   if (building && building.length > 16) return '楼栋编号长度应为 1～16'
   if (
@@ -144,4 +151,90 @@ export function describeSearchError(error: unknown): string {
     return `${base}${error.traceId ? `（traceId: ${error.traceId}）` : ''}`
   }
   return error instanceof Error ? error.message : '查询失败，请稍后重试'
+}
+
+export function nearbySeatNowText(item: Pick<NearbyRoomItem, 'freeSeatNow'>): string {
+  return item.freeSeatNow === null || item.freeSeatNow === undefined
+    ? '未知/样本不足'
+    : `${item.freeSeatNow} 个`
+}
+
+export function nearbySeatRangeText(
+  item: Pick<NearbyRoomItem, 'freeSeatLow' | 'freeSeatHigh'>,
+): string {
+  if (item.freeSeatLow !== null && item.freeSeatLow !== undefined
+    && item.freeSeatHigh !== null && item.freeSeatHigh !== undefined) {
+    return `${item.freeSeatLow}～${item.freeSeatHigh} 个`
+  }
+  if (item.freeSeatLow !== null && item.freeSeatLow !== undefined) return `下界 ${item.freeSeatLow} 个`
+  if (item.freeSeatHigh !== null && item.freeSeatHigh !== undefined) return `上界 ${item.freeSeatHigh} 个`
+  return '未知/样本不足'
+}
+
+export function seatProbabilityText(value: NearbyRoomItem['seatProbability']): string {
+  const labels: Record<NearbyRoomItem['seatProbability'], string> = {
+    HIGH: '高',
+    MEDIUM: '中',
+    LOW: '低',
+    INSUFFICIENT: '样本不足',
+  }
+  return labels[value]
+}
+
+export function describeChatError(error: unknown): string {
+  if (error instanceof ApiError) {
+    return `${error.message}${error.traceId ? `（traceId: ${error.traceId}）` : ''}`
+  }
+  return error instanceof Error ? error.message : '智能寻座失败，请稍后重试'
+}
+
+/** fallback.keep 转为普通筛选页可识别的查询参数，仅带入普通筛选表单已有字段。 */
+export function fallbackSearchPath(keep?: AgentFallbackKeep | null): string {
+  const params = new URLSearchParams()
+  if (keep?.date && /^\d{4}-\d{2}-\d{2}$/.test(keep.date)) params.set('date', keep.date)
+  if (keep?.slot && /^S([1-9]|1[0-2])$/.test(keep.slot)) params.set('slot', keep.slot)
+  const building = keep?.building?.trim()
+  if (building) params.set('building', building.slice(0, 64))
+  const minFree = keep?.minFree
+  if (typeof minFree === 'number' && Number.isInteger(minFree) && minFree >= 0 && minFree <= 200) {
+    params.set('minFree', String(minFree))
+  }
+  const query = params.toString()
+  return query ? `/search?${query}` : '/search'
+}
+
+/** 将内部单节编号（S1~S12）转为面向用户的“第3-4节”双节段表达，不暴露 S 编号。 */
+export function periodLabel(slot?: string | null): string {
+  if (!slot) return ''
+  const matched = /^S(\d{1,2})$/i.exec(slot.trim())
+  if (!matched) return slot
+  const n = Number(matched[1])
+  if (n < 1 || n > 12) return slot
+  const start = n % 2 === 1 ? n : n - 1
+  return `第${start}-${start + 1}节`
+}
+
+/** 从后端时间字符串中取出用户实际询问的时:分，用于回复展示，不做时段改写。 */
+export function arrivalTimeLabel(iso?: string | null): string {
+  if (!iso) return ''
+  const matched = /T(\d{2}):(\d{2})/.exec(iso)
+  return matched ? `${matched[1]}:${matched[2]}` : ''
+}
+
+export function fallbackKeepSummary(keep?: AgentFallbackKeep | null): string {
+  const parts: string[] = []
+  if (keep?.date && /^\d{4}-\d{2}-\d{2}$/.test(keep.date)) parts.push(`日期 ${keep.date}`)
+  const arrivalTime = arrivalTimeLabel(keep?.arriveAt)
+  if (arrivalTime) {
+    parts.push(`时间 ${arrivalTime}`)
+  } else if (keep?.slot && /^S([1-9]|1[0-2])$/.test(keep.slot)) {
+    parts.push(periodLabel(keep.slot))
+  }
+  const building = keep?.building?.trim()
+  if (building) parts.push(`教学楼 ${building.slice(0, 64)}`)
+  const minFree = keep?.minFree
+  if (typeof minFree === 'number' && Number.isInteger(minFree) && minFree >= 0 && minFree <= 200) {
+    parts.push(`最少空座 ${minFree}`)
+  }
+  return parts.join('、')
 }

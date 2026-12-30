@@ -31,6 +31,8 @@ import cn.edu.cumt.campus.search.infrastructure.geo.InMemoryTravelTimeMatrixStor
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -70,8 +72,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NearbyResultReuseAndRateLimitAcceptanceTest {
 
     private static final ZoneId CAMPUS = ZoneId.of("Asia/Shanghai");
+    /** 固定业务时钟起点：2026-12-28 10:00（北京时间），过期场景用可控时钟推进替代真实 sleep。 */
+    private static final Instant FIXED_NOW = Instant.parse("2026-12-28T02:00:00Z");
     private static final String TRACE = "550e8400-e29b-41d4-a716-446655440000";
 
+    private MutableClock clock;
     private FakeResource resource;
     private FakeMonitor monitor;
     private SearchProperties properties;
@@ -79,6 +84,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
 
     @BeforeEach
     void setUp() {
+        clock = new MutableClock(FIXED_NOW, CAMPUS);
         resource = new FakeResource();
         monitor = new FakeMonitor();
         properties = new SearchProperties();
@@ -94,7 +100,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
         monitor.freeSeats.put("J1-101", 5);
         store.replace(new TravelTimeMatrix(
                 "matrix-v1",
-                Instant.now().minusSeconds(60),
+                FIXED_NOW.minusSeconds(60),
                 List.of(new BuildingGeo("D1", "宿舍1", "DORM", new GeoCoordinate(117.00, 34.00), GeoSource.MANUAL),
                         new BuildingGeo("J1", "教一", "TEACHING", new GeoCoordinate(117.01, 34.00), GeoSource.MANUAL)),
                 Map.of(
@@ -112,7 +118,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
     void tcC015_fiftyConcurrentSameKeyRequestsRecomputeOnlyOnce() throws Exception {
         props().setGlobalQps(0);
         NearbySearchService service = newService();
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(clock.instant().plusSeconds(600), CAMPUS);
         NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-tc015-50");
         int concurrency = 50;
         ExecutorService pool = Executors.newFixedThreadPool(concurrency);
@@ -161,7 +167,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
         props().setGlobalQps(1000);
         props().setGlobalBurstCapacity(5000);
         NearbySearchService service = newService();
-        OffsetDateTime arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime arriveAt = OffsetDateTime.ofInstant(clock.instant().plusSeconds(600), CAMPUS);
         NearbyQuery query = new NearbyQuery("D1", arriveAt, null, false, "anon-tc015-burst");
         try {
             NearbyResult warm = service.query(query, TRACE);
@@ -228,7 +234,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
         props().setGlobalQps(0);
         props().setRealtimeExpiresSeconds(1);
         NearbySearchService service = newService();
-        OffsetDateTime baseArrive = OffsetDateTime.now(CAMPUS).plusMinutes(10);
+        OffsetDateTime baseArrive = OffsetDateTime.ofInstant(clock.instant().plusSeconds(600), CAMPUS);
         int keyCount = 10;
         List<NearbyQuery> queries = new ArrayList<>();
         List<NearbyResult> warmResults = new ArrayList<>();
@@ -243,7 +249,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
             // 切换为低令牌桶：QPS=1、突发容量=1，10 个键同时重算时大部分键触发过载回退。
             props().setGlobalQps(1);
             props().setGlobalBurstCapacity(1);
-            Thread.sleep(1200L); // 等待近实时 fresh/session 结果超过 1 秒有效期
+            clock.advance(Duration.ofSeconds(2)); // 推进可控时钟，等待近实时 fresh/session 结果超过 1 秒有效期
 
             int total = 1000;
             int poolSize = 64;
@@ -317,7 +323,36 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
 
     private NearbySearchService newService() {
         return new NearbySearchService(resource, monitor, resource.governance, store, properties,
-                new InMemoryProjectionCacheFactory());
+                new InMemoryProjectionCacheFactory(), clock);
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant instant;
+        private final ZoneId zone;
+
+        MutableClock(Instant instant, ZoneId zone) {
+            this.instant = instant;
+            this.zone = zone;
+        }
+
+        void advance(Duration duration) {
+            instant = instant.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return new MutableClock(instant, zone == null ? this.zone : zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 
     private static OpeningSlotMapping fullDayMapping() {
@@ -382,6 +417,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
     private static final class FakeMonitor implements MonitorQueryPort {
         final AtomicInteger calls = new AtomicInteger();
         final Map<String, Integer> freeSeats = new LinkedHashMap<>();
+        Instant captureTime = FIXED_NOW.minusSeconds(1);
 
         @Override
         public Optional<MonitorFrame> getLatestState(String roomId, String traceId) {
@@ -395,7 +431,7 @@ class NearbyResultReuseAndRateLimitAcceptanceTest {
             for (int i = 0; i < count; i++) {
                 seats.add(new SeatState("P" + i, SeatState.AVAILABLE, true));
             }
-            return Optional.of(new MonitorFrame(roomId, 1, Instant.now().minusSeconds(1), seats));
+            return Optional.of(new MonitorFrame(roomId, 1, captureTime, seats));
         }
     }
 

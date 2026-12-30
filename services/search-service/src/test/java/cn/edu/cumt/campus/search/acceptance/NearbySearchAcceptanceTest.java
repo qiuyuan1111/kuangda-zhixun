@@ -42,6 +42,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -84,6 +85,9 @@ class NearbySearchAcceptanceTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ZoneId CAMPUS = ZoneId.of("Asia/Shanghai");
+    /** 固定时钟：2026-12-28 10:00（北京时间），避免夜间到达时刻跨日/跨时段。 */
+    private static final Instant FIXED_NOW = Instant.parse("2026-12-28T02:00:00Z");
+    private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, CAMPUS);
     private static final String TRACE_ID = "8a1d0f5e-3b2c-4d6e-9f70-112233445566";
     private static final String STUDENT_TOKEN = "test-student-token";
 
@@ -107,7 +111,7 @@ class NearbySearchAcceptanceTest {
         resource.mapping = fullDayMapping();
 
         NearbySearchService service = new NearbySearchService(
-                resource, monitor, governance, store, properties, new InMemoryProjectionCacheFactory());
+                resource, monitor, governance, store, properties, new InMemoryProjectionCacheFactory(), FIXED_CLOCK);
         NearbyController controller = new NearbyController(service, new UserRateLimiter(properties));
         ObjectMapper webMapper = JSON.copy();
         webMapper.registerModule(new JavaTimeModule());
@@ -118,14 +122,14 @@ class NearbySearchAcceptanceTest {
                 .addFilters(new SimpleBearerAuthFilter(properties, JSON))
                 .build();
 
-        arriveAt = OffsetDateTime.now(CAMPUS).plusMinutes(10).withNano(0);
+        arriveAt = OffsetDateTime.ofInstant(FIXED_NOW.plusSeconds(600), CAMPUS).withNano(0);
         arrivalDate = arriveAt.toLocalDate();
         resource.buildings = List.of(
                 new BuildingBrief("D1", "宿舍1", "DORM"),
                 new BuildingBrief("J1", "教一", "TEACHING"),
                 new BuildingBrief("J2", "教二", "TEACHING"),
                 new BuildingBrief("J3", "教三", "TEACHING"));
-        store.replace(matrix(Instant.now(),
+        store.replace(matrix(FIXED_NOW,
                 List.of(geo("D1", "宿舍1", "DORM", 117.00, 34.00),
                         geo("J1", "教一", "TEACHING", 117.01, 34.00),
                         geo("J2", "教二", "TEACHING", 117.02, 34.00),
@@ -525,7 +529,7 @@ class NearbySearchAcceptanceTest {
             for (int i = 0; i < count; i++) {
                 seats.add(new SeatState("P" + i, SeatState.AVAILABLE, true));
             }
-            return Optional.of(new MonitorFrame(roomId, 1, Instant.now().minusSeconds(1), seats));
+            return Optional.of(new MonitorFrame(roomId, 1, FIXED_NOW.minusSeconds(1), seats));
         }
     }
 

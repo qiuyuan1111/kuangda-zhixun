@@ -53,11 +53,11 @@ public record SlotWindow(LocalTime start, LocalTime end) {
      */
     public static Map<String, SlotWindow> defaultWindows() {
         Map<String, SlotWindow> windows = new LinkedHashMap<>();
-        windows.put("1-2", new SlotWindow(LocalTime.of(8, 0), LocalTime.of(9, 40)));
-        windows.put("3-4", new SlotWindow(LocalTime.of(10, 10), LocalTime.of(12, 0)));
-        windows.put("5-6", new SlotWindow(LocalTime.of(14, 0), LocalTime.of(15, 40)));
-        windows.put("7-8", new SlotWindow(LocalTime.of(16, 10), LocalTime.of(18, 0)));
-        windows.put("9-10", new SlotWindow(LocalTime.of(19, 0), LocalTime.of(20, 40)));
+        windows.put("1-2", new SlotWindow(LocalTime.of(8, 0), LocalTime.of(9, 45)));
+        windows.put("3-4", new SlotWindow(LocalTime.of(10, 15), LocalTime.of(12, 0)));
+        windows.put("5-6", new SlotWindow(LocalTime.of(14, 0), LocalTime.of(15, 45)));
+        windows.put("7-8", new SlotWindow(LocalTime.of(16, 15), LocalTime.of(18, 0)));
+        windows.put("9-10", new SlotWindow(LocalTime.of(19, 0), LocalTime.of(20, 45)));
         return windows;
     }
 }
