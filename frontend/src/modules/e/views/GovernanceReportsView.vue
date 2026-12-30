@@ -1,33 +1,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import dayjs from 'dayjs'
-import utc from 'dayjs/plugin/utc'
 import { ApiError } from '@/api/client'
 import { createReport, downloadReport, getReport, type ReportView } from '../api'
-
-dayjs.extend(utc)
+import { isReportRangeInvalid, toUtcIsoSeconds, validateReportScope } from '../rules'
 
 const form = reactive({ from: '', to: '', roomId: '', prompt: '' })
 const fromDate = ref<Date | null>(null)
 const toDate = ref<Date | null>(null)
 
-function toUtcIso(value: Date | null): string {
-  return value ? dayjs(value).utc().format('YYYY-MM-DDTHH:mm:ss[Z]') : ''
-}
-
 function onFromChange(value: Date | null) {
   fromDate.value = value
-  form.from = toUtcIso(value)
+  form.from = toUtcIsoSeconds(value)
 }
 
 function onToChange(value: Date | null) {
   toDate.value = value
-  form.to = toUtcIso(value)
+  form.to = toUtcIsoSeconds(value)
 }
 
-const invalidRange = computed(() =>
-  Boolean(fromDate.value && toDate.value && fromDate.value.getTime() > toDate.value.getTime()),
-)
+const invalidRange = computed(() => isReportRangeInvalid(fromDate.value, toDate.value))
 const report = ref<ReportView | null>(null)
 const loading = ref(false)
 const downloading = ref(false)
@@ -78,16 +69,14 @@ async function submit() {
   if (loading.value) return
   errorMessage.value = ''
   message.value = ''
-  if (!form.from && !form.to && !form.roomId.trim() && !form.prompt.trim()) {
-    errorMessage.value = '请至少填写时间范围、教室或自然语言描述之一'
-    return
-  }
-  if (invalidRange.value) {
-    errorMessage.value = '起始时间不能晚于结束时间'
-    return
-  }
-  if (form.prompt.trim() && !form.from && !form.to && !form.roomId.trim()) {
-    errorMessage.value = '自然语言范围需包含日期（如 2026-12-27）或教室（如 教室 B2-B204）'
+  const validationError = validateReportScope({
+    from: fromDate.value,
+    to: toDate.value,
+    roomId: form.roomId,
+    prompt: form.prompt,
+  })
+  if (validationError) {
+    errorMessage.value = validationError
     return
   }
   loading.value = true
@@ -150,7 +139,6 @@ onBeforeUnmount(stopPolling)
             type="datetime"
             :teleported="false"
             placeholder="选择起始日期时间"
-            value-format="YYYY-MM-DDTHH:mm:ss"
             format="YYYY-MM-DD HH:mm:ss"
             clearable
             @update:model-value="onFromChange"
@@ -162,7 +150,6 @@ onBeforeUnmount(stopPolling)
             type="datetime"
             :teleported="false"
             placeholder="选择结束日期时间"
-            value-format="YYYY-MM-DDTHH:mm:ss"
             format="YYYY-MM-DD HH:mm:ss"
             clearable
             @update:model-value="onToChange"
