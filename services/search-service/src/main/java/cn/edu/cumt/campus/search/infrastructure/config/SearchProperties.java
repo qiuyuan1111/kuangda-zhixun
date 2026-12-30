@@ -22,6 +22,7 @@ public class SearchProperties {
     private Asr asr = new Asr();
     private Geo geo = new Geo();
     private Nearby nearby = new Nearby();
+    private Tide tide = new Tide();
     private Sort sort = new Sort();
 
     public Auth getAuth() {
@@ -110,6 +111,14 @@ public class SearchProperties {
 
     public void setNearby(Nearby nearby) {
         this.nearby = nearby;
+    }
+
+    public Tide getTide() {
+        return tide;
+    }
+
+    public void setTide(Tide tide) {
+        this.tide = tide;
     }
 
     public Sort getSort() {
@@ -359,7 +368,8 @@ public class SearchProperties {
         private String language = "zh-CN";
         private int maxDurationMs = 10_000;
         private int maxAudioBytes = 1_048_576;
-        private int connectTimeoutMs = 200;
+        /** 讯飞 IAT 为公网 WebSocket（DNS/TCP/TLS/握手），默认 3 秒避免网络抖动误判不可用。 */
+        private int connectTimeoutMs = 3_000;
         private int requestTimeoutMs = 1_500;
         private int idempotencyTtlSeconds = 600;
         private int idempotencyMaxEntries = 1024;
@@ -867,6 +877,51 @@ public class SearchProperties {
 
         public void setStaleTtlSeconds(int staleTtlSeconds) {
             this.staleTtlSeconds = staleTtlSeconds;
+        }
+    }
+
+    /**
+     * C-10 历史潮汐统计配置：真实环境默认消费 B IF-B-01 聚合；simulated 仅用于测试环境 10 天样本展示。
+     */
+    public static class Tide {
+        private History history = new History();
+
+        public History getHistory() {
+            return history;
+        }
+
+        public void setHistory(History history) {
+            this.history = history;
+        }
+
+        public static class History {
+            private String mode = "kafka";
+            private int lookbackDays = 30;
+            private int simulatedDays = 10;
+
+            public String getMode() {
+                return mode;
+            }
+
+            public void setMode(String mode) {
+                this.mode = mode;
+            }
+
+            public int getLookbackDays() {
+                return lookbackDays;
+            }
+
+            public void setLookbackDays(int lookbackDays) {
+                this.lookbackDays = lookbackDays;
+            }
+
+            public int getSimulatedDays() {
+                return simulatedDays;
+            }
+
+            public void setSimulatedDays(int simulatedDays) {
+                this.simulatedDays = simulatedDays;
+            }
         }
     }
 

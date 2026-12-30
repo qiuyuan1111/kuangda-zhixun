@@ -50,7 +50,7 @@ public class IflytekAsrAdapter implements AsrPort {
 
     private static final Logger log = LoggerFactory.getLogger(IflytekAsrAdapter.class);
     private static final int FRAME_BYTES = 1280; // 16kHz * 16bit * mono * 40ms
-    private static final long FRAME_INTERVAL_MS = 40L;
+    private static final int MIN_CONNECT_TIMEOUT_MS = 1_000;
     private static final double DEFAULT_CONFIDENCE = 0.90; // 讯飞 IAT 结果无置信度字段，使用保守默认值
 
     private final SearchProperties properties;
@@ -69,15 +69,15 @@ public class IflytekAsrAdapter implements AsrPort {
         this.objectMapper = objectMapper;
         this.httpClient = httpClient;
         this.connector = connector != null ? connector : (uri, listener) -> {
-            int connectMs = Math.max(200, properties.getAsr().getConnectTimeoutMs());
+            int connectMs = Math.max(MIN_CONNECT_TIMEOUT_MS, properties.getAsr().getConnectTimeoutMs());
             return httpClient.newWebSocketBuilder()
-                    .connectTimeout(Duration.ofMillis(Math.max(connectMs, 1500)))
+                    .connectTimeout(Duration.ofMillis(connectMs))
                     .buildAsync(uri, listener);
         };
     }
 
     private static HttpClient buildClient(SearchProperties properties) {
-        int connectMs = Math.max(200, properties.getAsr().getConnectTimeoutMs());
+        int connectMs = Math.max(MIN_CONNECT_TIMEOUT_MS, properties.getAsr().getConnectTimeoutMs());
         return HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(connectMs))
                 .build();
@@ -104,7 +104,7 @@ public class IflytekAsrAdapter implements AsrPort {
         byte[] pcm = extractPcm16(audio.audio());
         String url = buildAuthUrl(baseUrl, apiKey, apiSecret, nowDate());
 
-        long connectWaitMs = Math.max(Math.max(200, config.getConnectTimeoutMs()), 1500);
+        long connectWaitMs = Math.max(MIN_CONNECT_TIMEOUT_MS, config.getConnectTimeoutMs());
         IatListener listener = new IatListener(objectMapper);
         WebSocket webSocket;
         try {
@@ -154,14 +154,13 @@ public class IflytekAsrAdapter implements AsrPort {
     private void sendFrames(WebSocket ws, IatListener listener, String appId, byte[] pcm, long deadline)
             throws TimeoutException, InterruptedException {
         List<String> frames = buildFrames(appId, pcm);
+        // 浏览器在用户松手后上传的是已录好的整段 WAV，不需要按 40ms 实时节奏限速重放；
+        // 连续发送并依靠 WebSocket 背压与 deadline 控制，避免转写耗时被录音时长拖慢。
         for (int i = 0; i < frames.size(); i++) {
             if (listener.isDone()) {
                 return;
             }
             sendWithDeadline(ws, frames.get(i), deadline, listener::isDone);
-            if (i < frames.size() - 1) {
-                sleepUntil(deadline, FRAME_INTERVAL_MS);
-            }
         }
     }
 
@@ -193,14 +192,6 @@ public class IflytekAsrAdapter implements AsrPort {
             }
             throw new AsrUnavailableException("讯飞 ASR 音频发送失败", ex);
         }
-    }
-
-    private static void sleepUntil(long deadlineNanos, long millis) throws InterruptedException, TimeoutException {
-        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-        if (remainingMs <= 0) {
-            throw new TimeoutException("讯飞 ASR 发送超时");
-        }
-        Thread.sleep(Math.min(millis, remainingMs));
     }
 
     /**
