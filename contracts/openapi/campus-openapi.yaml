@@ -7659,6 +7659,231 @@ paths:
       - feedback_context_issue
       tags:
       - D
+  /api/v1/seatmap/agent-tools/rooms/{roomId}/availability:
+    get:
+      operationId: D_API_06
+      summary: D-API-06 Agent 只读工具：座位可用性查询
+      description: 仅允许 SERVICE_C 调用，严格只读零写入。按 roomId、date、slot 复核 A 开放资格后，返回同一投影快照的统一上下文、四态统计、暂停推荐数、限制待核数、可推荐空座数及可选 minFree 人数判断；不签发页面键、反馈凭证或座位键，不创建或修改投影、页面映射、反馈记录。可选 expectedLayoutVersion 与当前版本不一致时返回 40901，并在 X-Current-Layout-Version 返回当前版本。
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/D_AgentRoomId'
+      - $ref: '#/components/parameters/D_AgentDate'
+      - $ref: '#/components/parameters/D_AgentSlot'
+      - $ref: '#/components/parameters/D_AgentMinFree'
+      - $ref: '#/components/parameters/D_AgentExpectedLayoutVersion'
+      - $ref: '#/components/parameters/D_AgentTraceId'
+      responses:
+        '200':
+          description: 成功。同一投影快照返回；未确认、超龄或限制待核不记为 0 空座。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+            Cache-Control:
+              description: 禁止缓存。
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                    minLength: 1
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/D_AgentAvailability'
+        '400':
+          $ref: '#/components/responses/D_AgentError40001'
+        '401':
+          $ref: '#/components/responses/D_AgentError40101'
+        '403':
+          $ref: '#/components/responses/D_AgentError403'
+        '404':
+          $ref: '#/components/responses/D_AgentError40401'
+        '409':
+          $ref: '#/components/responses/D_AgentError40901'
+        '429':
+          $ref: '#/components/responses/D_AgentError42901'
+        '500':
+          $ref: '#/components/responses/D_AgentError50001'
+        '503':
+          $ref: '#/components/responses/D_AgentError50301'
+      x-interface-id: D-API-06
+      x-allowed-principals:
+      - SERVICE_C
+      x-requirements:
+      - FR-D-001
+      - FR-D-004
+      - FR-D-006
+      x-review-status: 提案：待组长评审（Agent 只读工具接口，不改既有冻结接口语义）
+      tags:
+      - D
+  /api/v1/seatmap/agent-tools/rooms/{roomId}/seat-map:
+    get:
+      operationId: D_API_07
+      summary: D-API-07 Agent 只读工具：无编号座位图查询
+      description: 仅允许 SERVICE_C 调用，严格只读零写入。返回与 availability 同口径摘要、布局网格行/列数及按 ROW_MAJOR 排序的无编号座位点（row/col 从 1 开始，x/y 为 A IF-A-03 原值，四态与独立限制标记）。不返回 posId、seatKey、页面键或任何可操作凭据，不能据此发起反馈。可选 expectedLayoutVersion 冲突时返回 40901。
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/D_AgentRoomId'
+      - $ref: '#/components/parameters/D_AgentDate'
+      - $ref: '#/components/parameters/D_AgentSlot'
+      - $ref: '#/components/parameters/D_AgentExpectedLayoutVersion'
+      - $ref: '#/components/parameters/D_AgentTraceId'
+      responses:
+        '200':
+          description: 成功。同一投影快照返回；未确认、超龄或限制待核不记为 0 空座。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+            Cache-Control:
+              description: 禁止缓存。
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                    minLength: 1
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/D_AgentSeatMap'
+        '400':
+          $ref: '#/components/responses/D_AgentError40001'
+        '401':
+          $ref: '#/components/responses/D_AgentError40101'
+        '403':
+          $ref: '#/components/responses/D_AgentError403'
+        '404':
+          $ref: '#/components/responses/D_AgentError40401'
+        '409':
+          $ref: '#/components/responses/D_AgentError40901'
+        '429':
+          $ref: '#/components/responses/D_AgentError42901'
+        '500':
+          $ref: '#/components/responses/D_AgentError50001'
+        '503':
+          $ref: '#/components/responses/D_AgentError50301'
+      x-interface-id: D-API-07
+      x-allowed-principals:
+      - SERVICE_C
+      x-requirements:
+      - FR-D-001
+      - FR-D-002
+      - FR-D-003
+      - FR-D-006
+      x-review-status: 提案：待组长评审（Agent 只读工具接口，不改既有冻结接口语义）
+      tags:
+      - D
+  /api/v1/seatmap/agent-tools/rooms/{roomId}/context:
+    get:
+      operationId: D_API_08
+      summary: D-API-08 Agent 只读工具：查询依据（上下文）
+      description: 仅允许 SERVICE_C 调用，严格只读零写入。返回教室位置、公告时段、A 公告/规则版本标识、布局版本、观测来源、最近有效采集时刻及 dataStatus/reasonCode；不签发任何页面键或反馈凭证。可选 expectedLayoutVersion 冲突时返回 40901。
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/D_AgentRoomId'
+      - $ref: '#/components/parameters/D_AgentDate'
+      - $ref: '#/components/parameters/D_AgentSlot'
+      - $ref: '#/components/parameters/D_AgentExpectedLayoutVersion'
+      - $ref: '#/components/parameters/D_AgentTraceId'
+      responses:
+        '200':
+          description: 成功。同一投影快照返回；未确认、超龄或限制待核不记为 0 空座。
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+            Cache-Control:
+              description: 禁止缓存。
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                    minLength: 1
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/D_AgentContext'
+        '400':
+          $ref: '#/components/responses/D_AgentError40001'
+        '401':
+          $ref: '#/components/responses/D_AgentError40101'
+        '403':
+          $ref: '#/components/responses/D_AgentError403'
+        '404':
+          $ref: '#/components/responses/D_AgentError40401'
+        '409':
+          $ref: '#/components/responses/D_AgentError40901'
+        '429':
+          $ref: '#/components/responses/D_AgentError42901'
+        '500':
+          $ref: '#/components/responses/D_AgentError50001'
+        '503':
+          $ref: '#/components/responses/D_AgentError50301'
+      x-interface-id: D-API-08
+      x-allowed-principals:
+      - SERVICE_C
+      x-requirements:
+      - FR-D-006
+      - FR-D-007
+      - FR-D-010
+      x-review-status: 提案：待组长评审（Agent 只读工具接口，不改既有冻结接口语义）
+      tags:
+      - D
+
   /api/v1/governance/feedbacks:
     post:
       operationId: IF_E_01
@@ -12740,6 +12965,63 @@ components:
         type: string
         format: uuid
       example: 92256538-b4d3-4b36-a5af-770db548e126
+    D_AgentRoomId:
+      name: roomId
+      in: path
+      description: 教室标识，区分大小写。
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+      example: B2-B204
+    D_AgentDate:
+      name: date
+      in: query
+      description: 教学日期，按北京时间解释。
+      required: true
+      schema:
+        type: string
+        format: date
+      example: '2026-12-27'
+    D_AgentSlot:
+      name: slot
+      in: query
+      description: 教学时段编号，按 A 定义；接收 S1~S12 或双节段写法。
+      required: true
+      schema:
+        type: string
+        pattern: '^(S([1-9]|1[0-2])|1-2|3-4|5-6|7-8|9-10|11-12)$'
+      example: S3
+    D_AgentMinFree:
+      name: minFree
+      in: query
+      description: 可选正整数（1~99999）。回显在响应的 minFree 字段；minFreeResult 仅比较 recommendableFree（已确认空闲且 restricted=false），不是四态 FREE 总数。null 仅表示观测缺失、超龄、限制待核或无法确认，不能当成 0；只有全部座位可判定且不足时才为 NOT_MET。不承诺连座或预留。
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 99999
+      example: 2
+    D_AgentExpectedLayoutVersion:
+      name: expectedLayoutVersion
+      in: query
+      description: 可选正整数（1~4294967295），首版非必填。传入值须为十进制无前导零规范写法；与当前已发布布局版本不一致时不返回混合数据，返回 HTTP 409 / code 40901，响应头 X-Reason-Code=LAYOUT_VERSION_MISMATCH、X-Current-Layout-Version 为当前版本。正常响应始终返回实际 layoutVersion。
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 4294967295
+      example: 2
+    D_AgentTraceId:
+      name: X-Trace-Id
+      in: header
+      description: 链路标识，缺省时生成并返回同一 UUID。
+      required: false
+      schema:
+        type: string
+        format: uuid
+      example: 92256538-b4d3-4b36-a5af-770db548e126
+
   responses:
     A_Error400:
       description: 40001 - 参数缺失或格式错误（如缺少 comparedNoticeVersion、存在未解决错误行或文件总数不符）
@@ -13183,6 +13465,97 @@ components:
                 message: 该时间点无记录
                 traceId: 92256538-b4d3-4b36-a5af-770db548e126
                 data: null
+    D_AgentError40001:
+      description: 400 / 40001 参数缺失、冗余、重复、格式错误或请求体非空；X-Reason-Code=INVALID_PARAMETER。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError40101:
+      description: 401 / 40101 未认证或令牌无效；X-Reason-Code=UNAUTHENTICATED。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError403:
+      description: 403 / 40301 角色或教室范围越权（X-Reason-Code=FORBIDDEN）；40302 教室关闭或资格无法确认且不返回布局与人数（X-Reason-Code=ROOM_CLOSED 或 ELIGIBILITY_UNKNOWN）。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError40401:
+      description: 404 / 40401 无已发布布局；X-Reason-Code=LAYOUT_MISSING。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError40901:
+      description: 409 / 40901 布局冲突：期望版本过期（X-Reason-Code=LAYOUT_VERSION_MISMATCH）、投影未跟上新布局（PROJECTION_NOT_READY）或版本/位置不一致（LAYOUT_CONFLICT）；X-Current-Layout-Version 返回已知当前版本。客户端最多自动重查一次，仍不一致提示刷新。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+        X-Current-Layout-Version:
+          $ref: '#/components/headers/D_AgentCurrentLayoutVersion'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError42901:
+      description: 429 / 42901 限流，遵循 Retry-After；X-Reason-Code=RATE_LIMITED。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError50001:
+      description: 500 / 50001 内部错误；X-Reason-Code=INTERNAL_ERROR。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+    D_AgentError50301:
+      description: 503 / 50301 依赖服务或投影不可用；X-Reason-Code=DEPENDENCY_UNAVAILABLE。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/D_TraceId'
+        X-Reason-Code:
+          $ref: '#/components/headers/D_AgentReasonCode'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/D_Error'
+
   schemas:
     A_ErrorResponse:
       type: object
@@ -15519,6 +15892,257 @@ components:
       - traceId
       - data
       additionalProperties: false
+    D_AgentContext:
+      type: object
+      additionalProperties: false
+      required:
+      - roomId
+      - date
+      - slot
+      - noticeSlot
+      - noticeVersion
+      - ruleVersion
+      - buildingId
+      - buildingName
+      - floor
+      - roomNo
+      - layoutVersion
+      - source
+      - observedAt
+      - dataStatus
+      - reasonCode
+      properties:
+        roomId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        date:
+          type: string
+          format: date
+        slot:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: 请求的教学时段编号。
+        noticeSlot:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: A IF-A-02 返回的公告适用双节段（periodPair）。
+        noticeVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 36
+          description: A IF-A-02 返回的公告版本标识，供 C 与 A 开放规则对齐。D 冻结资格数据仅含版本标识，不臆造 noticeId/openingRuleId。
+        ruleVersion:
+          type:
+          - string
+          - 'null'
+          maxLength: 24
+          description: A IF-A-02 返回的开放规则版本标识。
+        buildingId:
+          type:
+          - string
+          - 'null'
+          maxLength: 16
+          description: A IF-A-01 台账楼栋编号；缺失为 null。
+        buildingName:
+          type:
+          - string
+          - 'null'
+          maxLength: 64
+          description: A IF-A-01 台账楼栋名称；缺失为 null。
+        floor:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: A IF-A-01 台账楼层；缺失为 null。
+        roomNo:
+          type:
+          - string
+          - 'null'
+          maxLength: 32
+          description: A IF-A-01 台账房间号；缺失为 null。
+        layoutVersion:
+          type: integer
+          minimum: 1
+          maximum: 4294967295
+          description: 实际布局版本，正常响应始终返回。
+        source:
+          type:
+          - string
+          - 'null'
+          enum:
+          - SIMULATED
+          - LIVE
+          - null
+          description: 最近有效观测来源；无观测为 null。
+        observedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: 最近有效采集时刻（ISO 8601 带时区，UTC）；可能已超龄，无有效观测为 null。
+        dataStatus:
+          type: string
+          enum:
+          - OK
+          - PARTIAL
+          - STALE
+          - MISSING
+          description: OK=四态与限制均已确认；PARTIAL=部分可判定（含限制待核但四态部分已知）；STALE=有历史观测但已超龄或监测失效；MISSING=无观测或四态全部未知。
+        reasonCode:
+          type: string
+          enum:
+          - OK
+          - PARTIAL
+          - NO_OBSERVATION
+          - MONITOR_EXPIRED
+          - MONITOR_INVALID
+          - STATE_UNKNOWN
+          - RESTRICTION_UNKNOWN
+          description: 机器可读降级原因；与 dataStatus 对应，供 C 直接生成固定口径回复。
+    D_AgentCount:
+      type: integer
+      minimum: 0
+    D_AgentCounts:
+      type: object
+      additionalProperties: false
+      required:
+      - FREE
+      - OCCUPIED
+      - RESERVED_BY_ITEM
+      - UNCONFIRMED
+      properties:
+        FREE:
+          $ref: '#/components/schemas/D_AgentCount'
+        OCCUPIED:
+          $ref: '#/components/schemas/D_AgentCount'
+        RESERVED_BY_ITEM:
+          $ref: '#/components/schemas/D_AgentCount'
+        UNCONFIRMED:
+          $ref: '#/components/schemas/D_AgentCount'
+      description: B 四态统计，四态之和等于 totalSeats；E 限制状态不覆盖、不扣减四态。
+    D_AgentAvailability:
+      type: object
+      additionalProperties: false
+      required:
+      - context
+      - totalSeats
+      - counts
+      - restrictedCount
+      - restrictionUnknownCount
+      - recommendableFree
+      - minFree
+      - minFreeResult
+      properties:
+        context:
+          $ref: '#/components/schemas/D_AgentContext'
+        totalSeats:
+          type: integer
+          minimum: 1
+        counts:
+          $ref: '#/components/schemas/D_AgentCounts'
+        restrictedCount:
+          $ref: '#/components/schemas/D_AgentCount'
+          description: restricted=true（E 暂停推荐）的座位数，独立于四态，不重复扣减。
+        restrictionUnknownCount:
+          $ref: '#/components/schemas/D_AgentCount'
+          description: restricted=null（限制待核）的座位数，独立于四态。
+        recommendableFree:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: displayState=FREE 且 restricted=false 的座位数（已确认空闲且未受限）；不从 counts.FREE 中重复扣减限制。仅当不存在可判定的“非 UNCONFIRMED 且 restricted 非 null”座位时为 null；null 不能当成 0。
+        minFree:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          maximum: 99999
+          description: 回显请求的 minFree；未传为 null。
+        minFreeResult:
+          type: string
+          enum:
+          - MET
+          - NOT_MET
+          - UNKNOWN
+          description: 仅比较 recommendableFree 与 minFree：达到下限为 MET；仅当全部座位可判定且可推荐空座不足时为 NOT_MET；minFree 未传、recommendableFree 为 null 或部分待核无法断定不足时为 UNKNOWN。
+    D_AgentPoint:
+      type: object
+      additionalProperties: false
+      required:
+      - row
+      - col
+      - x
+      - y
+      - displayState
+      - restricted
+      properties:
+        row:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 布局网格行号，从 1 开始。
+        col:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 布局网格列号，从 1 开始。
+        x:
+          type: number
+          description: A IF-A-03 原样归一化横坐标，最多 6 位小数；仅用于展示，不作为任何凭据。
+        y:
+          type: number
+          description: A IF-A-03 原样归一化纵坐标，最多 6 位小数；仅用于展示，不作为任何凭据。
+        displayState:
+          type: string
+          enum:
+          - FREE
+          - OCCUPIED
+          - RESERVED_BY_ITEM
+          - UNCONFIRMED
+          description: B 四态；限制标记不覆盖此字段。
+        restricted:
+          type:
+          - boolean
+          - 'null'
+          description: true 暂停推荐；false 已确认未受限；null 限制待核。与四态独立。
+    D_AgentSeatMap:
+      type: object
+      additionalProperties: false
+      required:
+      - summary
+      - gridRows
+      - gridCols
+      - sortOrder
+      - seats
+      properties:
+        summary:
+          $ref: '#/components/schemas/D_AgentAvailability'
+        gridRows:
+          type: integer
+          minimum: 1
+          description: 布局网格总行数。
+        gridCols:
+          type: integer
+          minimum: 1
+          description: 布局网格总列数。
+        sortOrder:
+          type: string
+          enum:
+          - ROW_MAJOR
+          description: seats 顺序固定为 row 升序、同 row 按 col 升序。
+        seats:
+          type: array
+          minItems: 1
+          description: 与本次布局逐点对应，仅含坐标/行列/四态/独立限制标记，不含内部位置标识、座位键或会话能力。
+          items:
+            $ref: '#/components/schemas/D_AgentPoint'
+
   headers:
     B_BTrace:
       required: true
@@ -15533,6 +16157,31 @@ components:
         type: string
         format: uuid
       example: 92256538-b4d3-4b36-a5af-770db548e126
+    D_AgentReasonCode:
+      description: 机器可读失败原因码。成功（200）不使用此头，降级原因见 data.context.reasonCode。
+      required: true
+      schema:
+        type: string
+        enum:
+        - INVALID_PARAMETER
+        - UNAUTHENTICATED
+        - FORBIDDEN
+        - ROOM_CLOSED
+        - ELIGIBILITY_UNKNOWN
+        - LAYOUT_MISSING
+        - LAYOUT_VERSION_MISMATCH
+        - PROJECTION_NOT_READY
+        - LAYOUT_CONFLICT
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - DEPENDENCY_UNAVAILABLE
+    D_AgentCurrentLayoutVersion:
+      description: 当前已发布布局版本；在 LAYOUT_VERSION_MISMATCH、PROJECTION_NOT_READY 或已知版本的 LAYOUT_CONFLICT 时返回。
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 4294967295
+
   pathItems:
     B_BTaskDetailDraft:
       x-proposed-path: /api/v1/monitor/tasks/{taskId}
