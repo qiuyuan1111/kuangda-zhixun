@@ -52,6 +52,8 @@ campus:
       patrol-interval-ms: ${GOVERNANCE_HEALTH_PATROL_INTERVAL_MS:5000}
       patrol-initial-delay-ms: ${GOVERNANCE_HEALTH_PATROL_INITIAL_DELAY_MS:5000}
       patrol-a-enabled: ${GOVERNANCE_HEALTH_PATROL_A_ENABLED:false}
+      patrol-b-enabled: ${GOVERNANCE_HEALTH_PATROL_B_ENABLED:false}
+      patrol-b-base-url: ${MONITOR_BASE_URL:http://127.0.0.1:8082}
       topics:
         health-notice: ${GOVERNANCE_HEALTH_NOTICE_TOPIC:campus.health.notice.v1}
         monitor-invalid: ${GOVERNANCE_MONITOR_INVALID_TOPIC:campus.monitor.invalid.v1}
