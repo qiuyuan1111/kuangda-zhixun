@@ -25,8 +25,8 @@ python -m venv .venv
 # 外部能力配置（不提交到 Git）
 copy .env.example .env
 # 在 .env 中填写自己的 LLM_API_KEY（AI 意图解析）及可选的 ASR_*（语音转写）
-# 新版示例已默认 AGENT_PROVIDER=deepseek / deepseek-chat / https://api.deepseek.com
-# 可选 Hy4.1 flash：经本机 WorkBuddy 反向代理 http://127.0.0.1:7864/v1，配置 AGENT_PROVIDER=hy4 / AGENT_MODEL=hy4.1-flash / AGENT_REASONING_EFFORT=none / AGENT_PARSE_TIMEOUT_MS=5000（默认 3000）
+# 新版示例已默认 Hy4.1 flash：经本机 WorkBuddy 反向代理 http://127.0.0.1:7864/v1，配置 AGENT_PROVIDER=hy4 / AGENT_MODEL=hy4.1-flash / AGENT_REASONING_EFFORT=none / AGENT_PARSE_TIMEOUT_MS=5000（默认 3000）
+# 可选 DeepSeek：AGENT_PROVIDER=deepseek / AGENT_MODEL=deepseek-chat / LLM_BASE_URL=https://api.deepseek.com
 # 若沿用旧版 .env，请同时确认以上配置项与示例一致；未填写 LLM_API_KEY 时仍自动保持 deterministic 规则解析
 ```
 
