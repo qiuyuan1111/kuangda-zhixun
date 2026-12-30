@@ -223,6 +223,27 @@ class LauncherTests(unittest.TestCase):
             for key in ("AGENT_PROVIDER", "LLM_BASE_URL", "LLM_API_KEY"):
                 self.assertNotIn(key, env_c)
 
+    def test_component_c_uses_fixed_coordinates_without_amap_key(self):
+        units = self._load_units_module()
+        state = self._fake_stack_state()
+        fixed = json.loads((LOCAL / "geo_fixed.json").read_text(encoding="utf-8"))
+        with mock.patch.dict(os.environ, {"AMAP_WEB_KEY": "should-not-be-used"}, clear=True):
+            env_c = units.Component(state).settings("search", 3)
+        props = json.loads(env_c["SPRING_APPLICATION_JSON"])
+        geo = props["campus"]["search"]["geo"]
+        self.assertTrue(geo["enabled"])
+        self.assertTrue(geo["precomputeOnStartup"])
+        self.assertEqual(geo["apiKey"], "")
+        self.assertEqual(geo["manualCoordinates"], fixed)
+        self.assertEqual(len(fixed), 14)
+        self.assertNotIn("AMAP_WEB_KEY", env_c)
+        self.assertNotIn("GEO_ENABLED", env_c)
+        self.assertNotIn("GEO_PRECOMPUTE_ON_STARTUP", env_c)
+        for coord in fixed.values():
+            lng, lat = coord.split(",")
+            self.assertAlmostEqual(float(lng), 117.14, delta=0.02)
+            self.assertAlmostEqual(float(lat), 34.21, delta=0.02)
+
     def test_stop_without_owned_instance_does_not_touch_docker(self):
         with mock.patch.object(run, "status", return_value=None), mock.patch.object(run, "docker") as docker:
             with contextlib.redirect_stdout(io.StringIO()):
