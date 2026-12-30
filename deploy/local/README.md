@@ -26,7 +26,8 @@ python -m venv .venv
 copy .env.example .env
 # 在 .env 中填写自己的 LLM_API_KEY（AI 意图解析）及可选的 ASR_*（语音转写）
 # 新版示例已默认 AGENT_PROVIDER=deepseek / deepseek-chat / https://api.deepseek.com
-# 若沿用旧版 .env，请同时确认这三项与示例一致；未填写 LLM_API_KEY 时仍自动保持 deterministic 规则解析
+# 可选 Hy4.1 flash：经本机 WorkBuddy 反向代理 http://127.0.0.1:7864/v1，配置 AGENT_PROVIDER=hy4 / AGENT_MODEL=hy4.1-flash / AGENT_REASONING_EFFORT=none / AGENT_PARSE_TIMEOUT_MS=5000（默认 3000）
+# 若沿用旧版 .env，请同时确认以上配置项与示例一致；未填写 LLM_API_KEY 时仍自动保持 deterministic 规则解析
 ```
 
 `run.py` 启动时会读取根目录 `.env`，并把 `ASR_*`、以及已配置密钥时的 `AGENT_*`/`LLM_*` 传给 C 服务；真实 Key 只保存在各自本地 `.env`。仅 `run.py` 会在 `LLM_API_KEY` 为空时跳过 `AGENT_*`/`LLM_*` 透传；若直接用 IDE 或 Compose 读取 `.env`，请确保填写了 `LLM_API_KEY`，或将 `AGENT_PROVIDER` 改回 `deterministic`。
