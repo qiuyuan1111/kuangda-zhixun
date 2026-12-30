@@ -50,6 +50,8 @@ seatmap:
   feedback-idempotency-ttl: ${SEATMAP_FEEDBACK_IDEMPOTENCY_TTL:PT24H}
   service-version: ${SEATMAP_SERVICE_VERSION:dev}
   service-token: ${SEATMAP_SERVICE_TOKEN:}
+  agent-tools:
+    enabled: ${SEATMAP_AGENT_TOOLS_ENABLED:false}
   upstream:
     resource-base-url: ${RESOURCE_BASE_URL:http://127.0.0.1:8081}
     monitor-base-url: ${MONITOR_BASE_URL:http://127.0.0.1:8082}
