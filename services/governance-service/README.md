@@ -40,7 +40,7 @@ Word 运营报告生成与 DOCX 模板导出（Issue #344）：
 - `GET /api/v1/governance/health-events/{eventId}`（E-API-21）：返回事件 `eventId/healthType/status` 与日志 `logs[action,occurredAt,evidence]`，证据为 JSON 对象。
 - `HealthRulePolicy`：默认超时停更阈值 T=90 秒的纯策略判定（`isStale(lastValidAt, now)`）；并支持 `campus.governance.health.stale-thresholds` 按故障类别/来源覆盖阈值。
 - Kafka 消费（`HealthEventMessageListener`，`campus.governance.health.kafka-enabled=true` 开启）：消费 A `campus.health.notice.v1`（health.notice）与 B `campus.monitor.invalid.v1`（monitor.invalid），映射为 `HealthSignal` 写入健康事件（含恢复信号），通过 `inbox_event` 按 `consumerGroup+sourceModule+eventId` 去重；未开启/无 Kafka 时测试与本地可继续使用内部 `recordSignal`。
-- FR-E-009 定时巡检框架：`HealthPatrolScheduler`（`campus.governance.health.patrol-enabled=true` 开启，`@Scheduled` 定时执行）→ `HealthPatrolService` → 已注册的 `HealthPatrolProbe` 探针（`domain.port.HealthPatrolProbe`）→ `HealthDiagnosisService.recordSignalInTransaction` 落库；探针异常被隔离记录，非法信号跳过并告警；A/B 业务健康查询 HTTP 探针仍需冻结契约定义，当前以可插拔探针端口接入（默认无探针为空操作）。
+- FR-E-009 定时巡检框架：`HealthPatrolScheduler`（`campus.governance.health.patrol-enabled=true` 开启，`@Scheduled` 定时执行）→ `HealthPatrolService` → 已注册的 `HealthPatrolProbe` 探针（`domain.port.HealthPatrolProbe`）→ `HealthDiagnosisService.recordSignalInTransaction` 落库；探针异常被隔离记录，非法信号跳过并告警。A 模块 HTTP 探针 `ResourceHealthPatrolProbe`（`patrol-a-enabled=true`，调用 A-API-29/30）与 B 模块 HTTP 探针 `MonitorHealthPatrolProbe`（`patrol-b-enabled=true`，调用 B-HEALTH-01 `/api/v1/monitor/health/rooms`）均仅使用 SERVICE_E 令牌；探针均带本地 HTTP 桩测试。
 - 测试数据：`database/governance/testdata/demo_seed_governance.sql` 提供可重复执行的 E 模块演示/测试数据（仅隔离测试库使用）。
 ## 已实现切片（US-E-003 / TASK-71279120）
 
@@ -156,6 +156,8 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 | `GOVERNANCE_KAFKA_GROUP_ID` | 健康事件消费组 | `campus-e-governance-v1` |
 | `GOVERNANCE_HEALTH_NOTICE_TOPIC` / `GOVERNANCE_MONITOR_INVALID_TOPIC` | 健康事件订阅 Topic | `campus.health.notice.v1` / `campus.monitor.invalid.v1` |
 | `GOVERNANCE_HEALTH_PATROL_ENABLED` / `GOVERNANCE_HEALTH_PATROL_INTERVAL_MS` / `GOVERNANCE_HEALTH_PATROL_INITIAL_DELAY_MS` | FR-E-009 定时巡检开关与间隔（需注册 HealthPatrolProbe） | `false` / `5000` / `5000` |
+| `GOVERNANCE_HEALTH_PATROL_A_ENABLED` | 启用 A 模块健康巡检 HTTP 探针（调用 A-API-29/30，需 `RESOURCE_BASE_URL` 与具备 SERVICE_E 角色的服务令牌） | `false` |
+| `GOVERNANCE_HEALTH_PATROL_B_ENABLED` / `MONITOR_BASE_URL` | 启用 B 模块健康巡检 HTTP 探针与 B 服务基地址（调用 B-HEALTH-01，需 SERVICE_E 令牌） | `false` / `http://127.0.0.1:8082` |
 | `campus.governance.health.stale-thresholds` | 按故障类别/来源覆盖 T 的规则表（配置新增，无需改代码） | 空 |
 | `campus.governance.auth.tokens` | 本地/联调 Bearer 令牌占位映射（生产由统一认证/网关替换）；`EXTERNAL` 令牌可配 `allowed-rooms` | 空 |
 | `campus.governance.report.template` / `template-version` | Word 报告模板资源位置与版本标识（新增模板仅需新增资源并改配置） | `classpath:report-templates/default-v1.txt` / `V1` |

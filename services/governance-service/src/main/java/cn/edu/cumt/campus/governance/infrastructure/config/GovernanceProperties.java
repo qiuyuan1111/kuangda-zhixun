@@ -275,6 +275,9 @@ public class GovernanceProperties {
         private Map<String, Long> staleThresholds = new LinkedHashMap<>();
         private boolean patrolEnabled = false;
         private long patrolIntervalMs = 5000;
+        private boolean patrolAEnabled = false;
+        private boolean patrolBEnabled = false;
+        private String patrolBBaseUrl = "http://127.0.0.1:8082";
 
         /**
          * 读取 StaleThresholdSeconds 配置项。
@@ -346,6 +349,60 @@ public class GovernanceProperties {
          */
         public void setPatrolIntervalMs(long patrolIntervalMs) {
             this.patrolIntervalMs = patrolIntervalMs;
+        }
+
+        /**
+         * 读取 PatrolAEnabled 配置项（A 模块健康巡检探针开关）。
+         *
+         * @return 是否启用 A 探针
+         */
+        public boolean isPatrolAEnabled() {
+            return patrolAEnabled;
+        }
+
+        /**
+         * 设置 PatrolAEnabled 配置项。
+         *
+         * @param patrolAEnabled 是否启用 A 探针
+         */
+        public void setPatrolAEnabled(boolean patrolAEnabled) {
+            this.patrolAEnabled = patrolAEnabled;
+        }
+
+        /**
+         * 读取 PatrolBEnabled 配置项（B 模块健康巡检探针开关）。
+         *
+         * @return 是否启用 B 探针
+         */
+        public boolean isPatrolBEnabled() {
+            return patrolBEnabled;
+        }
+
+        /**
+         * 设置 PatrolBEnabled 配置项。
+         *
+         * @param patrolBEnabled 是否启用 B 探针
+         */
+        public void setPatrolBEnabled(boolean patrolBEnabled) {
+            this.patrolBEnabled = patrolBEnabled;
+        }
+
+        /**
+         * 读取 PatrolBBaseUrl 配置项（B 服务基地址）。
+         *
+         * @return B 服务基地址
+         */
+        public String getPatrolBBaseUrl() {
+            return patrolBBaseUrl;
+        }
+
+        /**
+         * 设置 PatrolBBaseUrl 配置项。
+         *
+         * @param patrolBBaseUrl B 服务基地址
+         */
+        public void setPatrolBBaseUrl(String patrolBBaseUrl) {
+            this.patrolBBaseUrl = patrolBBaseUrl;
         }
     }
 
