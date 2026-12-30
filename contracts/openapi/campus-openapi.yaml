@@ -5664,7 +5664,7 @@ paths:
       x-interface-id: C-API-07
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: Idempotency-Key
         in: header
@@ -5673,7 +5673,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
-        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
       - name: X-Trace-Id
         in: header
         required: false
@@ -5844,7 +5844,7 @@ paths:
       x-interface-id: C-API-08
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: Idempotency-Key
         in: header
@@ -5853,7 +5853,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
-        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
       - name: X-Trace-Id
         in: header
         required: false
@@ -6012,7 +6012,7 @@ paths:
       x-interface-id: C-API-09
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: Idempotency-Key
         in: header
@@ -6021,7 +6021,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
-        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
       - name: X-Student-Session
         in: header
         required: false
@@ -6166,7 +6166,7 @@ paths:
       x-interface-id: C-API-10
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: X-Student-Session
         in: header
@@ -6297,7 +6297,7 @@ paths:
       x-interface-id: C-API-11
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: Idempotency-Key
         in: header
@@ -6306,7 +6306,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
-        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
       - name: X-Student-Session
         in: header
         required: true
@@ -6463,7 +6463,7 @@ paths:
       x-interface-id: C-API-12
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: X-Student-Session
         in: header
@@ -6590,7 +6590,7 @@ paths:
     put:
       operationId: C_API_13
       summary: C-API-13 保存学生对话历史
-      description: 保存当前学生的对话快照（覆盖式 upsert，仅保留最近 80 条）。messages 为空数组时删除已有记录；messages 最多 80 条，每个元素必须为对象且 role 为 user/assistant，序列化后不超过
+      description: 保存当前学生的对话快照（覆盖式 upsert，仅保留最近 80 条）。messages 为空数组时删除已有记录；messages 最多 80 条，每个元素必须为对象且 role 为 user/assistant，序列化后的 JSON 按 UTF-8 编码的字节数不超过
         512 KiB；anonymousSessionId 可为 null/字符串，字符串长度 1~128 且不得包含 ISO 控制字符或 U+2028/U+2029。需要有效学生会话。学生账号与对话历史持久化扩展；契约 PR 关联 STORY-71412728
         / TASK-71412731。
       security:
@@ -6598,7 +6598,7 @@ paths:
       x-interface-id: C-API-13
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: Idempotency-Key
         in: header
@@ -6607,7 +6607,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
-        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
       - name: X-Student-Session
         in: header
         required: true
@@ -6632,7 +6632,7 @@ paths:
               $ref: '#/components/schemas/C_StudentChatHistorySaveRequest'
       responses:
         '200':
-          description: 保存成功。code=0，data 为保存后的对话历史快照（anonymousSessionId 已归一化）。
+          description: 保存成功。code=0，data 为保存后的对话历史快照（anonymousSessionId 已归一化）；messages 为空数组时删除已有记录，并返回 messages=[]、anonymousSessionId 为空字符串。
           headers:
             X-Trace-Id:
               schema:
@@ -6766,7 +6766,7 @@ paths:
       x-interface-id: C-API-14
       x-allowed-principals:
       - STUDENT
-      x-review-status: 新增（学生账号与对话历史，待评审）
+      x-review-status: 新增（学生账号与对话历史，已按评审意见修订，待复审）
       parameters:
       - name: Idempotency-Key
         in: header
@@ -6775,7 +6775,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 128
-        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。
+        description: 写接口必填，1~128 个字符；缺失、空白或超长返回 40001。当前版本仅约束请求头存在与格式，不承诺同键重放原结果或摘要冲突判定。
       - name: X-Student-Session
         in: header
         required: true
@@ -15225,7 +15225,7 @@ components:
           type: string
           minLength: 0
           maxLength: 128
-          description: 匿名会话标识；无记录或未提供时为空字符串。
+          description: 匿名会话标识；无记录、已清空或 PUT 空数组删除后返回空字符串。
       required:
       - messages
       - anonymousSessionId
@@ -15238,13 +15238,14 @@ components:
           maxItems: 80
           items:
             $ref: '#/components/schemas/C_StudentChatMessage'
-          description: 对话消息快照；最多 80 条，每个元素必须为对象且 role 为 user/assistant；序列化后不超过 512 KiB；空数组等价于删除已保存记录。
+          description: 对话消息快照；最多 80 条，每个元素必须为对象且 role 为 user/assistant；序列化后的 JSON 按 UTF-8 编码的字节数不超过 512 KiB（按 UTF-8 字节长度计算，不是 Java 字符数）；空数组等价于删除已保存记录。
         anonymousSessionId:
           type:
           - string
           - 'null'
+          minLength: 1
           maxLength: 128
-          description: 匿名会话标识；可为 null，字符串长度 1~128，不得包含 ISO 控制字符或 U+2028/U+2029；服务端保存前去除首尾空白，null 归一化为空字符串。
+          description: 匿名会话标识；可为 null。非 null 时须为 1~128 个字符（空串返回 40001），不得包含 ISO 控制字符或 U+2028/U+2029；服务端保存前去除首尾空白后再校验，null 归一化为空字符串。
       required:
       - messages
       additionalProperties: false
