@@ -132,7 +132,7 @@ export function validateRoomQuery(input: {
 }): string | null {
   if (!input.date) return '请选择查询日期'
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return '日期格式应为 YYYY-MM-DD'
-  if (!/^S([1-9]|1[0-2])$/.test(input.slot)) return '请选择时段 S1～S12'
+  if (!/^S([1-9]|1[0-2])$/.test(input.slot)) return '请选择具体时段'
   const building = input.building.trim()
   if (building && building.length > 16) return '楼栋编号长度应为 1～16'
   if (
@@ -203,10 +203,33 @@ export function fallbackSearchPath(keep?: AgentFallbackKeep | null): string {
   return query ? `/search?${query}` : '/search'
 }
 
+/** 将内部单节编号（S1~S12）转为面向用户的“第3-4节”双节段表达，不暴露 S 编号。 */
+export function periodLabel(slot?: string | null): string {
+  if (!slot) return ''
+  const matched = /^S(\d{1,2})$/i.exec(slot.trim())
+  if (!matched) return slot
+  const n = Number(matched[1])
+  if (n < 1 || n > 12) return slot
+  const start = n % 2 === 1 ? n : n - 1
+  return `第${start}-${start + 1}节`
+}
+
+/** 从后端时间字符串中取出用户实际询问的时:分，用于回复展示，不做时段改写。 */
+export function arrivalTimeLabel(iso?: string | null): string {
+  if (!iso) return ''
+  const matched = /T(\d{2}):(\d{2})/.exec(iso)
+  return matched ? `${matched[1]}:${matched[2]}` : ''
+}
+
 export function fallbackKeepSummary(keep?: AgentFallbackKeep | null): string {
   const parts: string[] = []
   if (keep?.date && /^\d{4}-\d{2}-\d{2}$/.test(keep.date)) parts.push(`日期 ${keep.date}`)
-  if (keep?.slot && /^S([1-9]|1[0-2])$/.test(keep.slot)) parts.push(`时段 ${keep.slot}`)
+  const arrivalTime = arrivalTimeLabel(keep?.arriveAt)
+  if (arrivalTime) {
+    parts.push(`时间 ${arrivalTime}`)
+  } else if (keep?.slot && /^S([1-9]|1[0-2])$/.test(keep.slot)) {
+    parts.push(periodLabel(keep.slot))
+  }
   const building = keep?.building?.trim()
   if (building) parts.push(`教学楼 ${building.slice(0, 64)}`)
   const minFree = keep?.minFree

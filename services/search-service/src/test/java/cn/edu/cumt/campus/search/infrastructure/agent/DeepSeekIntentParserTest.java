@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.search.infrastructure.agent;
 
 import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.infrastructure.config.SearchProperties;
@@ -114,8 +115,25 @@ class DeepSeekIntentParserTest {
         assertEquals(Boolean.TRUE, parsed.sameBuildingOnly());
         assertEquals(10, parsed.walkLimit());
         assertTrue(parsed.tide());
+        assertEquals(AgentIntent.SEARCH, parsed.intent(), "模型未返回 intent 时默认普通寻座");
+        assertNull(parsed.roomNo());
         assertTrue(parsed.ambiguousSlots().isEmpty());
         assertTrue(parsed.invalidSlots().isEmpty());
+    }
+
+    @Test
+    void infoIntentAndRoomNoAreParsedAndTideIsSuppressed() throws IOException {
+        SearchProperties properties = propertiesFor(200, completion(
+                "{\"intent\":\"ROOM_STATUS\",\"building\":\"J1\",\"roomNo\":\"305\",\"tide\":true,"
+                        + "\"ambiguousSlots\":[],\"invalidSlots\":[]}"));
+        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+
+        ParsedIntent parsed = parser.parse("教1楼305现在有空座吗", context);
+
+        assertEquals(AgentIntent.ROOM_STATUS, parsed.intent());
+        assertEquals("J1", parsed.building());
+        assertEquals("305", parsed.roomNo());
+        assertFalse(parsed.tide(), "非寻座意图不得触发潮汐分支");
     }
 
     @Test
@@ -203,6 +221,8 @@ class DeepSeekIntentParserTest {
         String systemPrompt = request.path("messages").get(0).path("content").asText();
         assertTrue(systemPrompt.contains("梅苑学生公寓"));
         assertTrue(systemPrompt.contains("博一/博二"));
+        assertTrue(systemPrompt.contains("不要追问起点"));
+        assertTrue(systemPrompt.contains("N分钟后"));
         assertEquals("B2", parsed.building());
         assertEquals("DORM-MEI", parsed.startPlace());
         assertTrue(parsed.tide());

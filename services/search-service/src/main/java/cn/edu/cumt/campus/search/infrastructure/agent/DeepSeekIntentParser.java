@@ -2,6 +2,7 @@ package cn.edu.cumt.campus.search.infrastructure.agent;
 
 import cn.edu.cumt.campus.search.domain.exception.IntentParserUnavailableException;
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
@@ -112,20 +113,24 @@ public class DeepSeekIntentParser implements IntentParserPort {
               "sameBuildingOnly": "true/false 或 null",
               "walkLimit": "1~30 的整数或 null",
               "tide": "true/false",
+              "intent": "SEARCH|OPEN_RULE|ROOM_INFO|ROOM_STATUS",
+              "roomNo": "单间教室房间号（如 305，仅 ROOM_STATUS 时有值）或 null",
               "ambiguousSlots": ["DATE|SLOT|BUILDING|MIN_FREE|START_PLACE|ARRIVE_AT|SAME_BUILDING_ONLY|WALK_LIMIT"],
               "invalidSlots": ["同上的枚举"]
             }
             规则：
-            1. 今天是给定基准日期，时区 Asia/Shanghai；相对日期（今天/明天/周五）按基准日期换算，但“周三”这类无法确定具体哪一周的只放进 ambiguousSlots。
+            1. 今天是给定基准日期，时区 Asia/Shanghai；相对日期（今天/明天/周五）按基准日期换算，但“周三”这类无法确定具体哪一周的只放进 ambiguousSlots。用户说“N分钟后/N小时后/半小时后/一个半小时后”等相对时长时，arriveAt 按基准 now + 该时长换算；只说“现在/当前”或没有明确到达时刻时 arriveAt 置 null，按当前时刻查询。不要把步行/骑行耗时自动加到 arriveAt，除非用户明确说要“到达后/多久以后”。
             2. 只提到“上午/下午/晚上”等模糊时间时，slot 置 null 并把 SLOT 放进 ambiguousSlots。
-            3. 用户说“第3-4节”这类跨多个时段，slot 置 null 并把 SLOT 放进 ambiguousSlots。
+            3. 用户说“第3-4节/3-4节”这类标准双节段时，映射到双节段的起始内部时段编号（1-2→S1、3-4→S3、5-6→S5、7-8→S7、9-10→S9），不要放进 ambiguousSlots；只有跨越两个双节段的表达（如“4-5节”）才把 slot 置 null 并把 SLOT 放进 ambiguousSlots。用户给出具体时间（如“10:30到”）时优先填 arriveAt，slot 可为 null，由服务端按时间映射时段。
             4. 用户说的楼栋不在清单中时，building 置 null 并把 BUILDING 放进 invalidSlots。
             5. 没提到且没有默认依据的字段填 null；用户明确要“空一点/人少一点”这类模糊空座要求时，minFree 置 null 并把 MIN_FREE 放进 ambiguousSlots。
             6. 没有任何歧义或非法时，两个数组都输出 []。
             7. 只在本楼/同楼/不跨楼/限本楼等明确不跨楼要求时 sameBuildingOnly 置 true，否则填 null。
-            8. 用户提到“潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前”，或提供起点楼栋、到达时间、步行时间上限、明确只在本楼时，tide 置 true；普通寻座查询 tide 置 false。
+            8. 用户提到“潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前”，或询问“有多少人/人多不多/空教室/上座率”等口语化空闲座位问题，或提供起点楼栋、到达时间、步行时间上限、明确只在本楼时，tide 置 true；普通寻座查询 tide 置 false。系统只返回可推荐空闲座位，不预测或输出人数；若只是询问某教学楼当前/预计空闲座位，且没有提供起点，startPlace 输出 null，不要追问起点，building 照常解析。用户没有问路线/距离/附近，只是问某栋楼空闲座位时，即使原句出现“从/去”等词也不要擅自把出发地当成 startPlace；只有用户明确表达起点或路线意图时才填 startPlace。
             9. “从<起点楼>出发，去<目标楼>。”这类前缀中，startPlace 起始短语里的楼栋只表示出发点，绝不是目标楼 building；building 只能取目标短语或用户原话明确指定的目标楼（类型必须是 TEACHING），无法唯一确定时加入 ambiguousSlots。
             10. 常见简称映射：博一/博二/博三/博四/博五分别对应博学楼1/2/3/4/5号楼；提到“梅/梅苑/梅一/梅二”统一映射到梅苑学生公寓，桃/桃一/桃二、松/松一/松二、竹、杏、兰同理映射到对应“苑”学生公寓。宿舍只能作为 startPlace，不能作为 building 目标楼；清单中不存在对应楼栋时才加入 invalidSlots。
+            11. intent 只取四类：用户明确询问开放规则/作息时间/几点开门关门时填 OPEN_RULE；询问有哪些教学楼/楼栋清单/某栋楼有哪些教室时填 ROOM_INFO；明确带具体房间号（如“教1楼305”）询问该教室有没有课、有没有空座、能不能自习或教室状态时填 ROOM_STATUS；其他一律填 SEARCH。普通寻座（如“明天第3-4节教1楼有空座吗”或“明天10:30去教1楼有空座吗”）必须填 SEARCH，不得填 ROOM_STATUS。
+            12. 仅 ROOM_STATUS 时把用户原话中的房间号填入 roomNo（如 305 或 J1-305），其他意图 roomNo 填 null；非 SEARCH 意图 tide 必须填 false。
             """;
 
     private String buildPrompt(AgentParseContext context, String message) {
@@ -246,6 +251,17 @@ public class DeepSeekIntentParser implements IntentParserPort {
         }
         collectSlots(json, "ambiguousSlots", ambiguous);
         collectSlots(json, "invalidSlots", invalid);
+        AgentIntent intent = AgentIntent.from(text(json, "intent"));
+        String roomNo = text(json, "roomNo");
+        if (roomNo != null) {
+            roomNo = roomNo.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!roomNo.matches("[A-Z0-9-]{1,16}")) {
+                roomNo = null;
+            }
+        }
+        if (intent != AgentIntent.ROOM_STATUS) {
+            roomNo = null;
+        }
         // 模型标记为歧义的槽位不得同时保留值，交由澄清流程重新询问。
         if (ambiguous.contains(SlotName.DATE)) date = null;
         if (ambiguous.contains(SlotName.SLOT)) slot = null;
@@ -257,11 +273,12 @@ public class DeepSeekIntentParser implements IntentParserPort {
         if (ambiguous.contains(SlotName.WALK_LIMIT)) walkLimit = null;
         // 与 deterministic 保持同一潮汐判定：清空歧义槽位后再计算，并保留关键词兜底，
         // 避免模型漏标/误标 tide 导致 FR-C-016 行为漂移。
-        boolean tide = startPlace != null || arriveAt != null || sameBuildingOnly != null
+        boolean tide = intent == AgentIntent.SEARCH
+                && (startPlace != null || arriveAt != null || sameBuildingOnly != null
                 || walkLimit != null
-                || TIDE_KEYWORD.matcher(message == null ? "" : message).find();
+                || TIDE_KEYWORD.matcher(message == null ? "" : message).find());
         return new ParsedIntent(date, slot, building, minFree, startPlace, arriveAt,
-                sameBuildingOnly, walkLimit, tide, ambiguous, invalid);
+                sameBuildingOnly, walkLimit, tide, ambiguous, invalid, intent, roomNo);
     }
 
     private JsonNode readJsonObject(String content) {

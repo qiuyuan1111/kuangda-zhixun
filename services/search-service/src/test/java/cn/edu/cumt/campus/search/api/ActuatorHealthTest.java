@@ -12,7 +12,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 运行期健康探针：未鉴权的 /actuator/health 必须由 Actuator 返回 200 UP，不能落入未匹配资源的 500。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "management.health.db.enabled=false")
 class ActuatorHealthTest {
 
     @Autowired

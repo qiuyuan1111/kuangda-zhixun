@@ -32,7 +32,7 @@ describe('C Agent SSE 与独立 API', () => {
     vi.stubGlobal('fetch', fetchMock)
     const events: AgentChatEvent[] = []
 
-    await streamAgentChat('附近', 's-0', (event) => events.push(event))
+    await streamAgentChat('附近', 's-0', (event) => events.push(event), undefined, 'student-session-1')
 
     expect(events.map((event) => event.event)).toEqual(['session', 'delta', 'candidates', 'done'])
     const session = events[0]!
@@ -46,6 +46,7 @@ describe('C Agent SSE 与独立 API', () => {
     const headers = new Headers(init.headers)
     expect(headers.get('Accept')).toBe('text/event-stream, application/json')
     expect(headers.get('X-Demo-Role')).toBe('STUDENT')
+    expect(headers.get('X-Student-Session')).toBe('student-session-1')
     expect(headers.get('Idempotency-Key')).toBeTruthy()
     expect(headers.get('X-Trace-Id')).toBeTruthy()
   })

@@ -1,6 +1,7 @@
 package cn.edu.cumt.campus.search.infrastructure.agent;
 
 import cn.edu.cumt.campus.search.domain.model.BuildingBrief;
+import cn.edu.cumt.campus.search.domain.model.agent.AgentIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.AgentParseContext;
 import cn.edu.cumt.campus.search.domain.model.agent.ParsedIntent;
 import cn.edu.cumt.campus.search.domain.model.agent.SlotName;
@@ -52,8 +53,14 @@ public class DeterministicIntentParser implements IntentParserPort {
             "空一点|空一些|人少一点|人少一些|人少|宽敞|不要太满|几个空座|几个座位|十几个|几十个|一些空座");
     private static final Pattern TIME_PATTERN = Pattern.compile(
             "(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*点\\s*(半|\\d{1,2})?\\s*分?)");
-    private static final Pattern ARRIVE_CUE = Pattern.compile("前|之前|以前|到|到达|赶到|抵达|期望到达|去|前往|过去");
     private static final Pattern ARRIVE_VAGUE = Pattern.compile("一会儿|待会|等会|不久|马上");
+    private static final String RELATIVE_DURATION =
+            "(?:(\\d+|[零一二两三四五六七八九十]+)\\s*个?\\s*(半)?\\s*(?:小时|钟头)"
+                    + "|(半)\\s*个?\\s*(?:小时|钟头)"
+                    + "|(\\d+|[零一二两三四五六七八九十]+)\\s*分钟)";
+    private static final Pattern RELATIVE_AFTER = Pattern.compile(
+            RELATIVE_DURATION + "\\s*(?:以后|之后|后)");
+    private static final Pattern RELATIVE_IN = Pattern.compile("过\\s*" + RELATIVE_DURATION);
     private static final Pattern SAME_BUILDING = Pattern.compile(
             "只(?:在|要|考虑)?本楼|仅在?本楼|不跨楼|不要跨楼|限本楼|同楼|本楼内|不出本楼|只要这栋楼|别跨楼");
     private static final Pattern WALK_WITH_WORD = Pattern.compile(
@@ -62,17 +69,44 @@ public class DeterministicIntentParser implements IntentParserPort {
             "(\\d{1,2})\\s*分钟\\s*(?:内|以内)\\s*(?:能|可)?\\s*(?:到|走|到达)");
     private static final Pattern TIDE_KEYWORD = Pattern.compile(
             "潮汐|就近|附近|离我近|离我最近|最近的教学楼|到达前");
+    private static final Pattern OCCUPANCY_KEYWORD = Pattern.compile(
+            "多少人|有多少人|人多少|人多|人少|拥挤|挤不挤|上座率|空教室|空位多|空座多");
+    private static final Pattern OPEN_RULE_KEYWORD = Pattern.compile(
+            "开放规则|开放时间|作息时间|作息安排|作息|几点开门|几点关门|开门时间|关门时间|开关门时间|"
+                    + "什么时候开门|什么时候关门|开放时段|时段安排|上课时间|下课时间|第几节.{0,4}几点|几点.{0,4}第几节");
+    /** 明确的教室状态问法（不依赖房间号）；普通寻座的“有空座吗”不在此列，避免抢占搜索意图。 */
+    private static final Pattern ROOM_STATUS_CUE = Pattern.compile(
+            "教室状态|实时状态|最新状态|监测状态|座位状态|空座情况|座位情况|"
+                    + "有课吗|有课么|有人吗|有人么|空着吗|满了吗|满员了吗|能用吗|能自习吗|可以自习吗|"
+                    + "能不能自习|可不可以自习|开放吗|开放么");
+    private static final Pattern ROOM_STATUS_WITH_ROOM_NO = Pattern.compile(
+            "有没有空座|有没有空位|有空座吗|有空位吗|有座吗|空座吗|状态|情况");
+    private static final Pattern ROOM_INFO_KEYWORD = Pattern.compile(
+            "有哪些教学楼|教学楼有哪些|有哪些楼栋|楼栋有哪些|有哪些楼|楼栋清单|楼栋信息|"
+                    + "教学楼清单|教学楼信息|有哪些教室|有哪些自习室|教室列表|教室清单|教室信息|"
+                    + "有几间教室|多少间教室");
+    private static final Pattern ROOM_NO = Pattern.compile("(?<![0-9A-Za-z-])([A-Za-z]?\\d{3,4})(?![0-9A-Za-z-])");
+    private static final Pattern ROOM_ID = Pattern.compile("(?i)(?<![A-Za-z0-9-])([A-Za-z]\\d+-\\d{3,4})(?![A-Za-z0-9-])");
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("H:mm");
 
     @Override
     public ParsedIntent parse(String message, AgentParseContext context) {
         String text = message == null ? "" : message.trim();
+        List<BuildingBrief> buildings = context.buildings() == null ? List.of() : context.buildings();
         EnumSet<SlotName> ambiguous = EnumSet.noneOf(SlotName.class);
         EnumSet<SlotName> invalid = EnumSet.noneOf(SlotName.class);
 
+        // 统一业务 Agent 的只读信息意图：先于普通寻座槽位解析识别，不触发潮汐与澄清。
+        String roomNo = parseRoomNo(text);
+        AgentIntent intent = detectInfoIntent(text, roomNo);
+        if (intent != AgentIntent.SEARCH) {
+            String building = parseBuilding(text, buildings, ambiguous, invalid);
+            return new ParsedIntent(null, null, building, null, null, null, null, null,
+                    false, ambiguous, invalid, intent, intent == AgentIntent.ROOM_STATUS ? roomNo : null);
+        }
+
         LocalDate date = parseDate(text, context.today(), ambiguous, invalid);
         String slot = parseSlot(text, ambiguous, invalid);
-        List<BuildingBrief> buildings = context.buildings() == null ? List.of() : context.buildings();
         String startPlace = parseStartPlace(text, buildings, ambiguous);
         // 目标楼只从“去除起点短语后的剩余文本”里解析：避免把起点当目的地，
         // 也避免起点与目的地为同一栋楼时被跳过，或带起点的未知目标（如“去博六”）被静默丢弃。
@@ -85,10 +119,48 @@ public class DeterministicIntentParser implements IntentParserPort {
         Integer walkLimit = parseWalkLimit(text, ambiguous, invalid);
 
         boolean tide = startPlace != null || arriveAt != null || sameBuildingOnly != null
-                || walkLimit != null || TIDE_KEYWORD.matcher(text).find();
+                || walkLimit != null || TIDE_KEYWORD.matcher(text).find()
+                || OCCUPANCY_KEYWORD.matcher(text).find();
 
         return new ParsedIntent(date, slot, building, minFree, startPlace, arriveAt,
                 sameBuildingOnly, walkLimit, tide, ambiguous, invalid);
+    }
+
+    /**
+     * 识别只读信息意图：
+     * 开放规则 > 教室状态（有房间号或明确状态问法）> 楼栋/教室清单（排除“空教室/空座”等寻座句）。
+     */
+    private AgentIntent detectInfoIntent(String text, String roomNo) {
+        if (OPEN_RULE_KEYWORD.matcher(text).find()) {
+            return AgentIntent.OPEN_RULE;
+        }
+        if (ROOM_STATUS_CUE.matcher(text).find()) {
+            return AgentIntent.ROOM_STATUS;
+        }
+        if (roomNo != null && ROOM_STATUS_WITH_ROOM_NO.matcher(text).find()) {
+            return AgentIntent.ROOM_STATUS;
+        }
+        if (!containsSeatSearchWord(text) && ROOM_INFO_KEYWORD.matcher(text).find()) {
+            return AgentIntent.ROOM_INFO;
+        }
+        return AgentIntent.SEARCH;
+    }
+
+    private static boolean containsSeatSearchWord(String text) {
+        return text.contains("空教室") || text.contains("空座") || text.contains("空位")
+                || text.contains("有空") || text.contains("空一点") || text.contains("人少");
+    }
+
+    private String parseRoomNo(String text) {
+        Matcher id = ROOM_ID.matcher(text);
+        if (id.find()) {
+            return id.group(1).toUpperCase(java.util.Locale.ROOT);
+        }
+        Matcher matcher = ROOM_NO.matcher(text);
+        if (matcher.find()) {
+            return matcher.group(1);
+        }
+        return null;
     }
 
     private LocalDate parseDate(String text, LocalDate today,
@@ -147,9 +219,23 @@ public class DeterministicIntentParser implements IntentParserPort {
         }
         Matcher range = SLOT_RANGE.matcher(text);
         while (range.find()) {
-            // “第3-4节/3-4节”表示跨两个时段，单个 SLOT 无法唯一表达 → 记为歧义澄清，不静默只取起始节。
-            addSlot(slots, range.group(1), invalid);
-            addSlot(slots, range.group(2), invalid);
+            // “第3-4节/3-4节”就是一个双节段，映射到该双节段的起始内部时段 S3；
+            // 只有跨越两个双节段（如 4-5 节）或非相邻范围才视为无法唯一映射，走歧义澄清。
+            int start;
+            int end;
+            try {
+                start = Integer.parseInt(range.group(1));
+                end = Integer.parseInt(range.group(2));
+            } catch (NumberFormatException ex) {
+                invalid.add(SlotName.SLOT);
+                continue;
+            }
+            if (start >= 1 && end <= 12 && end == start + 1 && start % 2 == 1) {
+                addSlot(slots, range.group(1), invalid);
+            } else {
+                addSlot(slots, range.group(1), invalid);
+                addSlot(slots, range.group(2), invalid);
+            }
         }
         if (slots.size() > 1) {
             ambiguous.add(SlotName.SLOT);
@@ -331,9 +417,12 @@ public class DeterministicIntentParser implements IntentParserPort {
 
     private OffsetDateTime parseArriveAt(String text, LocalDate date, AgentParseContext context,
                                          Set<SlotName> ambiguous, Set<SlotName> invalid) {
-        if (!ARRIVE_CUE.matcher(text).find()) {
-            return null;
+        OffsetDateTime relative = parseRelativeArriveAt(text, context, ambiguous, invalid);
+        if (relative != null || ambiguous.contains(SlotName.ARRIVE_AT) || invalid.contains(SlotName.ARRIVE_AT)) {
+            return relative;
         }
+        // 明确出现的时刻（如“明天10点”“下午3点”）本身就是到达时间，不要求再带“到/去”等路线动词；
+        // 未出现任何时刻时返回 null，由上游按当前时刻查询。
         Matcher m = TIME_PATTERN.matcher(text);
         Set<LocalTime> times = new LinkedHashSet<>();
         while (m.find()) {
@@ -353,7 +442,10 @@ public class DeterministicIntentParser implements IntentParserPort {
             OffsetDateTime value = targetDate.atTime(times.iterator().next())
                     .atZone(BEIJING).toOffsetDateTime();
             if (value.toInstant().isBefore(context.now().toInstant())) {
-                invalid.add(SlotName.ARRIVE_AT);
+                if (date != null) {
+                    invalid.add(SlotName.ARRIVE_AT);
+                }
+                // 无日期裸时刻（如澄清阶段只回复“10:00”）可能需结合会话已确认日期，交由上游处理。
                 return null;
             }
             return value;
@@ -362,6 +454,98 @@ public class DeterministicIntentParser implements IntentParserPort {
             ambiguous.add(SlotName.ARRIVE_AT);
         }
         return null;
+    }
+
+    /**
+     * 解析“30分钟后/半小时后/一个半小时后/过20分钟”等相对到达时长。
+     * 未提具体到达时刻的“现在”仍返回 null，由上游按当前时刻查询。
+     */
+    private OffsetDateTime parseRelativeArriveAt(String text, AgentParseContext context,
+                                                  Set<SlotName> ambiguous, Set<SlotName> invalid) {
+        Set<Integer> durations = new LinkedHashSet<>();
+        boolean matched = collectRelativeDurations(RELATIVE_AFTER.matcher(text), durations, invalid);
+        matched |= collectRelativeDurations(RELATIVE_IN.matcher(text), durations, invalid);
+        if (!matched) {
+            return null;
+        }
+        if (durations.size() > 1) {
+            ambiguous.add(SlotName.ARRIVE_AT);
+            return null;
+        }
+        if (durations.size() != 1 || invalid.contains(SlotName.ARRIVE_AT)) {
+            return null;
+        }
+        return context.now().plusMinutes(durations.iterator().next());
+    }
+
+    private boolean collectRelativeDurations(Matcher m, Set<Integer> durations, Set<SlotName> invalid) {
+        boolean matched = false;
+        while (m.find()) {
+            matched = true;
+            Integer minutes = relativeMinutes(m);
+            if (minutes == null || minutes <= 0 || minutes > 7 * 24 * 60) {
+                invalid.add(SlotName.ARRIVE_AT);
+            } else {
+                durations.add(minutes);
+            }
+        }
+        return matched;
+    }
+
+    private Integer relativeMinutes(Matcher m) {
+        if (m.group(3) != null) {
+            return 30;
+        }
+        if (m.group(4) != null) {
+            return parseRelativeNumber(m.group(4));
+        }
+        Integer hours = parseRelativeNumber(m.group(1));
+        if (hours == null) {
+            return null;
+        }
+        return hours * 60 + (m.group(2) != null ? 30 : 0);
+    }
+
+    private Integer parseRelativeNumber(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException ex) {
+            // 支持“十/二十/三十”等日常中文计数
+        }
+        int ten = raw.indexOf('十');
+        if (ten >= 0) {
+            String left = raw.substring(0, ten);
+            String right = raw.substring(ten + 1);
+            int tens = left.isEmpty() ? 1 : singleDigit(left);
+            int ones = right.isEmpty() ? 0 : singleDigit(right);
+            if (tens < 0 || ones < 0) {
+                return null;
+            }
+            return tens * 10 + ones;
+        }
+        return singleDigit(raw);
+    }
+
+    private int singleDigit(String raw) {
+        if (raw == null || raw.length() != 1) {
+            return -1;
+        }
+        return switch (raw.charAt(0)) {
+            case '零' -> 0;
+            case '一' -> 1;
+            case '二', '两' -> 2;
+            case '三' -> 3;
+            case '四' -> 4;
+            case '五' -> 5;
+            case '六' -> 6;
+            case '七' -> 7;
+            case '八' -> 8;
+            case '九' -> 9;
+            default -> -1;
+        };
     }
 
     private LocalTime toLocalTime(Matcher m, String text) {
