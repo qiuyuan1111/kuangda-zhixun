@@ -57,3 +57,8 @@ assert_case "frontend-code" \
   "frontend/src/App.vue"
 
 assert_case "deploy-local"   "deploy/local/run.py"   "frontend=false,java=false,local=true,monitor=false"   "deploy/local/run.py"
+
+assert_case "gap-agent-code" \
+  "services/governance-service/tools/gap_agent/gap_agent/cli.py" \
+  "frontend=false,gap_agent=true,java=true,monitor=false" \
+  "services/governance-service/tools/gap_agent/gap_agent/cli.py"

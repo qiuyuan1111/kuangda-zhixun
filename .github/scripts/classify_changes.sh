@@ -44,4 +44,7 @@ if [ -n "$github_output" ]; then
   if grep -q '^deploy/local/' "$code_files"; then
     echo "local=true" >> "$github_output"
   fi
+  if grep -q '^services/governance-service/tools/gap_agent/' "$code_files"; then
+    echo "gap_agent=true" >> "$github_output"
+  fi
 fi

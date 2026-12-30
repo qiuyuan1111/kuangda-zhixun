@@ -43,6 +43,49 @@
 
 待组长协调共享 TEST、压测资源、洁净部署与回滚、生产网关认证、Android / iOS Safari 真机及验收签审。上述结果未覆盖云端性能、真实摄像头采样、人工辨识或正式 TestPlan。
 
+## 学生端“智选同行”选座与现场报修 Agent（US-D-011 / AG-01～06）
+
+在 D 学生端 UI-21 页面内接入个人课设的“智选同行”Agent，代码全部位于 `frontend/src/modules/d/`，复用冻结契约，不修改 `contracts/`、数据库迁移、其他模块或公共前端文件。
+
+- **模块位置**：
+  - `frontend/src/modules/d/agent/`：`SeatPlanAgent` 有限状态机、三类坐法局部扫描与 6 选 3 穷举对照、偏好区域/反馈记忆、模板化解释、B204 几何模板与离线实验逻辑；
+  - `frontend/src/modules/d/repair/`：AG-04 离线规则解析与可替换只读模型适配器（脱敏、结构/枚举校验、3 秒硬超时与失败/非法输出回退）、AG-06 报修会话状态机（D 签发 → 发送前复核 → E 建单 → 已受理/结果待核实/明确失败、同身份同键同内容重试、本人记录核对与多任务隔离）、`RepairSheet.vue` 桌面侧栏/手机底部面板与 `RepairMiniMap.vue`；
+  - `frontend/src/modules/d/views/SeatMapView.vue`：接入 Agent 面板、任务级避开集合、只换座/只上报、长描述与失败重试；`SeatMapSvg.vue` 支持组合外框、原座高亮与独立“避”徽标（平台锁图标保持独立）；`planOverlay.ts` 为组合外框类型。
+- **接口与边界**：
+  - 读：复用现有 `IF-D-01` 快照与 `IF-D-02` SSE（`state/invalid/restriction/closed/layout`）、`D-API-05` 签发上下文；
+  - 写：学生在 `RepairSheet` 核对草稿后点击“确认并上报”，才调用 `POST /api/v1/governance/feedbacks`（严格 `{ctx,type,description}`，独立建单幂等键）；进度读取 `GET /api/v1/governance/feedbacks/mine`；
+  - 旧版“反馈此座位”入口保持原有 IF-D-04 跳转 E 反馈页行为；新报修流程的 `ctx` 仅保存在应用私有请求内存中，不进入 URL、`localStorage/sessionStorage`、日志或页面 DOM；
+  - Agent 只读页面快照与本地偏好，不调用写接口、不预留座位、不锁座；长期记忆仅保存区域偏好、开关与接受/拒绝次数，不保存报修内容、避开标记或身份信息。
+- **行为要点**：
+  - `AG-01/02/03`：基于 B204 v1/v2 几何模板校验整图坐标后规划；未知版本/坐标不符安全停用自动选座，保留普通座位图与反馈；90 秒看门狗、断线/换版/闭室撤回与重挂起；
+  - `AG-04`：覆盖损坏/设施/图上与现场不符、否定、含糊仅追问一次、多故障/矛盾、仅换座/不上报、同行保留诉求；草稿仅取已表达事实并脱敏手机号/学号，1～500 字，手动修改优先且迟到识别结果不得覆盖；
+  - `AG-05`：本次可选集合 = 平台可用集合 − 个人避开集合，`validatePlan` 与 `computeDecision` 同源使用；避开递增修订号并重算当前/待确认/备选/接受，保留未受影响有效方案；撤销只移除本地标记，不撤单、不解锁；换版/闭室/结束/退出清理；
+  - `AG-06`：发送中禁用重复操作；超时/中断保留原请求与幂等键，先核实本人记录，必要时同键同内容重试；明确失败清除待重试请求；已发出请求的迟到响应只更新原任务。
+- **本地验证（2026-12-28，基于本人 Feature 同步最新 `develop` 后的 `feat/d-seat-agent`）**：
+  - `cd frontend && npm run typecheck`：**0 errors**；
+  - `cd frontend && npm run test -- --run`：**26 个测试文件、241 项测试全部通过**，其中 D 模块 154 项（新增 `agent` 85 项 + `repair` 50 项 + 原有 D 19 项）；
+  - `cd frontend && npm run build`：生产构建成功（仅 Element Plus 入口 chunk 体积提示）；
+  - 浏览器冒烟：将团队 `frontend/dist` 配合本地契约模拟 D/E 服务启动后，B204 S0 110 座页面 Agent 正常规划，选座后“位置有问题”打开报修面板，规则整理为“椅背断裂，请检修”，避开/只换座后仍可确认上报并收到 `POST /api/v1/governance/feedbacks` 的待处理回执，控制台无错误；
+  - 个人课设完整证据（R1 场景、104 情景穷举对照、桌面/移动真实浏览器 35 步与覆盖率）保存在独立目录 `D个人课设_智选同行/`，不提交本仓库。
+- **未执行项**：未在本机联调团队真实 Java D/E 服务（MySQL/Redis/Kafka）全链路；未执行实体手机、真实外部模型在线调用、图片识图/附件上传与生产网关压测；均未标记为通过。
+
+### V3 可展开选座助手与复核修复（US-D-012 / PR #556、#563）
+
+UI-21 座位分布标题旁保留“智选同行 / 选座助手”按钮。学生首次点击时创建 [GuideAgentDrawer.vue](../../frontend/src/modules/d/views/GuideAgentDrawer.vue) 并读取最新快照。收起后保留同页任务，撤下地图推荐和插座图层。刷新或切换教室、时段后默认收起。“反馈此座位”可独立打开。
+
+- **V3 选座与协商（`frontend/src/modules/d/agent/v3/`）**：默认 1 人、支持 `1..N` 人与到场缺口补位（`k = g - s`）、DP `O(nk)` 分段求解、单人区域/邻座取舍 A/B 对比、可信模板与团队 10 间布局普通坐标地图降级（不按像素距离猜邻座，重复键/坐标或非法坐标仍拒绝）、`SEATED` 落座态持续跟踪快照与换座 90 秒时效校验、修改硬性偏好撤回不合规旧方案、等待指纹防重复追问，以及默认关闭的本地偏好记忆。
+- **可选大模型增强前端（`modelApi.ts`、`modelPreference.ts`）**：支持 `/api/local/model/{status,test,parse}` 状态检测、测试连接、会话内开关、选座偏好待核对预览（含 `groupSize/seatedCount/gap/reseatCount`）与报修草稿整理；超时、结构异常或迟到结果自动回退本地规则。团队 Java 后端（`seatmap-service`）暂未提供 `/api/local/model/*` 接口，会话内检测到 404/403/405 后自动缓存为“本地规则”并避免重复探测，不阻塞选座与报修。
+- **移动端适配与本地检查**：手机视口（390×844、375×812）点击“定位”时收起为底部精简条并按可见区滚动定位，展开恢复完整面板，关闭即清除地图叠加。基于最新 `develop` 与 `frontend/` 源码运行 `npm run typecheck`、`npm run test -- --run` 与 `npm run build` 验证通过；真实 Java D/E 全链路、真实外部大模型在线调用、实体手机与压测仍未执行。
+
+### V4.1 学生端选座、试算与现场反馈
+
+1. 打开助手，输入选座需求或点击快捷需求。“调整条件”提供人数、进度、区域、邻座、插座和分排选项。有可靠布局时，点方案卡可以在地图上定位。未校准布局只按区域引导。
+2. 当四人希望靠右、右侧只能分两排而另一侧可以同排坐下时，助手在同一份快照上比较两个方案。点“先看”或“试算 2 人”保留原任务。选择跨区方案要单独确认。采用后不锁座，数据失效时撤回引导。
+3. B2-B204 v1 的两个后墙插座仅为常见位置，需到场核实。图层可见与靠近插座的选座条件分别控制。设备被占用、无电或线不够长等纠正只影响本轮，可以撤销。
+4. 换座和设施报修分别确认。报修草稿保留原座与设施方向，换座不改绑。确认上报前不签发反馈上下文、不创建工单。“这次为什么这样选”可核对当前条件、试算、选择与反馈结果。
+
+前端复测可在 `frontend/` 运行 `npm run typecheck`、`npm test -- --run`、`npm run build`。本次沿用已有 D/E 接口，不增加后端路由或数据库迁移。
+
 ## 服务启动与运行配置
 
 - 启动主类：`cn.edu.cumt.seatmap.SeatMapServiceApplication`（`@SpringBootApplication`），默认端口 `8084`；`application.yml` 与 `SeatMapRuntimeConfiguration` 负责装配 `Clock`、`ResourceEligibilityClient`、`MonitorStateClient`、`MonitorHistoryClient`、`RestrictionSnapshotsClient`、服务端身份解析器与 Bearer 令牌过滤器。

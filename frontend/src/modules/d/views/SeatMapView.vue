@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, createIdempotencyKey } from '@/api/client'
 import {
@@ -25,6 +25,9 @@ import {
   type SeatPoint,
 } from '../rules'
 import SeatMapSvg from './SeatMapSvg.vue'
+import GuideAgentDrawer from './GuideAgentDrawer.vue'
+import type { MapPlanOverlay } from '../planOverlay'
+import type { PowerPointView } from '../agent/v3'
 import { buildingName, clock, hasLauncher, slotText } from '@/studio/context'
 import Glyph from '@/studio/Glyph.vue'
 import './seatmap.css'
@@ -56,6 +59,39 @@ const terminalMessage = ref('')
 const selectedKey = ref<string | null>(null)
 const feedbackBusy = ref(false)
 const feedbackError = ref('')
+// 普通浏览不启动助手。第一次主动点击才创建，收起后保留本页的草稿和进度。
+const agentOpen = ref(false)
+const agentStarted = ref(false)
+const agentTrigger = ref<HTMLButtonElement | null>(null)
+
+function openAgent() {
+  agentStarted.value = true
+  agentOpen.value = true
+}
+
+function closeAgent() {
+  agentOpen.value = false
+  void nextTick(() => agentTrigger.value?.focus({ preventScroll: true }))
+}
+const drawerRef = ref<InstanceType<typeof GuideAgentDrawer> | null>(null)
+const agentMapState = ref<{
+  plans: MapPlanOverlay[]
+  avoided: string[]
+  seated: string[]
+  focus: string[]
+  powerPoints: PowerPointView[]
+  powerVisible: boolean
+  selectedPowerPointId: string | null
+  powerSeatKeys: string[]
+}>({ plans: [], avoided: [], seated: [], focus: [], powerPoints: [], powerVisible: false, selectedPowerPointId: null, powerSeatKeys: [] })
+
+function onAgentMapState(value: typeof agentMapState.value) {
+  agentMapState.value = value
+}
+
+function onPowerClick(point: PowerPointView) {
+  drawerRef.value?.handlePowerPointClick(point)
+}
 
 let generation = 0
 let activeAbort: AbortController | null = null
@@ -139,6 +175,11 @@ function applyDetail(data: SeatDetailData) {
     selectedKey.value = null
     feedbackError.value = ''
   }
+  drawerRef.value?.syncSnapshot({
+    layoutVersion: data.layoutVersion,
+    seats: seats.value,
+    latestCaptureTime: data.latestCaptureTime,
+  })
 }
 
 function handleStreamEvent(
@@ -160,6 +201,13 @@ function handleStreamEvent(
         affectedInvalidKeys.value = remainingInvalidKeys(affectedInvalidKeys.value, evt.data.seats)
         if (affectedInvalidKeys.value.length === 0) invalid.value = null
       }
+      if (detail.value) {
+        drawerRef.value?.syncSeats({
+          layoutVersion: detail.value.layoutVersion,
+          seats: seats.value,
+          latestCaptureTime: latestCaptureTime.value,
+        }, 'state')
+      }
       break
     }
     case 'invalid': {
@@ -170,6 +218,11 @@ function handleStreamEvent(
       seats.value = seats.value.map((seat) =>
         affected.has(seat.seatKey) ? { ...seat, displayState: 'UNCONFIRMED' } : seat,
       )
+      drawerRef.value?.syncSeats({
+        layoutVersion: detail.value.layoutVersion,
+        seats: seats.value,
+        latestCaptureTime: latestCaptureTime.value,
+      }, 'invalid')
       break
     }
     case 'restriction': {
@@ -177,9 +230,15 @@ function handleStreamEvent(
       seats.value = seats.value.map((seat) =>
         seat.seatKey === evt.data.seatKey ? { ...seat, restricted: evt.data.restricted } : seat,
       )
+      drawerRef.value?.syncSeats({
+        layoutVersion: detail.value.layoutVersion,
+        seats: seats.value,
+        latestCaptureTime: latestCaptureTime.value,
+      }, 'restriction')
       break
     }
     case 'closed': {
+      drawerRef.value?.handleClosed(evt.data.message || '教室当前不可用')
       clearDetail()
       terminalMessage.value = evt.data.message || '教室当前不可用'
       connection.value = 'closed'
@@ -188,6 +247,7 @@ function handleStreamEvent(
     }
     case 'layout': {
       if (detail.value && evt.data.layoutVersion !== detail.value.layoutVersion) {
+        drawerRef.value?.handleLayoutChanged(evt.data.layoutVersion)
         connection.value = 'reconnecting'
         errorMessage.value = '布局版本已更新，正在重新获取详情'
         clearDetail()
@@ -282,11 +342,13 @@ async function runLoop(gen: number) {
         continue
       }
       if (isTerminalApiError(streamError)) {
+        drawerRef.value?.handleStreamLost()
         clearDetail()
         connection.value = 'error'
         errorMessage.value = errorText(streamError)
         return
       }
+      drawerRef.value?.handleStreamLost()
       connection.value = 'reconnecting'
       errorMessage.value = streamError
         ? `实时连接异常（${errorText(streamError)}），正在重新获取快照并重连`
@@ -298,6 +360,7 @@ async function runLoop(gen: number) {
       if (gen !== generation) return
       if (error instanceof DOMException && error.name === 'AbortError') return
       if (isTerminalApiError(error)) {
+        drawerRef.value?.handleStreamLost()
         clearDetail()
         loading.value = false
         connection.value = 'error'
@@ -381,6 +444,8 @@ async function openFeedback() {
 
 watch([roomId, () => route.query.date, () => route.query.slot], () => {
   if (!route.path.startsWith('/rooms/')) return
+  agentOpen.value = false
+  agentStarted.value = false
   date.value = typeof route.query.date === 'string' ? route.query.date : todayInCampus()
   slot.value = typeof route.query.slot === 'string' ? route.query.slot : 'S3'
   startConnection()
@@ -438,11 +503,43 @@ function back() {
     </div>
     <div v-else-if="detail && seats.length" class="room-layout">
       <section class="panel padded map">
-        <div class="split">
+        <div class="map-heading">
           <h2>座位分布 <span class="muted">共 {{ seats.length }} 座</span></h2>
           <span class="availability">可推荐空座 <b>{{ summary.available ?? '—' }}</b></span>
+          <button
+            :aria-expanded="agentOpen"
+            type="button"
+            class="agent-trigger"
+            :class="{ hidden: agentOpen }"
+            data-testid="agent-trigger"
+            aria-haspopup="dialog"
+            ref="agentTrigger"
+            @click="openAgent"
+          >
+            <span class="agent-trigger-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path d="M16 3.5 19.2 12l8.6 3.2-8.6 3.3L16 27l-3.2-8.5L4.2 15.2 12.8 12 16 3.5Z" fill="currentColor" />
+                <circle cx="24.5" cy="7.5" r="2.6" fill="#F4CA7D" />
+              </svg>
+            </span>
+            <span class="agent-trigger-text"><b>智选同行</b><small>选座助手</small></span>
+          </button>
         </div>
-        <SeatMapSvg :seats="seats" :selected-key="selectedKey" interactive @select="selectSeat"/>
+        <SeatMapSvg
+          :seats="seats"
+          :selected-key="selectedKey"
+          interactive
+          :plans="agentOpen ? agentMapState.plans : []"
+          :avoided-keys="agentOpen ? agentMapState.avoided : []"
+          :seated-keys="agentOpen ? agentMapState.seated : []"
+          :focus-keys="agentOpen ? agentMapState.focus : []"
+          :power-points="agentOpen ? agentMapState.powerPoints : []"
+          :power-visible="agentOpen && agentMapState.powerVisible"
+          :selected-power-point-id="agentOpen ? agentMapState.selectedPowerPointId : null"
+          :power-seat-keys="agentOpen ? agentMapState.powerSeatKeys : []"
+          @select="selectSeat"
+          @power-click="onPowerClick"
+        />
       </section>
       <aside class="stack">
         <section class="panel padded stack selection" :class="{ active: selectedSeat }">
@@ -468,6 +565,22 @@ function back() {
         </section>
       </aside>
     </div>
+    <GuideAgentDrawer
+      v-if="agentStarted"
+      ref="drawerRef"
+      :open="agentOpen"
+      :room-id="roomId"
+      :date="date"
+      :slot="slot"
+      :seats="seats"
+      :layout-version="detail?.layoutVersion ?? null"
+      :latest-capture-time="latestCaptureTime"
+      :connection="connection"
+      :selected-seat="selectedSeat"
+      :page-id="pageId"
+      @close="closeAgent"
+      @map-state="onAgentMapState"
+    />
   </div>
 </template>
 
@@ -493,7 +606,29 @@ function back() {
 .selection h2, .stack h3 {gap: 9px}
 .stack .el-icon {color: var(--accent)}
 .stack button .el-icon {color: inherit}
+.map-heading {display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px}
+.map-heading .availability {margin-left: auto}
+.agent-trigger.hidden {visibility: hidden}
+.agent-trigger {
+  display: inline-flex; align-items: center; gap: 9px;
+  min-height: 48px; padding: 8px 15px 8px 9px; border-radius: 999px;
+  background: linear-gradient(145deg, #007d66, #005a49); color: #fff;
+  border: 1px solid #005442; box-shadow: 0 10px 26px #0b3b3038;
+  transition: transform .15s, box-shadow .15s;
+}
+.agent-trigger:hover {transform: translateY(-1px); box-shadow: 0 14px 30px #0b3b3045}
+.agent-trigger:active {transform: translateY(0)}
+.agent-trigger-mark {width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: #ffffff1f; flex: 0 0 auto}
+.agent-trigger-mark svg {width: 20px; height: 20px}
+.agent-trigger-text {display: grid; gap: 0; text-align: left; line-height: 1.25}
+.agent-trigger-text b {font-size: 14px; font-weight: 700; letter-spacing: .2px}
+.agent-trigger-text small {font-size: 11px; color: #d9f2ea}
 @media (max-width: 900px) {
+  .map-heading {column-gap: 7px}
+  .agent-trigger {min-height: 44px; gap: 4px; padding: 5px 9px; box-shadow: 0 3px 8px #0b3b301c}
+  .agent-trigger-mark {width: 20px; height: 20px; background: none}
+  .agent-trigger-text b {display: none}
+  .agent-trigger-text small {font-size: 13px; font-weight: 600; color: white}
   .context .capture {display: flex}
   .room-layout {grid-template-columns: minmax(0, 1fr); gap: 12px}
   aside {grid-template-columns: repeat(2, minmax(0, 1fr))}
@@ -529,6 +664,7 @@ function back() {
   .d-screen > .alert {font-size: 14px; padding: 8px 10px; margin-bottom: 10px}
   .room-layout .map {padding: 10px}
   aside {grid-template-columns: minmax(0, 1fr)}
+  .availability {font-size: 13px; gap: 4px}
   .availability b {font-size: 20px}
   .map h2 span {margin-left: 3px}
 }
