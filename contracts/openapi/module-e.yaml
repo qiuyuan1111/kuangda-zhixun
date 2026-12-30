@@ -3476,6 +3476,554 @@ paths:
       x-allowed-principals:
       - GOVERNANCE_ADMIN
       x-review-status: 已批准并冻结（V0.2）
+  /api/v1/governance/agent/sessions:
+    post:
+      operationId: E_API_22
+      summary: E-API-22 create agent session
+      description: 创建治理效能 Agent（GEA）会话；仅 GOVERNANCE_ADMIN 可调用，不写业务数据。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/AgentSessionCreated'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 组长 2026-12-30 授权新增（GEA 治理效能 Agent 接口，不改既有冻结接口语义）
+
+  /api/v1/governance/agent/sessions/{sessionId}/messages:
+    post:
+      operationId: E_API_23
+      summary: E-API-23 send agent message
+      description: 发送管理员自然语言消息；规则/LLM 解析意图后调用只读工具，返回回复、工具调用与可选动作提案（写操作需确认）。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+              required:
+              - message
+              additionalProperties: false
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/AgentMessageResult'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 组长 2026-12-30 授权新增（GEA 治理效能 Agent 接口，不改既有冻结接口语义）
+
+  /api/v1/governance/agent/sessions/{sessionId}:
+    get:
+      operationId: E_API_24
+      summary: E-API-24 get agent session
+      description: 查询会话消息、工具调用与动作提案。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/AgentSessionDetail'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 组长 2026-12-30 授权新增（GEA 治理效能 Agent 接口，不改既有冻结接口语义）
+
+  /api/v1/governance/agent/proposals/{proposalId}/confirm:
+    post:
+      operationId: E_API_25
+      summary: E-API-25 confirm agent action proposal
+      description: 管理员确认动作提案后执行既有 E 写接口（沿用幂等键、版本乐观锁与状态机）；未确认不执行。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: proposalId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/AgentActionProposal'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 组长 2026-12-30 授权新增（GEA 治理效能 Agent 接口，不改既有冻结接口语义）
+
+  /api/v1/governance/agent/proposals/{proposalId}/reject:
+    post:
+      operationId: E_API_26
+      summary: E-API-26 reject agent action proposal
+      description: 管理员否决动作提案，不产生写副作用。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: proposalId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    $ref: '#/components/schemas/AgentActionProposal'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 组长 2026-12-30 授权新增（GEA 治理效能 Agent 接口，不改既有冻结接口语义）
+
+  /api/v1/governance/agent/tools:
+    get:
+      operationId: E_API_27
+      summary: E-API-27 list agent read-only tools
+      description: 列出治理效能 Agent 可用只读工具（白名单）。
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: X-Trace-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: 缺省由网关生成 UUID，并在响应头及 JSON traceId 回传。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    const: 0
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                    format: uuid
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AgentToolDescriptor'
+                required:
+                - code
+                - message
+                - traceId
+                - data
+                additionalProperties: false
+        '400':
+          description: '40001'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '40101'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '40301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '40401'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '40901'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '50301'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-allowed-principals:
+      - GOVERNANCE_ADMIN
+      x-review-status: 组长 2026-12-30 授权新增（GEA 治理效能 Agent 接口，不改既有冻结接口语义）
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3509,4 +4057,218 @@ components:
       - message
       - traceId
       - data
+      additionalProperties: false
+    AgentSessionCreated:
+      type: object
+      properties:
+        sessionId:
+          type: string
+      required:
+      - sessionId
+      additionalProperties: false
+    AgentToolCallResult:
+      type: object
+      properties:
+        tool:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+        status:
+          type: string
+        durationMs:
+          type: integer
+        summary:
+          type: string
+      required:
+      - tool
+      - params
+      - status
+      - durationMs
+      - summary
+      additionalProperties: false
+    AgentActionProposal:
+      type: object
+      properties:
+        proposalId:
+          type: string
+        sessionId:
+          type: string
+        operatorId:
+          type: string
+        action:
+          type: string
+        targetRef:
+          type:
+          - string
+          - 'null'
+        paramsJson:
+          type: string
+        reason:
+          type: string
+        riskNote:
+          type:
+          - string
+          - 'null'
+        status:
+          type: string
+        expiresAt:
+          type: string
+        createdAt:
+          type: string
+        decidedAt:
+          type:
+          - string
+          - 'null'
+        decidedBy:
+          type:
+          - string
+          - 'null'
+        resultJson:
+          type:
+          - string
+          - 'null'
+      required:
+      - proposalId
+      - sessionId
+      - operatorId
+      - action
+      - targetRef
+      - paramsJson
+      - reason
+      - riskNote
+      - status
+      - expiresAt
+      - createdAt
+      - decidedAt
+      - decidedBy
+      - resultJson
+      additionalProperties: false
+    AgentMessageResult:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        intent:
+          type: string
+        reply:
+          type: string
+        degraded:
+          type: boolean
+        toolCalls:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentToolCallResult'
+        proposal:
+          oneOf:
+          - $ref: '#/components/schemas/AgentActionProposal'
+          - type: 'null'
+      required:
+      - sessionId
+      - intent
+      - reply
+      - degraded
+      - toolCalls
+      - proposal
+      additionalProperties: false
+    AgentMessageRecord:
+      type: object
+      properties:
+        messageId:
+          type: integer
+        sessionId:
+          type: string
+        role:
+          type: string
+        content:
+          type: string
+        intent:
+          type:
+          - string
+          - 'null'
+        degraded:
+          type: boolean
+        createdAt:
+          type: string
+      required:
+      - messageId
+      - sessionId
+      - role
+      - content
+      - intent
+      - degraded
+      - createdAt
+      additionalProperties: false
+    AgentToolCallRecord:
+      type: object
+      properties:
+        callId:
+          type: integer
+        sessionId:
+          type: string
+        toolName:
+          type: string
+        paramsJson:
+          type:
+          - string
+          - 'null'
+        resultSummary:
+          type:
+          - string
+          - 'null'
+        status:
+          type: string
+        durationMs:
+          type: integer
+        createdAt:
+          type: string
+      required:
+      - callId
+      - sessionId
+      - toolName
+      - paramsJson
+      - resultSummary
+      - status
+      - durationMs
+      - createdAt
+      additionalProperties: false
+    AgentSessionDetail:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        createdAt:
+          type: string
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentMessageRecord'
+        toolCalls:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentToolCallRecord'
+        proposals:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentActionProposal'
+      required:
+      - sessionId
+      - createdAt
+      - messages
+      - toolCalls
+      - proposals
+      additionalProperties: false
+    AgentToolDescriptor:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        params:
+          type: string
+      required:
+      - name
+      - description
+      - params
       additionalProperties: false
