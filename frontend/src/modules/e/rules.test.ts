@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  hasReportPromptScope,
   isContextExpired,
-  validateFeedbackForm,
+  isReportRangeInvalid,
   problemTypeLabel,
-  ticketStatusLabel,
+  toUtcIsoSeconds,
   ticketNextStep,
+  ticketStatusLabel,
+  validateFeedbackForm,
+  validateReportScope,
 } from './rules'
 
 describe('E feedback rules', () => {
@@ -35,5 +39,66 @@ describe('E feedback rules', () => {
     expect(ticketNextStep('PROCESSING', true)).toBe('repair')
     expect(ticketNextStep('REPAIRED', true)).toBe('close')
     expect(ticketNextStep('CLOSED', true)).toBe('readonly')
+  })
+})
+
+describe('E report scope rules', () => {
+  const date = (iso: string) => new Date(iso)
+
+  it('converts selected picker dates to UTC ISO seconds and clears empty values', () => {
+    expect(toUtcIsoSeconds(date('2026-12-27T08:09:10.987Z'))).toBe('2026-12-27T08:09:10Z')
+    expect(toUtcIsoSeconds(date('2026-12-27T23:59:59Z'))).toBe('2026-12-27T23:59:59Z')
+    expect(toUtcIsoSeconds(null)).toBe('')
+  })
+
+  it('validates reversed, ordered, partial and cleared date ranges', () => {
+    const earlier = date('2026-12-27T00:00:00Z')
+    const later = date('2026-12-28T00:00:00Z')
+    expect(isReportRangeInvalid(later, earlier)).toBe(true)
+    expect(isReportRangeInvalid(earlier, later)).toBe(false)
+    expect(isReportRangeInvalid(earlier, null)).toBe(false)
+    expect(
+      validateReportScope({ from: later, to: earlier, roomId: '', prompt: '' }),
+    ).toBe('起始时间不能晚于结束时间')
+    expect(
+      validateReportScope({ from: earlier, to: later, roomId: '', prompt: '' }),
+    ).toBeNull()
+    expect(
+      validateReportScope({ from: earlier, to: null, roomId: '', prompt: '' }),
+    ).toBeNull()
+    expect(
+      validateReportScope({ from: null, to: null, roomId: '', prompt: '' }),
+    ).toBe('请至少填写时间范围、教室或自然语言描述之一')
+  })
+
+  it('accepts natural-language prompts with date or room and rejects prompts without either', () => {
+    expect(hasReportPromptScope('2026-12-27 教室 B2-B204')).toBe(true)
+    expect(hasReportPromptScope('教室：B2-B204 最近一周')).toBe(true)
+    expect(hasReportPromptScope('roomId= B2-B204 的运营情况')).toBe(true)
+    expect(hasReportPromptScope('最近一周的运营情况')).toBe(false)
+    expect(
+      validateReportScope({
+        from: null,
+        to: null,
+        roomId: '',
+        prompt: '最近一周的运营情况',
+      }),
+    ).toBe('自然语言范围需包含日期（如 2026-12-27）或教室（如 教室 B2-B204）')
+    expect(
+      validateReportScope({
+        from: null,
+        to: null,
+        roomId: '',
+        prompt: '2026-12-27 教室 B2-B204',
+      }),
+    ).toBeNull()
+    expect(
+      validateReportScope({
+        from: null,
+        to: null,
+        roomId: '',
+        prompt: '教室 B2-B204 最近一周',
+      }),
+    ).toBeNull()
   })
 })
