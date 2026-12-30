@@ -27,10 +27,11 @@ import {
 } from '../modelApi'
 import { buildPreferencePreview, type PreferencePreview } from '../modelPreference'
 import RepairSheet from '../repair/RepairSheet.vue'
+import { canStartIssueAnalysis, isSeatIssueDescription } from '../repair/assistantEntry'
 import { createRepairApiAdapter } from '../repair/api'
 import { analyzeIssueText } from '../repair/issueParser'
 import { sanitizeIssueDescription } from '../repair/sanitize'
-import { RepairSession, type RepairView } from '../repair/repairSession'
+import { RepairSession, type BindingInvalidReason, type RepairView } from '../repair/repairSession'
 import { isFeedbackEligible, seatPresentation, type SeatPoint } from '../rules'
 import { ticketStatusLabel, type BindingValidation, type RepairBindingSnapshot } from '../repair/types'
 import type { MapPlanOverlay } from '../planOverlay'
@@ -197,6 +198,19 @@ function createRepairSession(): RepairSession {
 let repairSession: RepairSession = createRepairSession()
 const repairView = ref<RepairView>(repairSession.getView())
 const repairOpen = ref(false)
+const repairBadge = computed(() => {
+  const active = repairView.value.active
+  if (!active) return '上报记录'
+  switch (active.submission.status) {
+    case 'ACCEPTED': return '已受理'
+    case 'UNKNOWN': return '待核实'
+    case 'SIGNING':
+    case 'SENDING': return '上报中'
+    case 'FAILED': return '需处理'
+    default: return active.draftReady ? '待确认' : '草稿'
+  }
+})
+const pickingRepair = ref<{ pageId: string; text: string } | null>(null)
 const repairActionError = ref('')
 
 function syncRepair() {
@@ -225,6 +239,11 @@ watch(() => agentView.value.objective.powerCount, (value) => {
 watch(() => props.selectedSeat?.seatKey ?? null, (seatKey) => {
   agent.noteSelectedCell(seatKey ? agent.cellIdForSeatKey(seatKey) : null)
   seatExplain.value = null
+  const pick = pickingRepair.value
+  if (pick && seatKey && props.open && pick.pageId === props.pageId) {
+    cancelRepairPick()
+    openRepairForSelected(pick.text)
+  }
 })
 let traceExpanded = ref(false)
 
@@ -295,13 +314,14 @@ const repairCanConfirm = computed(() => {
   const active = repairView.value.active
   if (!active) return false
   if (!['EDITING', 'FAILED'].includes(active.submission.status)) return false
-  if (!active.draftReady) return false
+  if (!active.draftReady || active.analysisBusy) return false
   return repairReportEligibility.value.eligible
 })
 const repairConfirmBlockReason = computed(() => {
   const active = repairView.value.active
   if (!active) return ''
   if (!repairReportEligibility.value.eligible) return repairReportEligibility.value.reason
+  if (active.analysisBusy) return '正在整理描述，请稍候。'
   if (!active.draftReady) return active.draftValidationMessage ?? ''
   return ''
 })
@@ -353,15 +373,40 @@ function validateRepairBinding(binding: RepairBindingSnapshot): BindingValidatio
   return { pageValid: true, eligible: true }
 }
 
-function openRepairForSelected() {
+function cancelRepairPick() {
+  pickingRepair.value = null
+  compactMode.value = false
+}
+
+function showRepair(text = '') {
+  if (!text && repairView.value.active) {
+    openRepairDock()
+  } else if (props.selectedSeat) {
+    openRepairForSelected(text)
+  } else if (props.pageId && props.layoutVersion && props.connection === 'connected') {
+    cancelPreferenceModel()
+    resetPendingPreference()
+    pickingRepair.value = { pageId: props.pageId, text }
+    compactMode.value = true
+  } else {
+    actionError.value = '请等待座位图恢复连接。'
+  }
+}
+
+function openRepairForSelected(text = '') {
   const seat = props.selectedSeat
-  if (!seat || !props.layoutVersion || !props.pageId) return
+  if (!seat || !props.layoutVersion || !props.pageId || props.connection !== 'connected') return
   const cellId = selectedCellId() ?? `xy:${seat.x.toFixed(6)}:${seat.y.toFixed(6)}`
   const zone = agent.zoneTextForSeatKey(seat.seatKey)
+  const ordinal = agent.seatOrderInRow(seat.seatKey)
+  const location = [zone, ordinal && `本排左起第 ${ordinal} 席`].filter(Boolean).join(' · ')
+  const current = repairView.value.active
+  const sameTarget = current && current.originalSeatKey === seat.seatKey && current.pageId === props.pageId
   const opened = repairSession.openForSeat({
+    proposalId: sameTarget ? current.proposalId : undefined,
     seatKey: seat.seatKey,
     cellId,
-    label: zone ? `${zone} · 原故障座` : '当前教室座位',
+    label: sameTarget ? current.originalLabel : (location || '已选座位'),
     pageId: props.pageId,
     layoutVersion: props.layoutVersion,
     roomId: props.roomId,
@@ -370,10 +415,19 @@ function openRepairForSelected() {
   })
   if (!opened) return
   repairActionError.value = ''
-  repairLocationNote.value = ''
+  if (!sameTarget) repairLocationNote.value = ''
+  compactMode.value = false
   syncRepair()
   repairOpen.value = true
-  void repairSession.refreshMine().then(syncRepair)
+  if (text) {
+    if (canStartIssueAnalysis(opened)) {
+      onRepairInput(text)
+      prefText.value = ''
+      void analyzeRepairInput()
+    } else {
+      repairActionError.value = '已保留这个座位的原有记录。新输入仍在选座栏中。'
+    }
+  }
 }
 
 function openRepairDock() {
@@ -385,7 +439,9 @@ function openRepairDock() {
 
 async function analyzeRepairInput() {
   repairActionError.value = ''
-  await repairSession.analyzeInput()
+  const pending = repairSession.analyzeInput()
+  syncRepair()
+  await pending
   syncRepair()
 }
 
@@ -432,7 +488,9 @@ async function confirmRepairReport() {
   repairActionError.value = ''
   const sessionAtStart = repairSession
   const taskId = repairView.value.active?.id
-  await sessionAtStart.confirmAndReport((binding) => validateRepairBinding(binding))
+  const pending = sessionAtStart.confirmAndReport((binding) => validateRepairBinding(binding))
+  syncRepair()
+  await pending
   if (sessionAtStart !== repairSession) return
   syncRepair()
   if (taskId === repairView.value.active?.id) syncRepairProposalOutcome()
@@ -488,6 +546,10 @@ function onRepairAvoidAndSwitch() {
   }
   syncAgent()
   repairOpen.value = false
+  void nextTick(() => {
+    const result = drawerElement.value?.querySelector<HTMLElement>('.plan-cards, .question-card, .result-card')
+    result?.scrollIntoView({ block: 'nearest' })
+  })
 }
 
 function onRepairUndoAvoid() {
@@ -594,6 +656,10 @@ async function onPreferenceSubmit() {
   const text = prefText.value.trim()
   if (!text) {
     prefError.value = '请输入一句选座偏好。'
+    return
+  }
+  if (isSeatIssueDescription(text)) {
+    showRepair(text)
     return
   }
   cancelPreferenceModel()
@@ -1440,21 +1506,35 @@ function syncSeats(input: GuideSnapshotInput, cause: 'state' | 'invalid' | 'rest
 }
 
 function handleStreamLost() {
+  suspendRepair('DISCONNECTED')
   if (agent.onStreamLost()) syncAgent()
 }
 
+function suspendRepair(reason: BindingInvalidReason) {
+  if (pickingRepair.value) cancelRepairPick()
+  repairSession.invalidatePageBinding(reason)
+  syncRepair()
+}
+
+watch(() => props.pageId, (page, previous) => {
+  if (previous && page !== previous) suspendRepair('REFRESH')
+})
+
 function handleLayoutChanged(version: number) {
+  suspendRepair('LAYOUT_CHANGED')
   agent.onLayoutChanged(version)
   latestCapture.value = null
   syncAgent()
 }
 
 function handleClosed(message: string) {
+  suspendRepair('ROOM_CLOSED')
   agent.onClosed(message)
   syncAgent()
 }
 
 function resetUiState() {
+  cancelRepairPick()
   traceExpanded.value = false
   prefText.value = ''
   prefMessage.value = ''
@@ -1501,31 +1581,49 @@ function checkStale() {
   if (!latestCapture.value) return
   const capture = Date.parse(latestCapture.value)
   if (!Number.isFinite(capture) || Date.now() - capture <= 90_000) return
-  if (agent.onStale(Date.now())) syncAgent()
+  if (agent.onStale(Date.now())) {
+    suspendRepair('STALE')
+    syncAgent()
+  }
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !props.open) return
-  if (repairOpen.value) repairOpen.value = false
+  if (pickingRepair.value) cancelRepairPick()
+  else if (repairOpen.value) repairOpen.value = false
   else emit('close')
 }
 
 const drawerElement = ref<HTMLElement | null>(null)
+watch(repairOpen, (open) => {
+  if (open) {
+    cancelPreferenceModel()
+    resetPendingPreference()
+  } else if (props.open) {
+    void nextTick(() => drawerElement.value?.focus({ preventScroll: true }))
+  }
+})
 let previousOverflow: string | null = null
 function releaseScroll() {
   if (previousOverflow !== null) document.body.style.overflow = previousOverflow
   previousOverflow = null
 }
 
-watch(() => props.open, (open) => {
-  if (open) {
+watch([() => props.open, compactMode], ([open, compact]) => {
+  if (!open || compact) releaseScroll()
+  else if (previousOverflow === null) {
     previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+  }
+}, { immediate: true })
+
+watch(() => props.open, (open) => {
+  if (open) {
     void nextTick(() => drawerElement.value?.focus({ preventScroll: true }))
     void refreshModelStatus()
     void repairSession.refreshMine().then(syncRepair)
   } else {
-    releaseScroll()
+    pickingRepair.value = null
     repairOpen.value = false
     cancelPreferenceModel()
     focusKeys.value = []
@@ -1547,6 +1645,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  repairSession.invalidatePageBinding('REFRESH')
   if (staleTimer) window.clearInterval(staleTimer)
   document.removeEventListener('keydown', onKeydown)
   cancelPreferenceModel()
@@ -1554,7 +1653,7 @@ onBeforeUnmount(() => {
   releaseScroll()
 })
 
-defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, handleClosed, handlePowerPointClick })
+defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, handleClosed, handlePowerPointClick, openRepairForSelected })
 </script>
 
 <template>
@@ -1566,8 +1665,8 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
       class="guide-drawer"
       :class="{ compact: compactMode }"
       role="dialog"
-      aria-modal="true"
-      aria-label="智选同行选座助手"
+      :aria-modal="!compactMode"
+      aria-label="智选同行选座与报修助手"
       data-testid="guide-drawer"
     >
       <template v-if="compactMode">
@@ -1578,11 +1677,15 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
               <circle cx="24.5" cy="7.5" r="2.6" fill="#F4CA7D" />
             </svg>
           </span>
-          <div class="compact-text">
+          <div v-if="pickingRepair" class="compact-text" role="status" data-testid="pick-repair-seat">
+            <b>请在图上点选故障座位</b>
+            <small>点选后核对位置和问题</small>
+          </div>
+          <div v-else class="compact-text">
             <b>已定位：{{ locateLabel || '目标座位' }}</b>
             <small>{{ selectedSeat ? `已选中 ${seatPresentation(selectedSeat).label}，可直接点击地图座位` : '高亮保留，可直接点击地图座位' }}</small>
           </div>
-          <button type="button" class="btn primary compact compact-expand" data-testid="guide-expand" @click="compactMode = false">展开助手</button>
+          <button type="button" class="btn primary compact compact-expand" data-testid="guide-expand" @click="cancelRepairPick">{{ pickingRepair ? '返回助手' : '展开助手' }}</button>
           <button type="button" class="drawer-close compact-close" aria-label="关闭选座助手" data-testid="guide-close" @click="emit('close')">
             <Glyph name="Close" :size="18" />
           </button>
@@ -1598,16 +1701,27 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             </svg>
           </span>
           <div>
-            <h2>选座助手</h2>
+            <h2>智选同行</h2>
           </div>
         </div>
-        <span class="state-pill" :class="'tone-' + agentView.stateTone" role="status" data-testid="agent-state"><i />{{ whatIfActive ? '仅预览' : agentView.stateLabel }}</span>
+        <span v-if="repairOpen" class="state-pill" role="status" data-testid="repair-status"><i />{{ repairBadge }}</span>
+        <span v-else class="state-pill" :class="'tone-' + agentView.stateTone" role="status" data-testid="agent-state"><i />{{ whatIfActive ? '仅预览' : agentView.stateLabel }}</span>
         <button type="button" class="drawer-close" aria-label="关闭选座助手" data-testid="guide-close" @click="emit('close')">
           <Glyph name="Close" :size="18" />
         </button>
       </header>
 
-      <div class="drawer-scroll">
+      <div class="assistant-switch" role="group" aria-label="助手功能">
+        <button type="button" data-testid="seat-mode" :aria-pressed="!repairOpen" @click="repairOpen = false">
+          <Glyph name="Aim" :size="16"/>选座推荐
+        </button>
+        <button type="button" data-testid="repair-mode" :aria-pressed="repairOpen" @click="showRepair()">
+          <Glyph name="ChatDotSquare" :size="16"/>报修与换座
+          <span v-if="!repairOpen && repairView.active" class="draft-dot" :title="repairBadge" />
+        </button>
+      </div>
+
+      <div v-show="!repairOpen" class="drawer-scroll">
         <p v-if="agentView.mappingError" class="alert drawer-alert" role="alert">
           {{ agentView.mappingError }}
         </p>
@@ -1641,17 +1755,17 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             <p v-if="modelTestNotice" class="ok-note" role="status" data-testid="model-test-result">{{ modelTestNotice }}</p>
             <p v-if="modelTestError" class="error-text" role="alert" data-testid="model-test-error">{{ modelTestError }}</p>
             <div class="one-line">
-              <label class="sr-only" for="drawer-pref-text">一句话选座偏好</label>
+              <label class="sr-only" for="drawer-pref-text">说说选座需求或现场问题</label>
               <input
                 id="drawer-pref-text"
                 v-model="prefText"
                 type="text"
                 maxlength="120"
                 autocomplete="off"
-                placeholder="例如，四个人想坐一起"
+                placeholder="例如，四个人想坐一起，或椅背坏了"
                 @keydown.enter.prevent="onPreferenceSubmit"
               />
-              <button type="button" class="btn primary compact" data-testid="apply-preference" :disabled="preferenceBusy" @click="onPreferenceSubmit">找座</button>
+              <button type="button" class="btn primary compact" data-testid="apply-preference" :disabled="preferenceBusy" @click="onPreferenceSubmit">发送</button>
             </div>
             <div
               v-if="!pendingPreference && !agentView.whatIf?.active && !['IDLE', 'LAYOUT_UNSUPPORTED', 'ENDED', 'SEATED'].includes(agentView.state)"
@@ -1873,7 +1987,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
           <div class="seat-actions">
             <button type="button" class="btn compact" :class="{ on: selectedAvoided }" data-testid="toggle-avoid-selected" :disabled="!canToggleAvoid" @click="onToggleAvoidSelected">{{ selectedAvoided ? '撤销避开' : '本次避开' }}</button>
             <button type="button" class="btn compact" :class="{ on: selectedSeated }" data-testid="toggle-seated-selected" :disabled="!canToggleSeated" @click="onToggleSeatedSelected">{{ selectedSeated ? '取消已坐好' : '标记已坐好' }}</button>
-            <button type="button" class="btn compact primary-soft" data-testid="open-repair" :disabled="connection !== 'connected' || !pageId || !layoutVersion" @click="openRepairForSelected">位置有问题</button>
+            <button type="button" class="btn compact primary-soft" data-testid="open-repair" :disabled="connection !== 'connected' || !pageId || !layoutVersion" @click="openRepairForSelected()">报修此座</button>
             <button type="button" class="btn compact" data-testid="explain-seat" :disabled="!selectedCellId()" @click="onExplainSeat">为什么没选这里</button>
           </div>
           <p v-if="objective.powerMode !== 'off'" class="seat-power-relation" data-testid="seat-power-relation">插座关系：{{ selectedSeatRelation }}（仅图上参考，待现场确认）</p>
@@ -2165,6 +2279,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
       <RepairSheet
         v-if="repairOpen && (repairView.hasActiveTask || repairView.myTickets.length > 0)"
         :view="repairView"
+        :group-size="objective.groupSize"
         :seats="seats"
         :original-seat="repairOriginalSeat"
         :avoided="repairAvoided"
@@ -2251,6 +2366,16 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
   background:#f2f6f4;color:#48665e;
 }
 .drawer-close:hover{background:#e5efeb;color:var(--ink)}
+.assistant-switch {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex: 0 0 auto;
+  margin: 12px 14px 0; padding: 4px; background: #e6efeb; border-radius: 14px;
+}
+.assistant-switch button {
+  display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px;
+  border: 0; border-radius: 10px; background: transparent; color: #46665c; font-weight: 600;
+}
+.assistant-switch button[aria-pressed="true"] {background: white; color: #00604f; box-shadow: 0 1px 4px #103e3217}
+.draft-dot {width: 7px; height: 7px; border-radius: 50%; background: var(--teal)}
 .drawer-scroll{
   flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
   padding:12px 14px 22px;display:grid;gap:10px;align-content:start;
