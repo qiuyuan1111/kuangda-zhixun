@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import Glyph from '@/studio/Glyph.vue'
 import {
   formatDateTime,
@@ -24,6 +24,7 @@ const props = defineProps<{
   originalSeat: SeatPoint | null
   avoided: boolean
   plannerAvailable: boolean
+  groupSize: number
   avoidUnavailableReason?: string
   canAvoid: boolean
   reportEligible: boolean
@@ -81,13 +82,13 @@ const confirmDisabled = computed(() => {
 const confirmHint = computed(() => {
   const task = active.value
   if (!task) return ''
-  if (task.submission.status === 'SIGNING') return '正在向 D 申请反馈上下文，请稍候…'
-  if (task.submission.status === 'SENDING') return '正在向 E 提交，请勿重复点击或关闭页面。'
+  if (task.submission.status === 'SIGNING') return '正在核对座位…'
+  if (task.submission.status === 'SENDING') return '正在上报，请稍候。'
   if (!props.reportEligible) {
     return props.reportEligibleReason ?? '当前原座不可上报，仅可本次避开或换座。'
   }
   if (task.requiresRebind) return task.bindingWarning ?? '请重新点选原故障座位确认报修对象。'
-  if (!task.draftReady) return task.draftValidationMessage ?? '请先完善问题分类和描述。'
+  if (!task.draftReady) return '请先核对分类并填写报修草稿。'
   return props.confirmBlockReason ?? ''
 })
 const confirmButtonLabel = computed(() => {
@@ -147,51 +148,25 @@ function onPickType(value: RepairProblemType) {
   emit('select-type', active.value?.type === value ? null : value)
 }
 
-function onEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape') emit('close')
-}
-
-let previousOverflow = ''
-
-onMounted(async () => {
-  document.addEventListener('keydown', onEscape)
-  previousOverflow = document.body.style.overflow
-  document.body.style.overflow = 'hidden'
-  await nextTick()
-  sheet.value?.focus()
+onMounted(() => {
+  sheet.value?.focus({ preventScroll: true })
 })
 
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onEscape)
-  document.body.style.overflow = previousOverflow
+watch(status, async (next) => {
+  if (next !== 'ACCEPTED' && next !== 'UNKNOWN') return
+  await nextTick()
+  sheet.value?.scrollTo({ top: 0 })
+})
+
+watch(() => active.value?.analysisBusy, async (busy, wasBusy) => {
+  if (busy || !wasBusy || !active.value?.draftReady) return
+  await nextTick()
+  sheet.value?.querySelector('.report-block')?.scrollIntoView({ block: 'nearest' })
 })
 </script>
 
 <template>
-  <Teleport to="body">
-    <div class="repair-overlay" role="presentation" @click.self="emit('close')">
-      <section
-        v-if="active || historyOnly"
-        ref="sheet"
-        class="repair-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="repair-sheet-title"
-        tabindex="-1"
-        data-testid="repair-sheet"
-      >
-        <header class="sheet-head">
-          <div>
-            <p class="eyebrow">{{ active ? '现场报修' : '本人进度' }}</p>
-            <h2 id="repair-sheet-title">{{ active ? '位置有问题' : '我的上报记录' }}</h2>
-          </div>
-          <div class="head-actions">
-            <button type="button" class="icon-btn" aria-label="收起报修面板" @click="emit('close')">
-              <Glyph name="Close" :size="18" />
-            </button>
-          </div>
-        </header>
-
+      <section ref="sheet" class="repair-sheet" aria-label="报修与换座" tabindex="-1" data-testid="repair-sheet">
         <p v-if="actionError" class="alert sheet-alert" role="alert">{{ actionError }}</p>
 
         <template v-if="active">
@@ -202,7 +177,7 @@ onBeforeUnmount(() => {
           <section class="origin-card" aria-label="原故障座位核对">
             <div class="origin-head">
               <div>
-                <p class="eyebrow">原故障座 · 待核对</p>
+                <p class="eyebrow">{{ status === 'ACCEPTED' ? '上报位置' : '核对原座' }}</p>
                 <h3>{{ active.originalLabel }}</h3>
               </div>
               <div class="origin-badges">
@@ -223,7 +198,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <p v-if="locationNote" class="location-note" data-testid="repair-location-note">{{ locationNote }}</p>
-          <RepairMiniMap :seats="seats" :original-key="active.originalSeatKey" />
+            <RepairMiniMap :seats="seats" :original-key="active.originalSeatKey" />
             <p v-if="!reportEligible" class="block-note" role="note">
               <Glyph name="Warning" :size="15" />
               <span>
@@ -232,145 +207,19 @@ onBeforeUnmount(() => {
                   restrictionNote(originalSeat ?? {}) ||
                   '当前原座不可上报。'
                 }}
-                可先“避开此座并换座”或关闭后处理；<b>已锁不代表本人已有工单</b>。
               </span>
             </p>
-          </section>
 
-          <section class="draft-form" :aria-busy="active.analysisBusy">
-            <label class="field-label" for="repair-issue-input"
-              >描述现场情况 <small>可选，一句话即可</small></label
-            >
-            <textarea
-              id="repair-issue-input"
-              class="issue-input"
-              rows="2"
-              maxlength="500"
-              :value="active.inputText"
-              :disabled="inputLocked"
-              placeholder="例如：椅背断了，另外两个人尽量别动"
-              @input="onInput"
-            />
-            <div class="analyze-row">
-              <button
-                type="button"
-                class="btn compact analyze-btn"
-                :disabled="inputLocked || active.analysisBusy || !active.inputText.trim()"
-                @click="emit('analyze')"
-              >
-                <Glyph name="Reading" :size="15" />{{
-                  active.analysisBusy ? '正在整理…' : '识别并整理'
-                }}
-              </button>
-              <button
-                v-if="modelConfigured"
-                type="button"
-                class="model-mini-toggle"
-                :class="{ on: modelEnabled }"
-                data-testid="repair-model-toggle"
-                :aria-pressed="Boolean(modelEnabled)"
-                @click="emit('toggle-model')"
-              >{{ modelEnabled ? '模型增强 开' : '模型增强 关' }}</button>
-              <small class="muted">{{ modelHint }}</small>
-            </div>
-
-            <p v-if="active.analysisError" class="alert compact-alert" role="alert">
-              {{ active.analysisError }}
-            </p>
-
-            <div v-if="active.clarification" class="clarify-card" role="status">
-              <span v-if="analysisSourceLabel" class="analysis-source" :class="{ fallback: active.analysisSource === 'FALLBACK_RULE' }">{{ analysisSourceLabel }}</span>
-              <p><Glyph name="Warning" :size="15" />{{ active.clarification }}</p>
-              <div class="quick-types">
-                <button
-                  v-for="type in quickTypes"
-                  :key="type"
-                  type="button"
-                  class="quick-type"
-                  :class="{ chosen: active.type === type }"
-                  :disabled="inputLocked"
-                  @click="emit('select-type', type)"
-                >
-                  {{ problemTypeLabel(type) }}
-                </button>
-              </div>
-              <small>可直接选分类，或只换座不报修。</small>
-            </div>
-            <p v-else-if="active.parserNotice" class="notice-line" role="status">
-              <span v-if="analysisSourceLabel" class="analysis-source" :class="{ fallback: active.analysisSource === 'FALLBACK_RULE' }">{{ analysisSourceLabel }}</span>
-              <Glyph name="Check" :size="14" />{{ active.parserNotice }}
-            </p>
-
-            <fieldset class="type-fieldset">
-              <legend>问题分类 <small>可手动修改；再次点击可清空</small></legend>
-              <div class="type-grid" role="group" aria-label="问题分类">
-                <button
-                  v-for="item in PROBLEM_TYPES"
-                  :key="item"
-                  type="button"
-                  class="type-option"
-                  :class="{ chosen: active.type === item }"
-                  :aria-pressed="active.type === item"
-                  :disabled="inputLocked"
-                  @click="onPickType(item)"
-                >
-                  <b>{{ PROBLEM_TYPE_META[item].label }}</b>
-                  <small>{{ PROBLEM_TYPE_META[item].hint }}</small>
-                </button>
-              </div>
-            </fieldset>
-
-            <div class="desc-head">
-              <label class="field-label" for="repair-draft-desc"
-                >上报描述 <small>1～500 字，可编辑</small></label
-              >
-              <small class="muted" :class="{ over: descriptionCount > 500 }"
-                >{{ descriptionCount }} / 500</small
-              >
-            </div>
-            <textarea
-              id="repair-draft-desc"
-              class="desc-input"
-              rows="3"
-              maxlength="500"
-              :value="active.description"
-              :disabled="inputLocked"
-              :placeholder="descriptionPlaceholder"
-              @input="onDescription"
-            />
-            <p class="desc-help" :class="{ warn: !active.draftReady }">
-              {{
-                active.draftReady
-                  ? '提交前会去除手机号、学号等个人信息。'
-                  : active.draftValidationMessage
-              }}
-            </p>
-
-            <label class="keep-row">
-              <input
-                type="checkbox"
-                :checked="active.keepPeers"
-                :disabled="inputLocked"
-                @change="onKeepPeers"
-              />
-              <span>
-                <b>换座时尽量保留同伴位置</b>
-                <small>只用于换座规划，不写入报修内容。</small>
-              </span>
-            </label>
-          </section>
-
-          <section class="decision-section" aria-label="换座与上报">
-            <div class="decision-block">
-              <div class="decision-copy">
-                <h3><span class="step-no">①</span>只换座：避开原座</h3>
-                <p>仅加入本次避开并重算座位，不创建工单。</p>
-              </div>
+            <div class="swap-choice">
+              <label v-if="groupSize > 1" class="keep-row">
+                <input type="checkbox" :checked="active.keepPeers" :disabled="inputLocked" @change="onKeepPeers" />
+                <span><b>换座时尽量保留同伴位置</b></span>
+              </label>
               <div class="decision-actions">
                 <button
                   v-if="!avoided"
                   type="button"
-                  class="btn"
+                  class="btn" data-testid="repair-avoid"
                   :disabled="!canAvoid"
                   @click="emit('avoid-and-switch')"
                 >
@@ -398,16 +247,121 @@ onBeforeUnmount(() => {
               <small v-if="!plannerAvailable" class="muted decision-note">
                 {{ avoidUnavailableReason || '当前未启用连座规划，仅可上报或返回普通座位图。' }}
               </small>
-              <small v-else-if="avoided" class="muted decision-note">
-                撤销仅移除避开标记，不影响工单或平台限制。
-              </small>
+              <small v-else class="muted decision-note">{{ avoided ? '已避开原座，报修位置保持不变' : '换座不会提交工单' }}</small>
+            </div>
+          </section>
+
+          <section v-if="status !== 'ACCEPTED' && status !== 'UNKNOWN'" class="draft-form" :aria-busy="active.analysisBusy">
+            <label class="field-label" for="repair-issue-input"
+              >哪里出了问题？</label
+            >
+            <textarea
+              id="repair-issue-input"
+              class="issue-input"
+              rows="2"
+              maxlength="500"
+              :value="active.inputText"
+              :disabled="inputLocked"
+              placeholder="例如，椅背断了，其他人尽量别动"
+              @input="onInput"
+            />
+            <div class="analyze-row">
+              <button
+                type="button"
+                class="btn compact analyze-btn" data-testid="repair-analyze"
+                :disabled="inputLocked || active.analysisBusy || !active.inputText.trim()"
+                @click="emit('analyze')"
+              >
+                <Glyph name="Reading" :size="15" />{{
+                  active.analysisBusy ? '正在整理…' : '识别并整理'
+                }}
+              </button>
+              <button
+                v-if="modelConfigured"
+                type="button"
+                class="model-mini-toggle"
+                :class="{ on: modelEnabled }"
+                data-testid="repair-model-toggle"
+                :aria-pressed="Boolean(modelEnabled)"
+                @click="emit('toggle-model')"
+              >{{ modelEnabled ? '模型增强 开' : '模型增强 关' }}</button>
+              <small v-if="modelConfigured" class="muted">{{ modelHint }}</small>
             </div>
 
-            <div class="decision-block report-block">
-              <div class="decision-copy">
-                <h3><span class="step-no">②</span>只上报：确认并上报</h3>
-                <p>确认后以当前学生身份提交；仅点击按钮才会发请求。</p>
+            <p v-if="active.analysisError" class="alert compact-alert" role="alert">
+              {{ active.analysisError }}
+            </p>
+
+            <div v-if="active.clarification" class="clarify-card" role="status">
+              <span v-if="analysisSourceLabel" class="analysis-source" :class="{ fallback: active.analysisSource === 'FALLBACK_RULE' }">{{ analysisSourceLabel }}</span>
+              <p><Glyph name="Warning" :size="15" />{{ active.clarification }}</p>
+              <div class="quick-types">
+                <button
+                  v-for="type in quickTypes"
+                  :key="type"
+                  type="button"
+                  class="quick-type"
+                  :class="{ chosen: active.type === type }"
+                  :disabled="inputLocked"
+                  @click="emit('select-type', type)"
+                >
+                  {{ problemTypeLabel(type) }}
+                </button>
               </div>
+              <small>可直接选分类，或只换座不报修。</small>
+            </div>
+            <p v-else-if="active.parserNotice && (!active.draftReady || analysisSourceLabel)" class="notice-line" role="status">
+              <span v-if="analysisSourceLabel" class="analysis-source" :class="{ fallback: active.analysisSource === 'FALLBACK_RULE' }">{{ analysisSourceLabel }}</span>
+              <Glyph name="Check" :size="14" />{{ active.parserNotice }}
+            </p>
+
+            <fieldset class="type-fieldset">
+              <legend>问题分类</legend>
+              <div class="type-grid" role="group" aria-label="问题分类">
+                <button
+                  v-for="item in PROBLEM_TYPES"
+                  :key="item"
+                  type="button"
+                  class="type-option"
+                  :class="{ chosen: active.type === item }"
+                  :aria-pressed="active.type === item"
+                  :disabled="inputLocked"
+                  @click="onPickType(item)"
+                >
+                  <b>{{ PROBLEM_TYPE_META[item].label }}</b>
+                </button>
+              </div>
+            </fieldset>
+
+            <div class="desc-head">
+              <label class="field-label" for="repair-draft-desc"
+                >报修草稿</label
+              >
+              <small class="muted" :class="{ over: descriptionCount > 500 }"
+                >{{ descriptionCount }} / 500</small
+              >
+            </div>
+            <textarea
+              id="repair-draft-desc"
+              class="desc-input"
+              rows="2"
+              maxlength="500"
+              :value="active.description"
+              :disabled="inputLocked"
+              :placeholder="descriptionPlaceholder"
+              @input="onDescription"
+            />
+            <p v-if="active.description.trim()" class="desc-help" :class="{ warn: !active.draftReady }">
+              {{
+                active.draftReady
+                  ? '提交前会去除手机号、学号等个人信息。'
+                  : active.draftValidationMessage
+              }}
+            </p>
+          </section>
+
+          <section class="decision-section" aria-label="确认上报">
+            <div class="decision-block report-block">
               <div
                 v-if="status === 'ACCEPTED'"
                 class="receipt-card"
@@ -422,7 +376,7 @@ onBeforeUnmount(() => {
                         : '已受理，待处理'
                     }}</span
                   >
-                  <span class="badge info">E 受理回执</span>
+                  <span class="badge info">工单回执</span>
                 </div>
                 <p class="receipt-no">
                   工单号 <code>{{ active.submission.ticketNo }}</code>
@@ -431,7 +385,7 @@ onBeforeUnmount(() => {
                   {{ active.originalLabel }} · {{ problemTypeLabel(active.type) }} · 创建
                   {{ formatTime(active.submission.createdAt) }}
                 </p>
-                <p class="muted small">已收到反馈，不代表座位已锁定。</p>
+                <p class="muted small">已收到反馈，座位状态以平台核实为准。</p>
               </div>
 
               <div v-else-if="status === 'UNKNOWN'" class="unknown-card" role="alert">
@@ -470,7 +424,7 @@ onBeforeUnmount(() => {
                 <div class="confirm-row">
                   <button
                     type="button"
-                    class="btn primary confirm-btn"
+                    class="btn primary confirm-btn" data-testid="repair-confirm"
                     :disabled="confirmDisabled"
                     @click="emit('confirm-report')"
                   >
@@ -542,78 +496,32 @@ onBeforeUnmount(() => {
         </section>
 
         <footer class="sheet-foot">
-          <button type="button" class="link-btn" @click="emit('close')">
-            收起，稍后继续（保留草稿）
+          <button type="button" class="link-btn" aria-label="收起报修面板" @click="emit('close')">
+            返回选座推荐
           </button>
-          <span class="muted small">上报与换座相互独立，不会自动提交或锁座。</span>
         </footer>
       </section>
-    </div>
-  </Teleport>
 </template>
 
 <style scoped>
-.repair-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 2400;
-  background: #0b252080;
-  backdrop-filter: blur(2px);
-  display: flex;
-  justify-content: flex-end;
-}
 .repair-sheet {
-  width: min(500px, 100vw);
-  height: 100vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-  background: #f7faf9;
-  box-shadow: -18px 0 50px #0b252038;
-  padding: 18px 18px 24px;
+  overscroll-behavior: contain;
+  padding: 12px 14px calc(18px + env(safe-area-inset-bottom));
   display: grid;
-  gap: 13px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   align-content: start;
   outline: none;
   scrollbar-width: thin;
   scrollbar-color: #b7cbc5 transparent;
 }
-.sheet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  position: sticky;
-  top: -18px;
-  z-index: 4;
-  background: #f7faf9f2;
-  backdrop-filter: blur(8px);
-  padding: 10px 0 8px;
-  margin: -10px 0 0;
-  border-bottom: 1px solid #e0eae7;
-}
-.sheet-head h2 {
-  margin-top: 2px;
-  font-size: 22px;
-  letter-spacing: -0.02em;
-}
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.icon-btn {
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  border-radius: 12px;
-  border: 1px solid #d9e5e1;
-  background: white;
-  color: #456159;
-}
-.icon-btn:hover {
-  border-color: #99c4b4;
-  color: #075846;
-}
+.repair-sheet button {min-height: 44px}
+.swap-choice {grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px}
+.swap-choice .decision-note {color: #48665e}
+.swap-choice .keep-row {width: 100%}
 .sheet-alert {
   display: flex;
   align-items: flex-start;
@@ -627,11 +535,17 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 12px 13px;
   border-radius: 14px;
-  border: 1px solid #ecd4ae;
-  background: linear-gradient(165deg, #fffdf9 0%, #fff7ea 100%);
+  border: 1px solid #d9e5e1;
+  background: #fff;
+  grid-template-columns: minmax(0, 1fr) 44%;
+  align-items: center;
 }
+.origin-card > :deep(.mini-map) {grid-area: 1 / 2}
+.origin-card :deep(.mini-meta) {display: none}
+.origin-card > .location-note, .origin-card > .block-note {grid-column: 1 / -1}
 .origin-head {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
@@ -646,7 +560,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 .avoid-badge {
   background: #fff0dc;
@@ -714,9 +628,7 @@ onBeforeUnmount(() => {
 .issue-input {
   min-height: 56px;
 }
-.desc-input {
-  min-height: 84px;
-}
+.desc-input {min-height: 60px}
 .issue-input:focus,
 .desc-input:focus {
   border-color: var(--teal);
@@ -742,7 +654,8 @@ onBeforeUnmount(() => {
 .analyze-btn {
   min-height: 44px;
   padding: 6px 11px;
-  font-size: 12.5px;
+  font-size: 14px;
+  flex: 1 1 auto;
 }
 .clarify-card {
   display: grid;
@@ -822,12 +735,6 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: #29433e;
 }
-.type-fieldset legend small {
-  font-weight: 400;
-  color: var(--muted);
-  margin-left: 4px;
-  font-size: 11.5px;
-}
 .type-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -837,12 +744,12 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 2px;
   align-content: center;
-  min-height: 64px;
+  min-height: 44px;
   padding: 7px 8px;
   border-radius: 11px;
   border: 1.5px solid #d9e5e1;
   background: white;
-  text-align: left;
+  text-align: center;
   color: #46605a;
 }
 .type-option:hover:not(:disabled) {
@@ -859,14 +766,6 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 700;
   line-height: 1.35;
-}
-.type-option small {
-  font-size: 10.5px;
-  color: #748682;
-  line-height: 1.35;
-}
-.type-option.chosen small {
-  color: #34675c;
 }
 .desc-head {
   display: flex;
@@ -936,30 +835,6 @@ onBeforeUnmount(() => {
   border-radius: 14px;
   background: white;
   border: 1px solid var(--line);
-}
-.decision-block h3 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14.5px;
-}
-.step-no {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  background: #e4f4ed;
-  color: #075e4c;
-  display: inline-grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 750;
-  flex-shrink: 0;
-}
-.decision-copy p {
-  margin-top: 3px;
-  font-size: 12px;
-  color: #5b706b;
-  line-height: 1.55;
 }
 .decision-actions {
   display: flex;
@@ -1176,27 +1051,7 @@ onBeforeUnmount(() => {
   line-height: 1.4;
 }
 @media (max-width: 760px) {
-  .repair-overlay {
-    align-items: flex-end;
-    justify-content: center;
-  }
-  .repair-sheet {
-    width: 100%;
-    height: auto;
-    max-height: 93vh;
-    border-radius: 20px 20px 0 0;
-    padding: 12px 12px calc(14px + env(safe-area-inset-bottom));
-    gap: 10px;
-    box-shadow: 0 -14px 40px #0b25202e;
-  }
-  .sheet-head {
-    top: -12px;
-    padding: 8px 0 7px;
-    margin: -6px 0 0;
-  }
-  .sheet-head h2 {
-    font-size: 20px;
-  }
+  .repair-sheet {padding: 10px 12px calc(14px + env(safe-area-inset-bottom))}
   .origin-card {
     padding: 10px 11px;
     gap: 6px;
@@ -1212,7 +1067,7 @@ onBeforeUnmount(() => {
     min-height: 52px;
   }
   .type-option {
-    min-height: 62px;
+    min-height: 44px;
     padding: 6px;
   }
   .decision-block,

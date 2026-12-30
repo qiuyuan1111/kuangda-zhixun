@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import { parseIssueText } from '../issueParser'
+import { canStartIssueAnalysis, isSeatIssueDescription } from '../assistantEntry'
 import { RepairSession, type OpenRepairSeatInput } from '../repairSession'
 import {
   MAX_REPAIR_DESCRIPTION_CHARS,
@@ -125,6 +126,34 @@ function personalTicket(overrides: Partial<MyFeedbackItem> = {}): MyFeedbackItem
     ...overrides,
   }
 }
+
+describe('选座与报修共用入口', () => {
+  it.each(['椅背断了', '我的桌板松了，其他人别动', '灯不亮', '图上是空的，现场已经有人'])(
+    '现场问题先核对草稿 %s', text => expect(isSeatIssueDescription(text)).toBe(true),
+  )
+
+  it.each(['四个人靠右', '椅子没有坏', '椅背断了，先不报修', '只换座，椅背断了',
+    '如果换到左边', '插座有人在用', '右边插座松了，帮我报修', '椅背断了，帮我换座并报修'])(
+    '普通偏好、否定和已有专用命令保留原处理 %s', text => expect(isSeatIssueDescription(text)).toBe(false),
+  )
+
+  it('原座再次打开不覆盖已编辑的描述，重新点选另一座才新建草稿', () => {
+    const { session } = makeSession()
+    expect(canStartIssueAnalysis(session.openForSeat(SEAT_A)!)).toBe(true)
+    session.setDescription('原座椅背问题，已核对')
+    expect(canStartIssueAnalysis(session.openForSeat(SEAT_A)!)).toBe(false)
+    expect(canStartIssueAnalysis(session.openForSeat(SEAT_B)!)).toBe(true)
+    expect(session.openForSeat(SEAT_A)?.description).toBe('原座椅背问题，已核对')
+    expect(canStartIssueAnalysis(session.openForSeat({ ...SEAT_A, proposalId: 42 })!)).toBe(false)
+  })
+
+  it('页面过期后不自动继承故障位置', () => {
+    const { session } = makeSession()
+    session.openForSeat(SEAT_A)
+    session.invalidatePageBinding('STALE')
+    expect(canStartIssueAnalysis(session.getView().active!)).toBe(false)
+  })
+})
 
 describe('AG-06 报修会话：草稿、绑定与原座复用', () => {
   it('拒绝非法打开参数；同一原座复用草稿，不同座位另存任务，不自动改报新座', () => {

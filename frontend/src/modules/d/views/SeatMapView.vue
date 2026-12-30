@@ -63,15 +63,31 @@ const feedbackError = ref('')
 const agentOpen = ref(false)
 const agentStarted = ref(false)
 const agentTrigger = ref<HTMLButtonElement | null>(null)
+const repairTrigger = ref<HTMLButtonElement | null>(null)
+let returnFocus: HTMLButtonElement | null = null
 
 function openAgent() {
+  returnFocus = agentTrigger.value
   agentStarted.value = true
   agentOpen.value = true
 }
 
+// 只挂载助手。原座由用户点选，签发和建单留到确认操作。
+async function openSeatAssistant() {
+  const key = selectedSeat.value?.seatKey
+  const page = pageId.value
+  if (!key || !page || connection.value !== 'connected' || feedbackBusy.value) return
+  openAgent()
+  returnFocus = repairTrigger.value
+  await nextTick()
+  if (agentOpen.value && page === pageId.value && key === selectedSeat.value?.seatKey) {
+    drawerRef.value?.openRepairForSelected()
+  }
+}
+
 function closeAgent() {
   agentOpen.value = false
-  void nextTick(() => agentTrigger.value?.focus({ preventScroll: true }))
+  void nextTick(() => (returnFocus?.isConnected ? returnFocus : agentTrigger.value)?.focus({ preventScroll: true }))
 }
 const drawerRef = ref<InstanceType<typeof GuideAgentDrawer> | null>(null)
 const agentMapState = ref<{
@@ -550,13 +566,20 @@ function back() {
           <template v-if="selectedSeat">
             <p v-if="restrictionNote(selectedSeat)" class="alert">{{ restrictionNote(selectedSeat) }}</p>
             <p v-else-if="!canFeedback" class="muted">仅已确认空闲且未暂停推荐的座位可反馈。</p>
-            <p v-else class="muted explanation">如现场情况与座位图不符，或座椅、设施有损坏，请提交反馈。</p>
-            <button class="btn primary" :disabled="!canFeedback || feedbackBusy" @click="openFeedback">
-              <Glyph name="ChatDotSquare"/>{{ feedbackBusy ? '正在打开…' : '反馈此座位' }}
-            </button>
+            <div class="seat-actions">
+              <button ref="repairTrigger" type="button" class="btn primary" data-testid="seat-assist-repair"
+                aria-haspopup="dialog" :disabled="connection !== 'connected' || !pageId || feedbackBusy"
+                @click="openSeatAssistant">
+                <Glyph name="ChatDotSquare"/>智能报修与换座
+              </button>
+              <button type="button" class="manual-feedback" data-testid="manual-feedback"
+                :disabled="!canFeedback || feedbackBusy" @click="openFeedback">
+                {{ feedbackBusy ? '正在打开…' : '手动反馈此座位' }}
+              </button>
+            </div>
             <p v-if="feedbackError" role="alert" class="error-text">{{ feedbackError }}</p>
           </template>
-          <p v-else class="muted">点选座位查看状态。选择可推荐空座后，可以反馈现场问题。</p>
+          <p v-else class="muted">点选座位查看状态，遇到问题可报修或换座。</p>
         </section>
         <section class="panel padded stack">
           <h3 class="flex"><Glyph name="Clock"/>最近采集</h3>
@@ -603,6 +626,11 @@ function back() {
 .alert {margin-bottom: 12px}
 .selection .alert {margin-bottom: 0}
 .selection .btn {transition: none}
+.seat-actions {display: grid; gap: 4px}
+.seat-actions button {min-height: 44px; font-size: 14px}
+.manual-feedback {color: var(--accent); background: transparent; border: 0; cursor: pointer}
+.manual-feedback:not(:disabled):hover {text-decoration: underline}
+.manual-feedback:disabled {color: var(--muted); cursor: not-allowed}
 .selection h2, .stack h3 {gap: 9px}
 .stack .el-icon {color: var(--accent)}
 .stack button .el-icon {color: inherit}
@@ -639,9 +667,9 @@ function back() {
     padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); gap: 6px 12px;
     box-shadow: 0 -8px 32px #173e351a; max-height: 45vh; overflow-y: auto;
   }
-  .selection.active .primary {grid-area: 1 / 2}
+  .selection.active .split, .selection.active .seat-actions {grid-column: 1 / -1}
+  .selection.active .seat-actions {grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px}
   .selection.active p {grid-column: 1 / -1; font-size: 13px}
-  .selection.active .explanation {display: none}
   .selection.active h2 {font-size: 16px}
   .selection.active .alert {padding: 6px 10px}
   .active .split {gap: 0 8px}
