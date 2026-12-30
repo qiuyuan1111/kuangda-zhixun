@@ -214,10 +214,6 @@ JAVA_HOME=<jdk21> java -Xmx768m -jar target/governance-service-0.1.0-SNAPSHOT.ja
 
 验证方式：`mvn test`（JDK 21，H2 + 本地桩）共 124 项用例通过；`tools/nfr/*.py` 通过 `python -m py_compile` 语法检查，`tools/nfr/*.mjs` 通过 `node --check` 语法检查。
 
-## 结题缺口补齐 Agent（EGCA，tools/gap_agent）
-
-模块 E 的结题验收辅助工具（Python 3.12，不参与 `mvn test`）：解析课程结业报告要求 docx、扫描工作区文档/仓库/证据，生成缺口台账与 Playbook 草稿，执行章节/引用/防造假/契约一致性自检，并受 L0-L3 人工门禁约束。详见 `tools/gap_agent/README.md`；验证方式：在 `tools/gap_agent/` 下执行 `python -m pytest tests -q`。
-
 ## 性能耗时日志
 
 治理服务统一输出结构化耗时日志，便于实时观察用户请求与后台任务延迟并定位性能瓶颈（字段遵循 `contracts/common/log_fields.csv`）：
