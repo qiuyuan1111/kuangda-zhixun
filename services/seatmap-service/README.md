@@ -55,7 +55,7 @@
   - 读：复用现有 `IF-D-01` 快照与 `IF-D-02` SSE（`state/invalid/restriction/closed/layout`）、`D-API-05` 签发上下文；
   - 写：学生在 `RepairSheet` 核对草稿后点击“确认并上报”，才调用 `POST /api/v1/governance/feedbacks`（严格 `{ctx,type,description}`，独立建单幂等键）；进度读取 `GET /api/v1/governance/feedbacks/mine`；
   - “手动反馈此座位”保留原有 IF-D-04 跳转 E 反馈页行为；新报修流程的 `ctx` 仅保存在应用私有请求内存中，不进入 URL、`localStorage/sessionStorage`、日志或页面 DOM；
-  - 选座和整理草稿仅读取页面快照与本地偏好，不签发上下文、不建单、不锁座；长期记忆仅保存区域偏好、开关与接受/拒绝次数，不保存报修内容、避开标记或身份信息。
+  - 选座和整理草稿仅读取页面快照与本地偏好，不签发上下文、不建单、不锁座；学生确认后才保存偏好。C 学生会话有效且浏览器支持安全存储分区时，使用内部账号 ID 的摘要区分本机记录，仅保存区域、邻座、靠电与方案优先级等白名单偏好。记录不会跨设备同步，摘要不等于加密。访客或存储不可用时仅限当前页面。退出、换号或到期后撤下助手，可在退出前使用“清除记忆”删除本账号偏好。
 - **行为要点**：
   - `AG-01/02/03`：基于 B204 v1/v2 几何模板校验整图坐标后规划；未知版本/坐标不符安全停用自动选座，保留普通座位图与反馈；90 秒看门狗、断线/换版/闭室撤回与重挂起；
   - `AG-04`：覆盖损坏/设施/图上与现场不符、否定、含糊仅追问一次、多故障/矛盾、仅换座/不上报、同行保留诉求；草稿仅取已表达事实并脱敏手机号/学号，1～500 字，手动修改优先且迟到识别结果不得覆盖；
@@ -95,6 +95,10 @@ B2-B204 的学生助手优先使用团队展示布局 L08（v1，9×16，共 110
 4. 换座和设施报修分别确认。报修草稿保留原座与设施方向，换座不改绑。确认上报前不签发反馈上下文、不创建工单。“这次为什么这样选”可核对当前条件、试算、选择与反馈结果。
 
 前端复测可在 `frontend/` 运行 `npm run typecheck`、`npm test -- --run`、`npm run build`。本次沿用已有 D/E 接口，不增加后端路由或数据库迁移。
+
+### 可选的文本解析适配器
+
+如需模型增强，可在已授权的学生网关同机运行 [tools/model-gateway](tools/model-gateway/README.md)。该工具只监听回环地址，复用现有前端的三条本地模型路径，不增加 Java 业务路由或数据库表。未配置时可直接运行本地规则。执行 `node tools/model-gateway/scripts/check-model.mjs` 可离线检验协议。真实模型调用须手动启用。
 
 ## 服务启动与运行配置
 
@@ -149,6 +153,9 @@ B2-B204 的学生助手优先使用团队展示布局 L08（v1，9×16，共 110
 - 每次成功请求生成独立的 `X-Page-Id` 和随机 `seatKey`。Redis 原子保存整页映射，`seatmap.page-ttl` 默认 `PT10M`，不超过时段剩余时间。解析前须重新确认身份、资格及当前布局版本。旧版键不能在新版解析，旧映射由 TTL 清理。两个缓存默认时长均为本模块可调参数，待联调确认。
 
 ### 事件消费与投影刷新
+
+- `EligibilityEventConsumer` 消费 IF-A-05 的 `campus.room.eligibility.changed.v1`，组为 `campus-d-room_eligibility_changed-v1`。逐项核对五类范围及分区键。通知使匹配的 IF-A-01 台账缓存失效，后续详情或助手按需回查。资格始终由 IF-A-02 判定。活跃 SSE 在下一轮轮询提前复核，丢消息、未来生效和未消费到事件的其他实例继续依靠周期复核。楼栋未知时扩大复核范围，A 发送节次对而非单节代码时按教学日复核。
+- 生产部署如需接入共享集群，在正式切换前单独选择 Spring Profile `shared-kafka`。注入经核对的 `KAFKA_BOOTSTRAP_SERVERS`、只读挂载的 `KAFKA_SSL_TRUSTSTORE_LOCATION`（PEM）和由密钥服务提供的 `KAFKA_SASL_JAAS_CONFIG`。消费与 DLT 生产均使用 SASL_SSL、SCRAM-SHA-256 和主机名验证。该 Profile 默认停止监听。核对五个 Topic、D 各消费组、DLT 权限、证书名称与上游回查后，才在指定的联调进程显式设置 `SEATMAP_KAFKA_LISTENER_AUTO_STARTUP=true`。不能把隔离测试实例加入共享消费组。
 
 - `SeatMapEventConsumer` 订阅 `campus.seat.state.published.v1`、`campus.monitor.invalid.v1`、`campus.layout.changed.v1`、`campus.restriction.changed.v1`，使用 D 消费组。`EventJsonParser` 按 `contracts/asyncapi/` 严格校验信封与载荷，拒绝未知字段、错版、越界和非法时间（如 `publishTime < captureTime`、`recoveredAt < signal.occurredAt`、`lastValidCaptureTime > signal.occurredAt`），不记录原始载荷。所有标识字符串拒绝空白字符：schema 仅约束 `minLength=1`，这里对齐冻结迁移 `TRIM(...) > 0` 的数据库约束，避免空白标识进入事务后触发 MySQL CHECK（待组长确认收紧口径）。
 - 消费结果分三类：已应用/重复/乱序/旧版帧/旧版 `layout.changed`/旧版 `restriction.changed` 正常确认；依赖不可用、布局缺失及 `layout.changed`/`restriction.changed` 回查范围不符或水位落后等版本未就绪抛可重试异常；解析失败、`REPLAY` 实时帧（按其来源规则属预期拒收）、冲突与业务拒绝不重试。`SeatMapKafkaConfiguration` 配置 `DefaultErrorHandler`（500ms 间隔、最多 2 次重试），调用 `DeadLetterPublishingRecoverer` 把仍失败或不可重试事件投递到 `topics.csv` 约定的 `<topic>.dlt.<module>`（`seatmap.kafka.dlt-module` 默认 `d`，仅接受小写字母/数字/连字符）。消费端日志只输出事件元数据。

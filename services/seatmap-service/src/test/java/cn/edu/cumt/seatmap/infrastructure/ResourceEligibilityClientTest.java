@@ -211,6 +211,31 @@ class ResourceEligibilityClientTest {
         }
     }
 
+    @Test
+    void buildingNotificationInvalidatesOnlyMatchingCachedLocations() {
+        reply(200, OPEN);
+        var eligible = client.lookup(SLOT, TRACE).orElseThrow();
+        server.removeContext("/");
+        reply(200, """
+                {"code":0,"message":"ok","traceId":"550e8400-e29b-41d4-a716-446655440003","data":{
+                  "page":1,"total":1,"pageSize":100,"snapshotVersion":"V1","items":[
+                  {"roomId":"B2-A302","buildingId":"B2","buildingName":"B2","floor":3,
+                   "roomNo":"A302","temporarilyClosed":true}]}}
+                """);
+        var catalog = new ResourceCatalog(client, Duration.ofMinutes(1));
+        assertThat(catalog.lookup(eligible, TRACE).closed()).isTrue();
+        long rev = catalog.eligibilityRevision(SLOT);
+        request = null;
+        catalog.eligibilityChanged(new EventJsonParser.EligibilityChange(TRACE, "BUILDING", null, "B1", null, null));
+        assertThat(catalog.eligibilityRevision(SLOT)).isEqualTo(rev);
+        assertThat(catalog.lookup(eligible, TRACE).closed()).isTrue();
+        assertThat(request).isNull();
+        catalog.eligibilityChanged(new EventJsonParser.EligibilityChange(TRACE, "BUILDING", null, "B2", null, null));
+        assertThat(catalog.eligibilityRevision(SLOT)).isNotEqualTo(rev);
+        assertThat(catalog.lookup(eligible, TRACE).closed()).isTrue();
+        assertThat(request).startsWith("GET /api/v1/resource/rooms?");
+    }
+
     private void reply(int status, String json) {
         respond(status, json, TRACE.toString());
     }

@@ -130,6 +130,8 @@ describe('AG-18 识别用电需求与按条件选座', () => {
     expect(consent.powerConsentNeeded).toBe(true)
     expect(consent.power).toMatchObject({ mode: 'hard', count: 1 })
     expect(parsePreferenceText('现在还有空插孔吗').powerConsentNeeded).toBe(true)
+    expect(parsePreferenceText('能不能充电').powerConsentNeeded).toBe(true)
+    expect(parsePreferenceText('这里没有空插座').powerConsentNeeded).toBeFalsy()
   })
 
   it('四人同行一人充电：生成含靠后墙左端席位的 4 连座并标注位置依据', () => {
@@ -199,6 +201,74 @@ describe('AG-18 识别用电需求与按条件选座', () => {
     expect(refused.agent.answerQuestion('wait', before.revision, refused.clock.now).ok).toBe(true)
     expect(refused.agent.getView().objective.powerMode).toBe('off')
     expect(refused.agent.getView().power.note).toBe('')
+  })
+
+  it('充电澄清期间撤下旧方案，旧按钮、备选、序号和试算不能跳过确认', () => {
+    const { agent, clock } = makeAgent({ free: POWER_FREE })
+    const old = agent.getView()
+    expect(old.primary).not.toBeNull()
+    expect(old.backup).not.toBeNull()
+    agent.applyPreferenceText('如果换到左边', clock.now)
+    expect(agent.getView().whatIf?.active).toBe(true)
+    agent.applyPreferenceText('必须能充电', clock.now)
+    const pending = agent.getView()
+    expect(pending.primary).toBeNull()
+    expect(pending.backup).toBeNull()
+    expect(agent.shouldHandleLocally('想坐右侧')).toBe(true)
+    expect(agent.applyPreferenceSuggestion({ patch: { region: 'RIGHT' } }).reason).toBe('POWER_CONSENT_REQUIRED')
+    expect(pending.whatIf?.active).toBeFalsy()
+    expect(agent.adoptPlan('PRIMARY', old.revision, clock.now).reason).toBe('STALE_PLAN')
+    for (const role of ['PRIMARY', 'BACKUP', 'A', 'B'] as const) {
+      expect(agent.adoptPlan(role, pending.revision, clock.now).reason).toBe('POWER_CONSENT_REQUIRED')
+    }
+    expect(agent.applyWhatIf(true, clock.now).reason).toBe('POWER_CONSENT_REQUIRED')
+    agent.applyPreferenceText('采用第二个', clock.now)
+    expect(agent.getView().adopted).toBeNull()
+    expect(agent.getView().power.needsPositionConsent).toBe(true)
+    expect(agent.answerQuestion('allow_power_position', pending.revision, clock.now).ok).toBe(true)
+    expect(agent.getView().primary?.powerMatched).toBe(1)
+    expect(agent.adoptPlan('PRIMARY', agent.getView().revision, clock.now).ok).toBe(true)
+  })
+
+  it('没有插座位置资料时，充电澄清前后都不能采用原先的普通席', () => {
+    const { agent, clock } = makeAgent({ free: POWER_FREE, templates: [] })
+    expect(agent.getView().primary).not.toBeNull()
+    agent.applyPreferenceText('必须能充电', clock.now)
+    expect(agent.adoptPlan('PRIMARY', undefined, clock.now).ok).toBe(false)
+    expect(agent.answerQuestion('allow_power_position', agent.getView().revision, clock.now).ok).toBe(true)
+    expect(agent.getView().state).toBe('WAITING')
+    expect(agent.adoptPlan('PRIMARY', undefined, clock.now).ok).toBe(false)
+    expect(agent.getView().adopted).toBeNull()
+  })
+
+  it('否定、疑问和提前答复不会授权，按钮与文字只确认当前请求', () => {
+    const { agent } = makeAgent({ free: POWER_FREE })
+    expect(agent.applyPreferenceText('同意按图上位置找').matched).toBe(false)
+    agent.applyPreferenceText('必须能充上电')
+    expect(agent.getView().power.needsPositionConsent).toBe(true)
+    agent.applyPreferenceText('可以先按图上位置找吗？')
+    expect(agent.getView().power.needsPositionConsent).toBe(true)
+    agent.applyPreferenceText('我不同意按图上位置找')
+    expect(agent.getView().state).toBe('WAITING')
+    expect(agent.getView().objective.powerMode).toBe('off')
+    expect(agent.applyPreferenceText('可以先按图上位置找').matched).toBe(false)
+    agent.applyPreferenceText('必须能充电')
+    expect(agent.applyPreferenceText('可以先按图上位置找').matched).toBe(true)
+    expect(agent.getView().primary?.powerMatched).toBe(1)
+  })
+
+  it('取消充电能清除待确认的条件，重新选座且旧按钮失效', () => {
+    const { agent } = makeAgent({ free: POWER_FREE })
+    agent.applyPreferenceText('必须能充电')
+    const revision = agent.getView().revision
+    agent.applyPreferenceText('取消充电')
+    expect(agent.getView().power.needsPositionConsent).toBe(false)
+    expect(agent.getView().primary?.cellCount).toBe(1)
+    expect(agent.answerQuestion('allow_power_position', revision).ok).toBe(false)
+    agent.applyPreferenceText('有没有空插座？')
+    expect(agent.getView().power.needsPositionConsent).toBe(true)
+    agent.updatePreferences({ powerMode: 'off' })
+    expect(agent.getView().primary?.cellCount).toBe(1)
   })
 
   it('缺少位置资料：软偏好给普通方案并提示缺资料，硬偏好等待重新选择，硬条件不会误判满足', () => {
