@@ -96,6 +96,10 @@ B2-B204 的学生助手优先使用团队展示布局 L08（v1，9×16，共 110
 
 前端复测可在 `frontend/` 运行 `npm run typecheck`、`npm test -- --run`、`npm run build`。本次沿用已有 D/E 接口，不增加后端路由或数据库迁移。
 
+### 可选的文本解析适配器
+
+如需模型增强，可在已授权的学生网关同机运行 [tools/model-gateway](tools/model-gateway/README.md)。该工具只监听回环地址，复用现有前端的三条本地模型路径，不增加 Java 业务路由或数据库表。未配置时可直接运行本地规则。执行 `node tools/model-gateway/scripts/check-model.mjs` 可离线检验协议。真实模型调用须手动启用。
+
 ## 服务启动与运行配置
 
 - 启动主类：`cn.edu.cumt.seatmap.SeatMapServiceApplication`（`@SpringBootApplication`），默认端口 `8084`；`application.yml` 与 `SeatMapRuntimeConfiguration` 负责装配 `Clock`、`ResourceEligibilityClient`、`MonitorStateClient`、`MonitorHistoryClient`、`RestrictionSnapshotsClient`、服务端身份解析器与 Bearer 令牌过滤器。
