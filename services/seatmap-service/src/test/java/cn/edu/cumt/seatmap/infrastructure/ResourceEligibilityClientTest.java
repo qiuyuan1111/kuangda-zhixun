@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.http.MediaType;
 
@@ -56,6 +57,21 @@ class ResourceEligibilityClientTest {
     @AfterEach
     void stop() {
         server.stop(0);
+    }
+
+    @Test
+    void incompleteCurrentLayoutIsAConflictButVersionedLookupStillFailsAsAnUpstreamError() {
+        reply(200, """
+                {"code":0,"message":"ok","traceId":"550e8400-e29b-41d4-a716-446655440003","data":{
+                  "roomId":"B2-A302","layoutVersion":7,"capacity":2,"gridRows":1,"gridCols":2,
+                  "publishedAt":"2026-12-05T09:00:00+08:00",
+                  "seats":[{"posId":"P1","row":1,"col":1,"x":1,"y":2}]}}
+                """);
+        var catalog = new ResourceCatalog(client, Duration.ofSeconds(2));
+        assertThatThrownBy(() -> catalog.fetch("B2-A302", null, TRACE))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> catalog.fetch("B2-A302", 7L, TRACE))
+                .isInstanceOf(DataRetrievalFailureException.class);
     }
 
     @Test
