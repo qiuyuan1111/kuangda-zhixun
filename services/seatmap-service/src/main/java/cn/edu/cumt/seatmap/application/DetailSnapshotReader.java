@@ -128,8 +128,7 @@ public final class DetailSnapshotReader implements SeatMapQuery.SnapshotReader {
     }
 
     private static InvalidInfo invalidInfo(InvalidInfo current, SeatObservation row, RoomEligibility slot, Instant now) {
-        if (row.invalidType() != null && !row.signalAt().isBefore(slot.validFrom().toInstant())
-                && !row.signalAt().isAfter(now)) {
+        if (row.invalidType() != null && slot.includesObservation(row.signalAt(), now)) {
             if (current == null || current.type() == InvalidType.STALE
                     || row.signalAt().isAfter(current.since().toInstant())) {
                 return new InvalidInfo(InvalidType.valueOf(row.invalidType()), utc(row.signalAt()));
