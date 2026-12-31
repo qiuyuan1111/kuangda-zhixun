@@ -1,0 +1,17 @@
+# 仅供显式选择 shared-kafka 的进程。默认不加入组，D 的 DLT 生产者与消费者共用安全配置。
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    properties:
+      "[security.protocol]": SASL_SSL
+      "[sasl.mechanism]": SCRAM-SHA-256
+      "[sasl.jaas.config]": ${KAFKA_SASL_JAAS_CONFIG}
+      "[ssl.truststore.type]": PEM
+      "[ssl.truststore.location]": ${KAFKA_SSL_TRUSTSTORE_LOCATION}
+      "[ssl.endpoint.identification.algorithm]": HTTPS
+    consumer:
+      enable-auto-commit: false
+      properties:
+        "[allow.auto.create.topics]": false
+    listener:
+      auto-startup: ${SEATMAP_KAFKA_LISTENER_AUTO_STARTUP:false}
