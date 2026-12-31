@@ -294,10 +294,10 @@ export function bindSnapshot(
     | { seatKey: string; x: number; y: number; displayState: string; restricted?: boolean }
   >,
 ): PlanBoard {
-  const template = templates.find(
+  const candidates = templates.filter(
     item => item.roomId === roomId && item.layoutVersion === layoutVersion,
   )
-  if (!template) {
+  if (!candidates.length) {
     throw new LayoutMappingError(
       'UNKNOWN_LAYOUT',
       `当前布局版本（v${layoutVersion}）尚未校准连座关系，无法确认相邻座位`,
@@ -306,17 +306,16 @@ export function bindSnapshot(
   if (!Array.isArray(seats)) {
     throw new LayoutMappingError('COUNT_MISMATCH', '座位快照格式异常，无法确认连座关系')
   }
-  if (seats.length !== template.cells.length) {
+  const sameSize = candidates.filter(item => item.cells.length === seats.length)
+  if (!sameSize.length) {
     throw new LayoutMappingError(
       'COUNT_MISMATCH',
-      `快照包含 ${seats.length} 个座位，与已校准布局（${template.cells.length} 座）不一致`,
+      `快照包含 ${seats.length} 个座位，与已校准布局的座位数不一致`,
     )
   }
-  const byCoord = new Map<string, TemplateCell>()
-  for (const cell of template.cells) byCoord.set(coordinateKey(cell.x, cell.y), cell)
-  const seenCoords = new Set<string>()
+
+  const byCoord = new Map<string, (typeof seats)[number]>()
   const seenKeys = new Set<string>()
-  const bound: BoundCell[] = []
   for (const seat of seats) {
     if (!seat || typeof seat.seatKey !== 'string' || !seat.seatKey.trim()) {
       throw new LayoutMappingError('INVALID_SEAT', '座位快照存在无效临时键')
@@ -326,31 +325,32 @@ export function bindSnapshot(
     }
     seenKeys.add(seat.seatKey)
     const key = coordinateKey(seat.x, seat.y)
-    if (seenCoords.has(key)) {
+    if (byCoord.has(key)) {
       throw new LayoutMappingError('DUPLICATE_COORDINATE', '座位快照存在重复坐标，无法一对一映射')
     }
-    seenCoords.add(key)
-    const cell = byCoord.get(key)
-    if (!cell) {
-      throw new LayoutMappingError(
-        'COORDINATE_MISMATCH',
-        '座位坐标集合与已校准布局不一致，无法确认邻接关系',
-      )
-    }
-    bound.push({
+    byCoord.set(key, seat)
+  }
+
+  // B204 展示版与旧版同为 v1、110 座。必须整图唯一匹配，不能拼接两版的坐标。
+  const matches = sameSize.filter(item =>
+    item.cells.every(cell => byCoord.has(coordinateKey(cell.x, cell.y))),
+  )
+  const template = matches[0]
+  if (!template || matches.length !== 1) {
+    throw new LayoutMappingError(
+      'COORDINATE_MISMATCH',
+      '座位坐标集合无法唯一匹配已校准布局，无法确认邻接关系',
+    )
+  }
+  const bound: BoundCell[] = template.cells.map(cell => {
+    const seat = byCoord.get(coordinateKey(cell.x, cell.y))!
+    return {
       cell,
       seatKey: seat.seatKey,
       displayState: normalizeDisplayState(seat.displayState),
       restricted: typeof seat.restricted === 'boolean' ? seat.restricted : undefined,
-    })
-  }
-  if (bound.length !== template.cells.length || seenCoords.size !== byCoord.size) {
-    throw new LayoutMappingError(
-      'COORDINATE_MISMATCH',
-      '座位坐标集合与已校准布局不一致，无法确认邻接关系',
-    )
-  }
-  bound.sort((a, b) => compareCellsRowMajor(a.cell, b.cell))
+    }
+  })
   return {
     template,
     cells: bound,

@@ -10,22 +10,25 @@ import type {
   PowerSide,
 } from './types'
 
+const b204RearWall: FacilityConfig = {
+  roomId: 'B2-B204',
+  layoutVersion: 1,
+  templateSource: 'VERIFIED_FIXTURE',
+  orientation: 'FRONT_TOP',
+  status: 'COMMON_UNVERIFIED',
+  sourceNote: '演示配置：按学生描述的教室常见布置录入，插座实际位置、空闲与通电状态均待现场确认。',
+  wall: 'BACK',
+  rowZone: 'BACK',
+  colZone: 'CENTER',
+  points: [
+    { id: 'b204-v1-back-center-left', side: 'LEFT', label: '中间座区后墙左端', shortLabel: '左端' },
+    { id: 'b204-v1-back-center-right', side: 'RIGHT', label: '中间座区后墙右端', shortLabel: '右端' },
+  ],
+}
+
 export const FACILITY_CONFIGS: ReadonlyArray<FacilityConfig> = [
-  {
-    roomId: 'B2-B204',
-    layoutVersion: 1,
-    templateSource: 'VERIFIED_FIXTURE',
-    orientation: 'FRONT_TOP',
-    status: 'COMMON_UNVERIFIED',
-    sourceNote: '演示配置：按学生描述的教室常见布置录入，插座实际位置、空闲与通电状态均待现场确认。',
-    wall: 'BACK',
-    rowZone: 'BACK',
-    colZone: 'CENTER',
-    points: [
-      { id: 'b204-v1-back-center-left', side: 'LEFT', label: '中间座区后墙左端', shortLabel: '左端' },
-      { id: 'b204-v1-back-center-right', side: 'RIGHT', label: '中间座区后墙右端', shortLabel: '右端' },
-    ],
-  },
+  b204RearWall,
+  { ...b204RearWall, templateSource: 'B_L08_SHOWCASE' },
 ]
 
 export function powerStatusLabel(status: PowerPointStatus): string {
@@ -92,7 +95,10 @@ export function resolvePowerMap(board: GuideBoard | null, configs: ReadonlyArray
   if (!board.trustedAdjacency) {
     return emptyMap(NO_POWER_NOTE)
   }
-  const config = configs.find((item) => item.roomId === board.roomId && item.layoutVersion === board.layoutVersion)
+  const config = configs.find((item) =>
+    item.roomId === board.roomId && item.layoutVersion === board.layoutVersion &&
+    item.templateSource === board.templateSource,
+  )
   if (!config) {
     return emptyMap(NO_POWER_NOTE)
   }

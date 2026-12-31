@@ -10,8 +10,7 @@ public record SeatObservation(State state, String source, Instant lastValid, boo
     private static final Duration MAX_AGE = Duration.ofSeconds(90);
 
     public boolean observedIn(RoomEligibility slot, Instant now) {
-        return lastValid != null && !lastValid.isBefore(slot.validFrom().toInstant())
-                && lastValid.isBefore(slot.validTo().toInstant()) && !lastValid.isAfter(now);
+        return slot.includesObservation(lastValid, now);
     }
 
     public State visibleState(RoomEligibility slot, Instant now) {

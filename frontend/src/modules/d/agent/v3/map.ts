@@ -110,10 +110,10 @@ function syntheticZoneModel(seats: GuideSeat[]): { zones: ZoneModel; rows: numbe
 }
 
 export function bindGuideBoard(roomId: string, input: GuideSnapshotInput, templates: ReadonlyArray<LayoutTemplate>): GuideBoard {
-  const template = templates.find(
+  const hasTemplate = templates.some(
     (item) => item.roomId === roomId && item.layoutVersion === input.layoutVersion,
   )
-  if (template) {
+  if (hasTemplate) {
     try {
       const bound = bindSnapshot(templates, roomId, input.layoutVersion, input.seats)
       const cells: GuideSeat[] = bound.cells.map((item) => ({
@@ -137,6 +137,7 @@ export function bindGuideBoard(roomId: string, input: GuideSnapshotInput, templa
         roomId,
         layoutVersion: input.layoutVersion,
         trustedAdjacency: true,
+        templateSource: bound.template.source,
         cells,
         byId,
         bySeatKey: new Map(cells.map((cell) => [cell.seatKey, cell])),
@@ -166,6 +167,7 @@ export function bindGuideBoard(roomId: string, input: GuideSnapshotInput, templa
     roomId,
     layoutVersion: input.layoutVersion,
     trustedAdjacency: false,
+    templateSource: null,
     cells,
     byId,
     bySeatKey: new Map(cells.map((cell) => [cell.seatKey, cell])),
@@ -173,7 +175,7 @@ export function bindGuideBoard(roomId: string, input: GuideSnapshotInput, templa
     zones,
     gridRows: rows,
     gridCols: cols,
-    capabilityText: template
+    capabilityText: hasTemplate
       ? `普通坐标地图（${roomId} v${input.layoutVersion} 未匹配已校准模板）：可单人选座、避开和换座；暂不能确认相邻连座`
       : '普通坐标地图：可单人选座、避开和换座；暂不能确认相邻连座',
   }

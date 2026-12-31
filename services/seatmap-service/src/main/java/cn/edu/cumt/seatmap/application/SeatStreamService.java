@@ -460,7 +460,7 @@ public final class SeatStreamService {
         private Cause causeOf(SeatObservation row, Instant now) {
             if (row.invalidType() != null && row.signalAt() != null) {
                 Instant since = row.signalAt();
-                if (!since.isBefore(eligible.validFrom().toInstant()) && !since.isAfter(now)) {
+                if (eligible.includesObservation(since, now)) {
                     InvalidType type = invalidType(row.invalidType());
                     if (type != null) {
                         return new Cause(type, since);

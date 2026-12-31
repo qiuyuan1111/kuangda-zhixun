@@ -142,6 +142,7 @@ export interface GuideBoard {
   roomId: string
   layoutVersion: number
   trustedAdjacency: boolean
+  templateSource: string | null
   cells: GuideSeat[]
   byId: Map<string, GuideSeat>
   bySeatKey: Map<string, GuideSeat>
