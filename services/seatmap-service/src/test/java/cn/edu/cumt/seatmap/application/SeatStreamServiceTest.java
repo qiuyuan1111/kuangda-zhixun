@@ -462,6 +462,22 @@ class SeatStreamServiceTest {
     }
 
     @Test
+    void eligibilityChangeForcesRecheckBeforePeriodicDeadline() {
+        var revision = new java.util.concurrent.atomic.AtomicLong();
+        service = new SeatStreamService(eligibility, pages, projection, audit, clock, Duration.ofSeconds(2),
+                slot -> revision.get());
+        var session = open();
+        eligibility.result = Optional.empty();
+        session.poll(OPENED.plusMillis(200));
+        assertThat(eligibility.calls).isOne();
+        revision.incrementAndGet();
+        assertThat(session.poll(OPENED.plusMillis(400)))
+                .containsExactly(new StreamEvent.Closed(40302, "教室当前不可用"));
+        assertThat(eligibility.calls).isEqualTo(2);
+        assertThat(audit.closed.getFirst().reason()).isEqualTo("ROOM_UNAVAILABLE");
+    }
+
+    @Test
     void recheckEligibilityAndNoticeChangesCloseOrEndSilently() {
         baseline();
         var session = open();
