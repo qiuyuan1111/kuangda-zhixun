@@ -59,7 +59,7 @@ import {
   type RegionPreference,
   type ReseatProposalView,
 } from './types'
-import { PLANNER_TEMPLATES } from '../templates'
+import { GUIDE_TEMPLATES } from '../templates'
 
 export interface GuideActionResult {
   ok: boolean
@@ -230,6 +230,7 @@ export class SeatGuideAgent {
   private state: GuideAgentState = 'IDLE'
   private board: GuideBoard | null = null
   private lastBoundVersion: number | null = null
+  private lastTemplateSource: GuideBoard['templateSource'] | undefined
   private latestCaptureTime: string | null = null
   private latestCaptureMs: number | null = null
   private memory: GuideMemory
@@ -292,7 +293,7 @@ export class SeatGuideAgent {
   private facilityConfigs = FACILITY_CONFIGS
 
   constructor(options: GuideInitOptions = {}) {
-    this.templates = options.templates ?? PLANNER_TEMPLATES
+    this.templates = options.templates ?? GUIDE_TEMPLATES
     this.now = options.now ?? (() => Date.now())
     this.onMemoryChange = options.onMemoryChange
     this.roomId = options.roomId ?? 'B2-B204'
@@ -1290,7 +1291,7 @@ export class SeatGuideAgent {
     this.clearWhatIf()
     this.lastSnapshotInput = { ...input, seats: input.seats.map((seat) => ({ ...seat })) }
     const previousVersion = this.lastBoundVersion
-    const layoutChanged = previousVersion !== null && previousVersion !== input.layoutVersion
+    let layoutChanged = previousVersion !== null && previousVersion !== input.layoutVersion
     this.revision += 1
     this.lastBoundVersion = input.layoutVersion
     this.latestCaptureTime = input.latestCaptureTime
@@ -1298,6 +1299,12 @@ export class SeatGuideAgent {
     if (layoutChanged) this.clearTaskLocal()
     try {
       const board = bindGuideBoard(this.roomId, input, this.templates)
+      // 重连时教室和版本号可能不变。几何变更后，旧避开项、引导与报修提案不得移到新图。
+      if (!layoutChanged && this.lastTemplateSource !== undefined && board.templateSource !== this.lastTemplateSource) {
+        this.clearTaskLocal()
+        layoutChanged = true
+      }
+      this.lastTemplateSource = board.templateSource
       if (board.cells.length === 0) {
         this.board = null
         this.mappingError = null
@@ -1343,7 +1350,7 @@ export class SeatGuideAgent {
         this.lastComparisonRevision = null
         this.setState('ACTIVE', now)
       }
-      this.recompute(layoutChanged ? 'snapshot' : 'snapshot', now)
+      this.recompute('snapshot', now)
       return true
     } catch (error) {
       this.mappingError = error instanceof Error ? error.message : '坐标或临时键校验失败'
@@ -1370,6 +1377,10 @@ export class SeatGuideAgent {
     this.lastSnapshotInput = { ...input, seats: input.seats.map((seat) => ({ ...seat })) }
     try {
       const board = bindGuideBoard(this.roomId, input, this.templates)
+      if (board.templateSource !== this.board.templateSource) {
+        this.clearTaskLocal()
+        throw new Error('推送的座位布局已变化，请刷新座位图')
+      }
       this.board = board
       this.latestCaptureTime = input.latestCaptureTime
       this.latestCaptureMs = input.latestCaptureTime ? Date.parse(input.latestCaptureTime) : null
@@ -1479,6 +1490,7 @@ export class SeatGuideAgent {
     this.clearTaskLocal()
     this.board = null
     this.lastBoundVersion = null
+    this.lastTemplateSource = undefined
     this.latestCaptureTime = null
     this.latestCaptureMs = null
     this.suspendedReason = 'LAYOUT_RELOAD'
