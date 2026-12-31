@@ -92,3 +92,14 @@ campus:
       obs-secret-key: ${GOVERNANCE_REPORT_OBS_SECRET_KEY:}
       obs-connection-timeout-ms: ${GOVERNANCE_REPORT_OBS_CONNECTION_TIMEOUT_MS:3000}
       obs-socket-timeout-ms: ${GOVERNANCE_REPORT_OBS_SOCKET_TIMEOUT_MS:10000}
+    agent:
+      # 治理效能 Agent（GEA）总开关；关闭后接口返回 50301
+      enabled: ${GOVERNANCE_AGENT_ENABLED:true}
+      # 动作提案有效期
+      proposal-ttl: ${GOVERNANCE_AGENT_PROPOSAL_TTL:10m}
+      # LLM 解析增强（可选）；关闭或无密钥时使用规则解析
+      llm-enabled: ${GOVERNANCE_AGENT_LLM_ENABLED:false}
+      llm-timeout-ms: ${GOVERNANCE_AGENT_LLM_TIMEOUT_MS:3000}
+      llm-base-url: ${LLM_BASE_URL:}
+      llm-api-key: ${LLM_API_KEY:}
+      llm-model: ${LLM_MODEL:deepseek-chat}
