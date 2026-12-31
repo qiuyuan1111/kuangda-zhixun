@@ -3,6 +3,7 @@ import GuideExplanation from './GuideExplanation.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '@/api/client'
 import { useSessionStore } from '@/stores/session'
+import { GUIDE_MEMORY_STORAGE_KEY, loadGuideMemory, saveGuideMemory, type GuideMemoryStorage } from '../agent/v3/memory'
 import Glyph from '@/studio/Glyph.vue'
 import {
   REGION_OPTIONS,
@@ -43,6 +44,7 @@ export interface GuideSnapshotInput {
 }
 
 const props = defineProps<{
+  memoryStorage: GuideMemoryStorage | null
   open: boolean
   roomId: string
   date: string
@@ -70,9 +72,22 @@ const emit = defineEmits<{
 }>()
 
 const session = useSessionStore()
-// 团队会话只提供角色，无法区分两名学生。已确认记忆只在当前抽屉实例内跨任务保留。
+// 在本次抽屉创建时固定账户，异步返回的旧操作无法改写新账户。
+const storage = props.memoryStorage
+const storageWarning = ref('')
+const memoryScope = computed(() => storage && !storageWarning.value ? '此浏览器的当前账号' : '仅当前页面')
 function createAgent(): SeatGuideAgent {
   return createSeatGuideAgent({
+    memory: loadGuideMemory(storage),
+    onMemoryChange(memory) {
+      if (!storage) return
+      storageWarning.value = ''
+      if (!memory.remember) {
+        try { storage.removeItem(GUIDE_MEMORY_STORAGE_KEY) } catch { storageWarning.value = '本机记录清除失败，请检查浏览器存储权限。' }
+      } else if (!saveGuideMemory(storage, memory)) {
+        storageWarning.value = '本次偏好只在本页生效，本机保存失败。'
+      }
+    },
     roomId: props.roomId,
     date: props.date,
     slot: props.slot,
@@ -888,7 +903,7 @@ function onToggleRemember(event: Event) {
     target.checked = false
     agent.requestMemoryReview()
     syncAgent()
-    prefMessage.value = '请核对偏好，确认后仅在本页记住'
+    prefMessage.value = '请核对下方偏好和保存范围，再决定是否记住'
     return
   }
   const result = agent.setRemember(false)
@@ -2072,6 +2087,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
 
         <section v-if="agentView.memoryProposal" class="v41-card memory-proposal" data-testid="memory-proposal">
           <h4>是否记住这些偏好？</h4>
+          <p class="muted small">保存范围为{{ memoryScope }}。仅保存选座偏好，可随时清除。</p>
           <p class="muted small">{{ agentView.memoryProposal.reason }}</p>
           <ul class="v41-list"><li v-for="change in agentView.memoryProposal.changes" :key="change">{{ change }}</li></ul>
           <div class="v41-actions">
@@ -2258,15 +2274,16 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
           </div>
         </details>
 
+        <p v-if="storageWarning" role="status" class="muted small">{{ storageWarning }}</p>
         <details class="memory-box">
           <summary>
             <span><Glyph name="CollectionTag" :size="14" />偏好记忆</span>
-            <small>{{ agentView.memory.remember ? '已记住 · 仅当前页面' : '仅本次会话' }}</small>
+            <small>{{ agentView.memory.remember ? '已记住 · ' + memoryScope : '仅本次会话' }}</small>
           </summary>
           <div class="memory-body">
             <label class="remember-row">
               <input type="checkbox" :checked="agentView.memory.remember" data-testid="remember-toggle" @change="onToggleRemember" />
-              <span>记住偏好（离开本页即清除）</span>
+              <span>记住偏好（{{ memoryScope }}）</span>
             </label>
             <button type="button" class="link-btn" data-testid="reset-memory" @click="onResetMemory">清除记忆</button>
           </div>

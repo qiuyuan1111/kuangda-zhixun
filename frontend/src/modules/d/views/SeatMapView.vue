@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { accountStorage, useGuideAccount } from '../agent/v3/accountMemory'
 import { ApiError, createIdempotencyKey } from '@/api/client'
 import {
   fetchSeatDetail,
@@ -104,6 +105,19 @@ const agentMapState = ref<{
 function onAgentMapState(value: typeof agentMapState.value) {
   agentMapState.value = value
 }
+
+const account = useGuideAccount(() => {
+  agentOpen.value = false
+  agentStarted.value = false
+  selectedKey.value = null
+  feedbackError.value = ''
+  agentMapState.value = { plans: [], avoided: [], seated: [], focus: [], powerPoints: [],
+    powerVisible: false, selectedPowerPointId: null, powerSeatKeys: [] }
+})
+const memoryStorage = computed(() => {
+  const owner = account.key.value
+  return owner ? accountStorage(owner, () => account.active(owner)) : null
+})
 
 function onPowerClick(point: PowerPointView) {
   drawerRef.value?.handlePowerPointClick(point)
@@ -591,6 +605,7 @@ function back() {
     <GuideAgentDrawer
       v-if="agentStarted"
       ref="drawerRef"
+      :memory-storage="memoryStorage"
       :open="agentOpen"
       :room-id="roomId"
       :date="date"
