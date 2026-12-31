@@ -256,7 +256,7 @@ describe('复核回归 P1-01 团队10间教室布局兼容与异常数据', () =
   const layoutsPath = fileURLToPath(new URL('../../../../../../../deploy/local/layouts.json', import.meta.url))
   const layouts = JSON.parse(readFileSync(layoutsPath, 'utf8')) as Record<string, TeamLayout>
 
-  it('团队全部10间布局均可单人推荐、区域偏好、避开；B204未匹配模板时降级坐标地图', () => {
+  it('团队10间布局均可单人推荐、区域偏好、避开，仅 B204 展示布局启用连座与参考点', () => {
     const entries = Object.entries(layouts)
     expect(entries).toHaveLength(10)
     for (const [roomId, layout] of entries) {
@@ -276,11 +276,11 @@ describe('复核回归 P1-01 团队10间教室布局兼容与异常数据', () =
       let view = agent.getView()
       expect(view.state).toBe('ACTIVE')
       expect(view.mappingError).toBeNull()
-      expect(view.trustedAdjacency).toBe(false)
+      expect(view.trustedAdjacency).toBe(roomId === 'B2-B204')
       expect(view.counts.free).toBe(layout.seats.length)
       expect(view.primary).not.toBeNull()
       expect(view.primary!.cellIds).toHaveLength(1)
-      if (roomId === 'B2-B204') expect(view.capabilityText).toContain('未匹配已校准模板')
+      expect(view.power.points).toHaveLength(roomId === 'B2-B204' ? 2 : 0)
 
       expect(agent.setRegion('RIGHT', 'soft', NOW).ok).toBe(true)
       view = agent.getView()
@@ -320,6 +320,12 @@ describe('复核回归 P1-01 团队10间教室布局兼容与异常数据', () =
       expect(agent.onSnapshot(snapshot, NOW)).toBe(true)
       expect(agent.setGroupSize(2, NOW).ok).toBe(true)
       let view = agent.getView()
+      if (roomId === 'B2-B204') {
+        expect(view.state).toBe('ACTIVE')
+        expect(view.primary?.segmentCount).toBe(1)
+        expect(view.primary?.cellIds).toHaveLength(2)
+        continue
+      }
       expect(view.state).toBe('NEGOTIATING')
       expect(view.question?.map((item) => item.id)).toEqual(['allow_non_adjacent', 'wait'])
       expect(view.primary).toBeNull()
