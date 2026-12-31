@@ -150,6 +150,9 @@ B2-B204 的学生助手优先使用团队展示布局 L08（v1，9×16，共 110
 
 ### 事件消费与投影刷新
 
+- `EligibilityEventConsumer` 消费 IF-A-05 的 `campus.room.eligibility.changed.v1`，组为 `campus-d-room_eligibility_changed-v1`。逐项核对五类范围及分区键。通知使匹配的 IF-A-01 台账缓存失效，后续详情或助手按需回查。资格始终由 IF-A-02 判定。活跃 SSE 在下一轮轮询提前复核，丢消息、未来生效和未消费到事件的其他实例继续依靠周期复核。楼栋未知时扩大复核范围，A 发送节次对而非单节代码时按教学日复核。
+- 生产部署如需接入共享集群，在正式切换前单独选择 Spring Profile `shared-kafka`。注入经核对的 `KAFKA_BOOTSTRAP_SERVERS`、只读挂载的 `KAFKA_SSL_TRUSTSTORE_LOCATION`（PEM）和由密钥服务提供的 `KAFKA_SASL_JAAS_CONFIG`。消费与 DLT 生产均使用 SASL_SSL、SCRAM-SHA-256 和主机名验证。该 Profile 默认停止监听。核对五个 Topic、D 各消费组、DLT 权限、证书名称与上游回查后，才在指定的联调进程显式设置 `SEATMAP_KAFKA_LISTENER_AUTO_STARTUP=true`。不能把隔离测试实例加入共享消费组。
+
 - `SeatMapEventConsumer` 订阅 `campus.seat.state.published.v1`、`campus.monitor.invalid.v1`、`campus.layout.changed.v1`、`campus.restriction.changed.v1`，使用 D 消费组。`EventJsonParser` 按 `contracts/asyncapi/` 严格校验信封与载荷，拒绝未知字段、错版、越界和非法时间（如 `publishTime < captureTime`、`recoveredAt < signal.occurredAt`、`lastValidCaptureTime > signal.occurredAt`），不记录原始载荷。所有标识字符串拒绝空白字符：schema 仅约束 `minLength=1`，这里对齐冻结迁移 `TRIM(...) > 0` 的数据库约束，避免空白标识进入事务后触发 MySQL CHECK（待组长确认收紧口径）。
 - 消费结果分三类：已应用/重复/乱序/旧版帧/旧版 `layout.changed`/旧版 `restriction.changed` 正常确认；依赖不可用、布局缺失及 `layout.changed`/`restriction.changed` 回查范围不符或水位落后等版本未就绪抛可重试异常；解析失败、`REPLAY` 实时帧（按其来源规则属预期拒收）、冲突与业务拒绝不重试。`SeatMapKafkaConfiguration` 配置 `DefaultErrorHandler`（500ms 间隔、最多 2 次重试），调用 `DeadLetterPublishingRecoverer` 把仍失败或不可重试事件投递到 `topics.csv` 约定的 `<topic>.dlt.<module>`（`seatmap.kafka.dlt-module` 默认 `d`，仅接受小写字母/数字/连字符）。消费端日志只输出事件元数据。
 - `JdbcProjectionEventStore` 先校验 `layout_head` 再写 `inbox_event`：布局缺失或版本不匹配时直接返回失败结果且不写 inbox，修复投递后可重新处理；`layout.changed` 同版本仅校验已安装布局而不重复安装，旧版本事件（`layout_head` 已高于事件版本）返回 `STALE` 且不写 inbox，由消费者正常确认。同 `eventId` 同内容按重复忽略；同 `eventId` 或同业务键异文抛冲突并回滚；未知位置、帧未覆盖当前布局全部位置或数据库失败同样整体回滚。
