@@ -609,6 +609,8 @@ const quickRequests = computed(() => {
 })
 
 function applyQuickRequest(text: string) {
+  cancelPreferenceModel()
+  resetPendingPreference()
   actionError.value = ''
   prefError.value = ''
   modelTestError.value = ''
@@ -2203,7 +2205,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
           </article>
         </div>
 
-        <div v-if="!resultPlans.length && !comparisonPlans.length" class="result-card" :class="'tone-' + agentView.stateTone" aria-live="polite">
+        <div v-if="!showQuestionCard && !resultPlans.length && !comparisonPlans.length" class="result-card" :class="'tone-' + agentView.stateTone" aria-live="polite">
           <div class="result-top">
             <span class="result-kicker">{{ resultKicker }}</span>
             <span v-if="agentView.primary" class="kind-chip" :class="{ pending: agentView.primary.status === 'pending' || agentView.primary.role === 'PENDING' }">
@@ -2227,7 +2229,7 @@ defineExpose({ syncSnapshot, syncSeats, handleStreamLost, handleLayoutChanged, h
             <span><Glyph name="DataAnalysis" :size="14" />这次为什么这样选</span>
             <small>{{ agentView.decisionLog.length }} 条可核对记录</small>
           </summary>
-          <div v-if="resultPlans.length || comparisonPlans.length" class="recommendation-reasons">
+          <div v-if="showQuestionCard || resultPlans.length || comparisonPlans.length" class="recommendation-reasons">
             <h3 data-testid="explanation-title">{{ agentView.explanation.title }}</h3>
             <GuideExplanation :explanation="agentView.explanation" />
           </div>
