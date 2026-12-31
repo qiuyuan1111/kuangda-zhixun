@@ -2,7 +2,11 @@ package cn.edu.cumt.seatmap.acceptance;
 
 import cn.edu.cumt.seatmap.api.DetailController;
 import cn.edu.cumt.seatmap.api.DetailErrorAdvice;
+import cn.edu.cumt.seatmap.application.AgentSeatTools;
 import cn.edu.cumt.seatmap.application.DetailPage;
+import cn.edu.cumt.seatmap.domain.ProjectionEvent.RestrictionChanged;
+import cn.edu.cumt.seatmap.domain.RestrictionSnapshot;
+import cn.edu.cumt.seatmap.domain.RoomSlot;
 import cn.edu.cumt.seatmap.application.DetailSnapshotReader;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService.Outcome;
@@ -69,6 +73,8 @@ class MappingAccuracyAcceptanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private ProjectionSyncService sync;
+    private JdbcLayoutProjection projection;
+    private JdbcProjectionEventStore store;
     private MockMvc mvc;
     private final Map<String, Map<String, String>> pages = new HashMap<>();
 
@@ -125,8 +131,8 @@ class MappingAccuracyAcceptanceTest {
                   UNIQUE (event_type, object_hash, business_version, occurred_at))
                 """);
         var transactions = new TransactionTemplate(new DataSourceTransactionManager(db));
-        var projection = new JdbcLayoutProjection(jdbc, transactions);
-        var store = new JdbcProjectionEventStore(jdbc, transactions, projection);
+        projection = new JdbcLayoutProjection(jdbc, transactions);
+        store = new JdbcProjectionEventStore(jdbc, transactions, projection);
         sync = new ProjectionSyncService((roomId, version, traceId) -> LAYOUT, store, roomId -> { });
         projection.read(LAYOUT);
         var clock = Clock.fixed(NOW, ZoneOffset.UTC);
@@ -207,6 +213,69 @@ class MappingAccuracyAcceptanceTest {
         }
         assertThat(total).isEqualTo(200);
         assertThat(correct).isEqualTo(total);
+        if (Boolean.getBoolean("seatmap.local.bench")) measureDetail();
+    }
+
+    /** 单线程、100 席、固定内存资格、H2 投影、内存页映射。仅统计 MockMvc 请求及响应序列化。 */
+    private void measureDetail() throws Exception {
+        long[] nanos = new long[500];
+        for (int i = -50; i < nanos.length; i++) {
+            var request = get(DETAIL_PATH, ROOM).param("date", DATE).param("slot", SLOT)
+                    .header("X-Trace-Id", UUID.randomUUID().toString()).principal(() -> "student");
+            long start = System.nanoTime();
+            var response = mvc.perform(request).andReturn().getResponse();
+            long elapsed = System.nanoTime() - start;
+            var body = JSON.readTree(response.getContentAsByteArray());
+            assertThat(response.getStatus()).isEqualTo(200);
+            assertThat(body.path("code").asInt(-1)).isZero();
+            assertThat(body.path("data").path("seats").size()).isEqualTo(100);
+            assertThat(pages.remove(response.getHeader("X-Page-Id"))).hasSize(100);
+            if (i >= 0) nanos[i] = elapsed;
+        }
+        java.util.Arrays.sort(nanos);
+        System.out.printf(java.util.Locale.ROOT,
+                "D_BENCH {\"name\":\"detail-mockmvc\",\"count\":500,\"warmup\":50,"
+                + "\"p50_ms\":%.4f,\"p95_ms\":%.4f,\"p99_ms\":%.4f}%n",
+                nanos[249] / 1e6, nanos[474] / 1e6, nanos[494] / 1e6);
+    }
+
+    /** 五模块接口语义在 D 进程内的组合回归，外部身份、上游和消息均为夹具。 */
+    @Test
+    void serviceCSeesBFreeSeatsMinusERestrictionsAndLosesAccessAfterACloses() {
+        var capture = NOW.minusSeconds(10);
+        var updates = POSITIONS.stream().map(pos -> new SeatUpdate(pos.posId(), SeatState.AVAILABLE, true)).toList();
+        var frame = new SeatFrame(UUID.randomUUID(), "seat.state.published", 1, "B", ROOM + ":CAM1", 1,
+                capture.plusSeconds(2), TRACE, ROOM, 1, "CAM1", "S1", capture, capture.plusSeconds(1),
+                Source.SIMULATED, "v1", updates);
+        assertThat(sync.handle(frame)).isEqualTo(Outcome.APPLIED);
+        String seat = POSITIONS.getFirst().posId();
+        var restriction = new RestrictionChanged(UUID.randomUUID(), "restriction.changed", 1, "E", ROOM, 1,
+                NOW, TRACE, ROOM, seat, 1, true, "FACILITY", NOW, null, "TEST-1", 1);
+        var snapshot = new RestrictionSnapshot(ROOM, 1, 1, NOW, List.of(new RestrictionSnapshot.Item(seat, true, NOW)));
+        var fromE = new ProjectionSyncService((room, version, trace) -> LAYOUT, store, room -> { }, null,
+                (room, version, trace) -> snapshot);
+        assertThat(fromE.handle(restriction)).isEqualTo(Outcome.APPLIED);
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        var tools = new AgentSeatTools((requested, trace) -> closed.get() ? Optional.empty() : Optional.of(ELIGIBLE),
+                (eligible, trace) -> new AgentSeatTools.Resources(new AgentSeatTools.RoomInfo("B2", "博学楼2号楼",
+                        4, "E401"), false, Optional.of(LAYOUT)), projection::readExisting, Clock.fixed(NOW, ZoneOffset.UTC));
+        var slot = new RoomSlot(ROOM, LocalDate.parse(DATE), SLOT);
+        var caller = new AgentSeatTools.Access("SERVICE_C", true);
+        var tool = AgentSeatTools.Tool.AVAILABILITY;
+        var availability = (AgentSeatTools.Availability) tools.query(caller, tool, slot, 100, 1L, TRACE);
+        assertThat(availability.recommendableFree()).isEqualTo(99);
+        assertThat(availability.restrictedCount()).isOne();
+        assertThat(availability.minFreeResult()).isEqualTo(AgentSeatTools.MinFreeResult.NOT_MET);
+        var map = (AgentSeatTools.SeatMap) tools.query(caller, AgentSeatTools.Tool.SEAT_MAP, slot, null, 1L, TRACE);
+        assertThat(map.summary().recommendableFree()).isEqualTo(99);
+        assertThat(tools.query(caller, AgentSeatTools.Tool.CONTEXT, slot, null, 1L, TRACE))
+                .isInstanceOf(AgentSeatTools.Context.class);
+        var other = new AgentSeatTools.Access("SERVICE_C", false);
+        assertThat(((AgentSeatTools.Failure) tools.query(other, tool, slot, null, null, TRACE)).reason())
+                .isEqualTo(AgentSeatTools.FailureReason.FORBIDDEN);
+        closed.set(true);
+        assertThat(((AgentSeatTools.Failure) tools.query(caller, tool, slot, null, null, TRACE)).reason())
+                .isEqualTo(AgentSeatTools.FailureReason.ELIGIBILITY_UNKNOWN);
     }
 
     private ResponseView detail() throws Exception {
