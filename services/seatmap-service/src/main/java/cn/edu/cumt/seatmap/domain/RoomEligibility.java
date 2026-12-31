@@ -20,9 +20,22 @@ public record RoomEligibility(
                 && requested.slot().equals(slot)
                 && present(periodPair, 16) && present(noticeVersion, 36) && present(ruleVersion, 24)
                 && validFrom != null && validTo != null && validFrom.isBefore(validTo)
-                && validFrom.atZoneSameInstant(BEIJING).toLocalDate().equals(date)
+                && validStartDay()
                 && validTo.minusNanos(1).atZoneSameInstant(BEIJING).toLocalDate().equals(date)
                 && now.isBefore(validTo.toInstant());
+    }
+
+    private boolean validStartDay() {
+        // A 可提前一天发布。仅在两端时区偏移一致时接受跨日，保留对异常偏移的拒绝。
+        LocalDate start = validFrom.atZoneSameInstant(BEIJING).toLocalDate();
+        return start.equals(date) || (date.toEpochDay() - start.toEpochDay() == 1
+                && validFrom.getOffset().equals(validTo.getOffset()));
+    }
+
+    /** 提前发布允许预览，前一天的观测与异常信号不属于本教学日。 */
+    public boolean includesObservation(Instant at, Instant now) {
+        return at != null && !at.isAfter(now) && !at.isBefore(validFrom.toInstant())
+                && at.isBefore(validTo.toInstant()) && at.atZone(BEIJING).toLocalDate().equals(date);
     }
 
     private static boolean present(String value, int max) {
