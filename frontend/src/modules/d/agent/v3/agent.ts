@@ -1571,6 +1571,9 @@ export class SeatGuideAgent {
     now = this.now(),
   ): GuideActionResult {
     const rawPatch = suggestion.patch ?? {}
+    if (this.questionState?.kind === 'ask_power' && suggestion.power?.mode !== 'off' && rawPatch.powerMode !== 'off') {
+      return { ok: false, reason: 'POWER_CONSENT_REQUIRED', message: '请先确认或取消充电需求' }
+    }
     const rawPower = (suggestion as { power?: { mode?: PowerMode; side?: PowerSide; count?: number; assignment?: PowerAssignment } }).power
     const allowedPatchKeys: ReadonlyArray<keyof GuidePreferencePatch> = [
       'region', 'regionLevel', 'neighborBothEmpty', 'neighborLevel', 'goalPriority', 'allowSplit',
@@ -1824,7 +1827,8 @@ export class SeatGuideAgent {
       nextPowerRequested !== this.power.requested ||
       (nextPowerCount !== this.activePowerCount())
     if (powerPatch.count !== undefined && nextPowerRequested <= nextNeed) this.askPowerCount = false
-    if (!changedGroup && !changedSeated && !changedPrefs && !changedPower) {
+    const cancelled = powerPatch.mode === 'off' && this.cancelPowerQuestion()
+    if (!changedGroup && !changedSeated && !changedPrefs && !changedPower && !cancelled) {
       const clarify = typeof suggestion.clarification === 'string' ? suggestion.clarification.trim() : ''
       if (clarify) {
         this.lastActionError = clarify
@@ -1948,6 +1952,7 @@ export class SeatGuideAgent {
 
   // 试算、撤回、确认和现场处置有明确的操作语义，不能降成模型偏好补丁。
   shouldHandleLocally(text: string): boolean {
+    if (this.questionState?.kind === 'ask_power') return true
     const parsed = parsePreferenceText(text)
     if (this.isSeatedProgressUpdate(parsed)) return false
     return this.hasV41Features(parsed) || !!parsed.clarification || parsed.patch.splitForbidden !== undefined
@@ -1962,7 +1967,7 @@ export class SeatGuideAgent {
 
   private hasV41Features(parsed: ParsedPreferenceText): boolean {
     return Boolean(
-      parsed.power || parsed.powerConsentNeeded || parsed.powerConsent || parsed.powerFault || parsed.correction ||
+      parsed.power || parsed.powerConsentNeeded || parsed.powerConsent !== undefined || parsed.powerFault || parsed.correction ||
       parsed.whatIf || parsed.revertPreview || parsed.undoPreference || parsed.reseatRequest || parsed.repairRequest ||
       parsed.noRepair || parsed.keepPeers || parsed.onlyMe || parsed.ordinal !== undefined || parsed.referSide ||
       parsed.useLast || parsed.anotherSide || parsed.justLikeThat || parsed.explicitEdit || parsed.rememberRequest ||
@@ -1995,28 +2000,11 @@ export class SeatGuideAgent {
       if (result.ok) actions.push('follow_up')
       return { ok: result.ok, reason: result.ok ? undefined : 'FOLLOW_UP_FAILED', message: result.message }
     }
-    if (parsed.powerConsent) {
-      this.sessionPowerPositionConsent = true
-      const pending = this.pendingPowerText
-      this.questionState = null
-      this.pendingPowerPatch = null
-      this.pendingPowerText = null
-      if (pending) {
-        const result = this.applyPreferenceSuggestion({
-          ...(pending.groupSize !== undefined ? { groupSize: pending.groupSize } : {}),
-          ...(pending.seatedCount !== undefined ? { seatedCount: pending.seatedCount } : {}),
-          ...(pending.gap !== undefined ? { gap: pending.gap } : {}),
-          ...(pending.reseatCount !== undefined ? { reseatCount: pending.reseatCount } : {}),
-          patch: { ...pending.patch },
-          ...(pending.power ? { power: pending.power } : {}),
-          clarification: null,
-        }, now)
-        if (!result.ok) return result
-        this.recordDecision('DECISION', '已同意', '同意先按图上靠近插座的位置找，到场再确认', this.powerNoteText(), 'adopted', now)
-        return { ok: true, message: '已按图上参考位置继续，实际可用性到场确认' }
+    if (parsed.powerConsent !== undefined) {
+      if (this.questionState?.kind !== 'ask_power') {
+        return { ok: false, reason: 'NO_QUESTION', message: '当前没有待确认的充电需求' }
       }
-      if (this.board) this.recompute('config', now)
-      return { ok: true }
+      return this.answerQuestion(parsed.powerConsent ? 'allow_power_position' : 'wait', this.revision, now)
     }
     if (parsed.rememberRequest) {
       const parsedForMemory = this.parsedForMemoryRequest(parsed)
@@ -2035,6 +2023,9 @@ export class SeatGuideAgent {
       return this.applyWhatIfParsed(parsed, text, now)
     }
     if (parsed.powerConsentNeeded && !this.sessionPowerPositionConsent) {
+      // 新要求尚未确认。撤下旧候选、试算和序号，保留已经采用的记录与独立的报修草稿。
+      this.revision += 1
+      this.clearPlans()
       this.pendingPowerPatch = this.powerPatchOf(parsed) ?? null
       this.pendingPowerText = parsed
       this.questionState = {
@@ -2415,6 +2406,9 @@ export class SeatGuideAgent {
   }
 
   applyWhatIf(adoptPlan = false, now = this.now()): GuideActionResult {
+    if (this.questionState?.kind === 'ask_power') {
+      return { ok: false, reason: 'POWER_CONSENT_REQUIRED', message: '请先确认是否按图上插座位置找座' }
+    }
     const preview = this.whatIf
     if (!preview) return { ok: false, reason: 'NO_PREVIEW', message: '当前没有试算预览' }
     if (!this.board) return { ok: false, reason: 'NO_DATA', message: '当前没有有效座位数据' }
@@ -3002,6 +2996,15 @@ export class SeatGuideAgent {
     this.recordDecision('RESULT', '结果待核实', '上报请求超时或回执未确认', '保留原键，可先查本人记录再决定重试', 'sent_unverified', now)
   }
 
+  private cancelPowerQuestion(): boolean {
+    this.sessionPowerPositionConsent = false
+    if (this.questionState?.kind !== 'ask_power') return false
+    this.questionState = null
+    this.pendingPowerPatch = null
+    this.pendingPowerText = null
+    return true
+  }
+
   updatePreferences(patch: GuidePreferencePatch, now = this.now()): GuideActionResult {
     if (patch.region !== undefined && !isRegionPreference(patch.region)) {
       return { ok: false, reason: 'INVALID_REGION', message: '无效的区域偏好' }
@@ -3019,6 +3022,7 @@ export class SeatGuideAgent {
       return { ok: false, reason: 'POWER_COUNT_EXCEEDS_NEED', message: this.lastActionError }
     }
     const nextPowerMode = patch.powerMode ?? (countPatch === 0 ? 'off' : this.power.mode)
+    if (patch.powerMode === 'off' || countPatch === 0) this.cancelPowerQuestion()
     const nextPowerRequested = patch.powerMode === 'off' ? 0 : countPatch ?? (patch.powerAssignment === 'ALL' ? this.needCount() : this.power.requested)
     const changed = patch.region !== undefined || patch.regionLevel !== undefined || patch.neighborBothEmpty !== undefined ||
       patch.neighborLevel !== undefined || patch.goalPriority !== undefined || patch.allowSplit !== undefined ||
@@ -3391,6 +3395,9 @@ export class SeatGuideAgent {
       this.lastActionError = '当前观测已超过 90 秒有效期或缺少有效采集时间，已撤回方案，请等待新的有效快照'
       return { ok: false, reason: 'STALE_DATA', message: this.lastActionError }
     }
+    if (this.questionState?.kind === 'ask_power') {
+      return { ok: false, reason: 'POWER_CONSENT_REQUIRED', message: '请先确认是否按图上插座位置找座' }
+    }
     if ((role === 'A' || role === 'B') && this.state !== 'COMPARING') {
       return { ok: false, reason: 'NO_PLAN', message: '当前不在方案比较阶段' }
     }
@@ -3553,7 +3560,6 @@ export class SeatGuideAgent {
       return { ok: true }
     }
     if (optionId === 'allow_power_position') {
-      this.sessionPowerPositionConsent = true
       const pending = this.pendingPowerText
       this.questionState = null
       this.pendingPowerPatch = null
@@ -3575,8 +3581,9 @@ export class SeatGuideAgent {
         this.recompute('config', now)
       }
       if (result.ok) {
+        this.sessionPowerPositionConsent = true
         this.record('ACT', '同意先按图上位置找', '按靠近插座参考位置的条件继续；到场确认插孔是否可用。', 'neutral', now)
-        this.recordDecision('DECISION', '已同意', '先按图上靠近插座的位置找', '缺少实时插孔/通电数据，到场确认', 'adopted', now)
+        this.recordDecision('DECISION', '已同意', '先按图上靠近插座的位置找', this.powerNoteText(), 'adopted', now)
       }
       return result
     }
@@ -3675,6 +3682,7 @@ export class SeatGuideAgent {
   }
 
   private planWindow(): { primary: GuidePlanView | null; backup: GuidePlanView | null; comparison: GuideComparisonView | null } {
+    if (this.questionState?.kind === 'ask_power') return { primary: null, backup: null, comparison: null }
     if (this.state === 'COMPARING' && this.planA && this.planB) {
       const compareKind = (this.questionState as { compareKind?: GuideComparisonView['kind'] } | null)?.compareKind ?? 'region_vs_neighbor'
       const comparison: GuideComparisonView = {
