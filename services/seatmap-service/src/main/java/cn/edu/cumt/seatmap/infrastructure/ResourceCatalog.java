@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DataRetrievalFailureException;
 
 import java.time.Duration;
@@ -25,6 +26,10 @@ import java.util.UUID;
 public final class ResourceCatalog implements Catalog, AgentSeatTools.Catalog {
     private record Location(Room room, String buildingId, boolean closed) {}
     private static final Location UNKNOWN = new Location(new Room(null, null, null), null, false);
+    // 只缓存变更序号，不缓存放行结论。淘汰一个序号最多多触发一次 IF-A-02 复核。
+    private final Cache<RoomSlot, Long> revisions = Caffeine.newBuilder()
+            .maximumSize(8192).expireAfterAccess(Duration.ofMinutes(5)).build();
+    private final java.util.concurrent.atomic.AtomicLong sequence = new java.util.concurrent.atomic.AtomicLong();
     private final ResourceEligibilityClient resource;
     private final Cache<String, PublishedLayout> layouts;
     private final Cache<RoomSlot, Location> rooms;
@@ -59,6 +64,31 @@ public final class ResourceCatalog implements Catalog, AgentSeatTools.Catalog {
         return new AgentSeatTools.Resources(info, false, Optional.ofNullable(layout));
     }
 
+    public long eligibilityRevision(RoomSlot slot) {
+        return revisions.get(slot, ignored -> sequence.incrementAndGet());
+    }
+
+    public void eligibilityChanged(EventJsonParser.EligibilityChange change) {
+        // 先按已知楼栋筛选。若缺失楼栋或节次来自 A 的 periodPair，宁可多一次复核，也不猜映射。
+        var affected = new java.util.HashSet<RoomSlot>();
+        affected.addAll(rooms.asMap().keySet());
+        affected.addAll(revisions.asMap().keySet());
+        affected.removeIf(slot -> !matches(change, slot, rooms.getIfPresent(slot)));
+        rooms.invalidateAll(affected);
+        revisions.invalidateAll(affected);
+    }
+
+    private static boolean matches(EventJsonParser.EligibilityChange change, RoomSlot room, Location known) {
+        return switch (change.type()) {
+            case "ROOM" -> room.roomId().equals(change.room());
+            case "BUILDING" -> known == null || known.buildingId() == null || known.buildingId().isBlank()
+                    || known.buildingId().equals(change.building());
+            case "NOTICE", "SOURCE" -> room.date().equals(change.day())
+                    && (!change.slot().matches("S[0-9]+") || room.slot().equals(change.slot()));
+            default -> true;
+        };
+    }
+
     public void invalidate(String roomId) {
         if (roomId == null || roomId.isBlank()) {
             return;
@@ -88,7 +118,12 @@ public final class ResourceCatalog implements Catalog, AgentSeatTools.Catalog {
                 positions.add(new Position(seat.path("posId").textValue(), integer(seat, "row"),
                         integer(seat, "col"), seat.get("x").decimalValue(), seat.get("y").decimalValue()));
             }
-            return new PublishedLayout(roomId, actual, integer(data, "capacity"), integer(data, "gridRows"),
+            int capacity = integer(data, "capacity");
+            // 当前详情的布局清单不完整，拒绝切版。指定版本回查沿用原有的依赖失败语义。
+            if (version == null && positions.size() != capacity) {
+                throw new DataIntegrityViolationException("当前布局的座位数与容量不一致");
+            }
+            return new PublishedLayout(roomId, actual, capacity, integer(data, "gridRows"),
                     integer(data, "gridCols"), OffsetDateTime.parse(data.get("publishedAt").textValue()).toInstant(),
                     positions);
         } catch (IllegalArgumentException | ArithmeticException | DateTimeParseException malformed) {

@@ -41,7 +41,7 @@ public final class EventJsonParser {
     private static final Set<String> RESTRICTION_REQUIRED = Set.of("roomId", "posId", "layoutVersion", "restricted",
             "reason", "ticketNo", "snapshotVersion");
 
-    public ProjectionEvent parse(String message) {
+    private static JsonNode envelope(String message) {
         if (message == null || message.isBlank()) {
             throw new InvalidProjectionEventException("事件为空");
         }
@@ -54,6 +54,63 @@ public final class EventJsonParser {
         if (root == null || !root.isObject() || !ENVELOPE.equals(fieldNames(root))) {
             throw new InvalidProjectionEventException("事件信封字段无效");
         }
+        return root;
+    }
+
+    private static final Set<String> ELIGIBILITY = Set.of("scopeKey", "scopeType", "buildingId", "roomId",
+            "date", "slot", "scope", "version", "effectiveAt", "reason", "ruleVersion");
+
+    /** 资格失效通知不携带座位观测，不进入投影事件存储。 */
+    public record EligibilityChange(UUID eventId, String type, String room, String building,
+                                    java.time.LocalDate day, String slot) {}
+
+    public EligibilityChange eligibilityChange(String key, String message) {
+        var root = envelope(message);
+        UUID id = uuid(root.get("eventId"));
+        uuid(root.get("traceId"));
+        instant(root.get("occurredAt"));
+        requireInt(root.get("schemaVersion"), 1, 1);
+        require("room.eligibility.changed".equals(text(root.get("eventType"), 64, "eventType"))
+                && "A".equals(text(root.get("sourceModule"), 1, "sourceModule")), "资格通知类型或来源无效");
+        var data = root.get("payload");
+        require(data.isObject() && ELIGIBILITY.containsAll(fieldNames(data)), "资格通知字段无效");
+        String scopeKey = text(data.get("scopeKey"), 256, "scopeKey");
+        require(scopeKey.equals(key) && scopeKey.equals(text(root.get("aggregateKey"), 256, "aggregateKey")),
+                "资格通知分区键不匹配");
+        require(positiveLong(data.get("version")) == positiveLong(root.get("aggregateVersion")), "资格通知版本不匹配");
+        instant(data.get("effectiveAt"));
+        text(data.get("reason"), 256, "reason");
+        String type = text(data.get("scopeType"), 16, "scopeType");
+        String room = optional(data, "roomId", 64);
+        String building = optional(data, "buildingId", 64);
+        String slot = optional(data, "slot", 64);
+        String scope = optional(data, "scope", 256);
+        String rule = optional(data, "ruleVersion", 24);
+        java.time.LocalDate day = null;
+        if (data.has("date")) {
+            try {
+                day = java.time.LocalDate.parse(text(data.get("date"), 10, "date"));
+            } catch (DateTimeParseException invalid) {
+                throw new InvalidProjectionEventException("资格日期无效");
+            }
+        }
+        boolean valid = switch (type) {
+            case "ROOM" -> room != null;
+            case "BUILDING" -> building != null;
+            case "NOTICE", "SOURCE" -> day != null && slot != null && scope != null;
+            case "RULE" -> rule != null;
+            default -> false;
+        };
+        require(valid, "资格变更缺少必要的范围字段");
+        return new EligibilityChange(id, type, room, building, day, slot);
+    }
+
+    private static String optional(JsonNode data, String name, int max) {
+        return data.has(name) ? text(data.get(name), max, name) : null;
+    }
+
+    public ProjectionEvent parse(String message) {
+        JsonNode root = envelope(message);
         UUID eventId = uuid(root.get("eventId"));
         String eventType = text(root.get("eventType"), 64, "eventType");
         requireInt(root.get("schemaVersion"), 1, 1);

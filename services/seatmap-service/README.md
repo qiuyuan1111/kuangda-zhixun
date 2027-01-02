@@ -55,7 +55,7 @@
   - 读：复用现有 `IF-D-01` 快照与 `IF-D-02` SSE（`state/invalid/restriction/closed/layout`）、`D-API-05` 签发上下文；
   - 写：学生在 `RepairSheet` 核对草稿后点击“确认并上报”，才调用 `POST /api/v1/governance/feedbacks`（严格 `{ctx,type,description}`，独立建单幂等键）；进度读取 `GET /api/v1/governance/feedbacks/mine`；
   - “手动反馈此座位”保留原有 IF-D-04 跳转 E 反馈页行为；新报修流程的 `ctx` 仅保存在应用私有请求内存中，不进入 URL、`localStorage/sessionStorage`、日志或页面 DOM；
-  - 选座和整理草稿仅读取页面快照与本地偏好，不签发上下文、不建单、不锁座；长期记忆仅保存区域偏好、开关与接受/拒绝次数，不保存报修内容、避开标记或身份信息。
+  - 选座和整理草稿仅读取页面快照与本地偏好，不签发上下文、不建单、不锁座；学生确认后才保存偏好。C 学生会话有效且浏览器支持安全存储分区时，使用内部账号 ID 的摘要区分本机记录，仅保存区域、邻座、靠电与方案优先级等白名单偏好。记录不会跨设备同步，摘要不等于加密。访客或存储不可用时仅限当前页面。退出、换号或到期后撤下助手，可在退出前使用“清除记忆”删除本账号偏好。
 - **行为要点**：
   - `AG-01/02/03`：基于 B204 v1/v2 几何模板校验整图坐标后规划；未知版本/坐标不符安全停用自动选座，保留普通座位图与反馈；90 秒看门狗、断线/换版/闭室撤回与重挂起；
   - `AG-04`：覆盖损坏/设施/图上与现场不符、否定、含糊仅追问一次、多故障/矛盾、仅换座/不上报、同行保留诉求；草稿仅取已表达事实并脱敏手机号/学号，1～500 字，手动修改优先且迟到识别结果不得覆盖；
@@ -79,11 +79,15 @@
 
 UI-21 座位分布标题旁保留“智选同行 / 选座助手”按钮。学生首次点击时创建 [GuideAgentDrawer.vue](../../frontend/src/modules/d/views/GuideAgentDrawer.vue) 并读取最新快照。收起后保留同页任务，撤下地图推荐和插座图层。刷新或切换教室、时段后默认收起。
 
-- **V3 选座与协商（`frontend/src/modules/d/agent/v3/`）**：默认 1 人、支持 `1..N` 人与到场缺口补位（`k = g - s`）、DP `O(nk)` 分段求解、单人区域/邻座取舍 A/B 对比、可信模板与团队 10 间布局普通坐标地图降级（不按像素距离猜邻座，重复键/坐标或非法坐标仍拒绝）、`SEATED` 落座态持续跟踪快照与换座 90 秒时效校验、修改硬性偏好撤回不合规旧方案、等待指纹防重复追问，以及默认关闭的本地偏好记忆。
+- **V3 选座与协商（`frontend/src/modules/d/agent/v3/`）**：默认 1 人、支持 `1..N` 人与到场缺口补位（`k = g - s`）、DP `O(nk)` 分段求解、单人区域/邻座取舍 A/B 对比、B204 完整坐标核对及其余 9 间普通坐标地图降级（不按像素距离猜邻座，重复键/坐标或非法坐标仍拒绝）、`SEATED` 落座态持续跟踪快照与换座 90 秒时效校验、修改硬性偏好撤回不合规旧方案、等待指纹防重复追问，以及默认关闭的本地偏好记忆。
 - **可选大模型增强前端（`modelApi.ts`、`modelPreference.ts`）**：支持 `/api/local/model/{status,test,parse}` 状态检测、测试连接、会话内开关、选座偏好待核对预览（含 `groupSize/seatedCount/gap/reseatCount`）与报修草稿整理；超时、结构异常或迟到结果自动回退本地规则。团队 Java 后端（`seatmap-service`）暂未提供 `/api/local/model/*` 接口，会话内检测到 404/403/405 后自动缓存为“本地规则”并避免重复探测，不阻塞选座与报修。
 - **移动端适配与本地检查**：手机视口（390×844、375×812）点击“定位”时收起为底部精简条并按可见区滚动定位，展开恢复完整面板，关闭即清除地图叠加。基于最新 `develop` 与 `frontend/` 源码运行 `npm run typecheck`、`npm run test -- --run` 与 `npm run build` 验证通过；真实 Java D/E 全链路、真实外部大模型在线调用、实体手机与压测仍未执行。
 
 ### V4.1 学生端选座、试算与现场反馈
+
+B2-B204 的学生助手优先使用团队展示布局 L08（v1，9×16，共 110 席），第 8、9 排的侧区座位在第 1–4 列。旧演示布局同为 v1，侧区在第 13–16 列。助手按全图归一化坐标唯一匹配，混合布局、歧义或陌生坐标仅作普通地图。重连后换图会清除旧图的避开项、换座和报修提案。管理员回放和原实验模板保持独立。
+
+更新展示模板时，依据 `deploy/local/layouts.json` 中的行、列、x、y 重新生成 D 端几何数据，不携带内部位置编号。运行 `npm test -- --run b204-showcase`，核对 B 的 `services/monitor-service/remote/bindings.json` L08、乱序快照、两种布局与坐标反例。A 仍提供实际布局和资格，B 的绑定表不表示现场插座状态。
 
 1. 打开助手，输入选座需求或点击快捷需求。“调整条件”提供人数、进度、区域、邻座、插座和分排选项。有可靠布局时，点方案卡可以在地图上定位。未校准布局只按区域引导。
 2. 当四人希望靠右、右侧只能分两排而另一侧可以同排坐下时，助手在同一份快照上比较两个方案。点“先看”或“试算 2 人”保留原任务。选择跨区方案要单独确认。采用后不锁座，数据失效时撤回引导。
@@ -91,6 +95,10 @@ UI-21 座位分布标题旁保留“智选同行 / 选座助手”按钮。学�
 4. 换座和设施报修分别确认。报修草稿保留原座与设施方向，换座不改绑。确认上报前不签发反馈上下文、不创建工单。“这次为什么这样选”可核对当前条件、试算、选择与反馈结果。
 
 前端复测可在 `frontend/` 运行 `npm run typecheck`、`npm test -- --run`、`npm run build`。本次沿用已有 D/E 接口，不增加后端路由或数据库迁移。
+
+### 可选的文本解析适配器
+
+如需模型增强，可在已授权的学生网关同机运行 [tools/model-gateway](tools/model-gateway/README.md)。该工具只监听回环地址，复用现有前端的三条本地模型路径，不增加 Java 业务路由或数据库表。未配置时可直接运行本地规则。执行 `node tools/model-gateway/scripts/check-model.mjs` 可离线检验协议。真实模型调用须手动启用。
 
 ## 服务启动与运行配置
 
@@ -145,6 +153,9 @@ UI-21 座位分布标题旁保留“智选同行 / 选座助手”按钮。学�
 - 每次成功请求生成独立的 `X-Page-Id` 和随机 `seatKey`。Redis 原子保存整页映射，`seatmap.page-ttl` 默认 `PT10M`，不超过时段剩余时间。解析前须重新确认身份、资格及当前布局版本。旧版键不能在新版解析，旧映射由 TTL 清理。两个缓存默认时长均为本模块可调参数，待联调确认。
 
 ### 事件消费与投影刷新
+
+- `EligibilityEventConsumer` 消费 IF-A-05 的 `campus.room.eligibility.changed.v1`，组为 `campus-d-room_eligibility_changed-v1`。逐项核对五类范围及分区键。通知使匹配的 IF-A-01 台账缓存失效，后续详情或助手按需回查。资格始终由 IF-A-02 判定。活跃 SSE 在下一轮轮询提前复核，丢消息、未来生效和未消费到事件的其他实例继续依靠周期复核。楼栋未知时扩大复核范围，A 发送节次对而非单节代码时按教学日复核。
+- 生产部署如需接入共享集群，在正式切换前单独选择 Spring Profile `shared-kafka`。注入经核对的 `KAFKA_BOOTSTRAP_SERVERS`、只读挂载的 `KAFKA_SSL_TRUSTSTORE_LOCATION`（PEM）和由密钥服务提供的 `KAFKA_SASL_JAAS_CONFIG`。消费与 DLT 生产均使用 SASL_SSL、SCRAM-SHA-256 和主机名验证。该 Profile 默认停止监听。核对五个 Topic、D 各消费组、DLT 权限、证书名称与上游回查后，才在指定的联调进程显式设置 `SEATMAP_KAFKA_LISTENER_AUTO_STARTUP=true`。不能把隔离测试实例加入共享消费组。
 
 - `SeatMapEventConsumer` 订阅 `campus.seat.state.published.v1`、`campus.monitor.invalid.v1`、`campus.layout.changed.v1`、`campus.restriction.changed.v1`，使用 D 消费组。`EventJsonParser` 按 `contracts/asyncapi/` 严格校验信封与载荷，拒绝未知字段、错版、越界和非法时间（如 `publishTime < captureTime`、`recoveredAt < signal.occurredAt`、`lastValidCaptureTime > signal.occurredAt`），不记录原始载荷。所有标识字符串拒绝空白字符：schema 仅约束 `minLength=1`，这里对齐冻结迁移 `TRIM(...) > 0` 的数据库约束，避免空白标识进入事务后触发 MySQL CHECK（待组长确认收紧口径）。
 - 消费结果分三类：已应用/重复/乱序/旧版帧/旧版 `layout.changed`/旧版 `restriction.changed` 正常确认；依赖不可用、布局缺失及 `layout.changed`/`restriction.changed` 回查范围不符或水位落后等版本未就绪抛可重试异常；解析失败、`REPLAY` 实时帧（按其来源规则属预期拒收）、冲突与业务拒绝不重试。`SeatMapKafkaConfiguration` 配置 `DefaultErrorHandler`（500ms 间隔、最多 2 次重试），调用 `DeadLetterPublishingRecoverer` 把仍失败或不可重试事件投递到 `topics.csv` 约定的 `<topic>.dlt.<module>`（`seatmap.kafka.dlt-module` 默认 `d`，仅接受小写字母/数字/连字符）。消费端日志只输出事件元数据。

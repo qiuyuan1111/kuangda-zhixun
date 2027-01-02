@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.http.MediaType;
 
@@ -56,6 +57,21 @@ class ResourceEligibilityClientTest {
     @AfterEach
     void stop() {
         server.stop(0);
+    }
+
+    @Test
+    void incompleteCurrentLayoutIsAConflictButVersionedLookupStillFailsAsAnUpstreamError() {
+        reply(200, """
+                {"code":0,"message":"ok","traceId":"550e8400-e29b-41d4-a716-446655440003","data":{
+                  "roomId":"B2-A302","layoutVersion":7,"capacity":2,"gridRows":1,"gridCols":2,
+                  "publishedAt":"2026-12-05T09:00:00+08:00",
+                  "seats":[{"posId":"P1","row":1,"col":1,"x":1,"y":2}]}}
+                """);
+        var catalog = new ResourceCatalog(client, Duration.ofSeconds(2));
+        assertThatThrownBy(() -> catalog.fetch("B2-A302", null, TRACE))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> catalog.fetch("B2-A302", 7L, TRACE))
+                .isInstanceOf(DataRetrievalFailureException.class);
     }
 
     @Test
@@ -193,6 +209,31 @@ class ResourceEligibilityClientTest {
         } finally {
             release.countDown();
         }
+    }
+
+    @Test
+    void buildingNotificationInvalidatesOnlyMatchingCachedLocations() {
+        reply(200, OPEN);
+        var eligible = client.lookup(SLOT, TRACE).orElseThrow();
+        server.removeContext("/");
+        reply(200, """
+                {"code":0,"message":"ok","traceId":"550e8400-e29b-41d4-a716-446655440003","data":{
+                  "page":1,"total":1,"pageSize":100,"snapshotVersion":"V1","items":[
+                  {"roomId":"B2-A302","buildingId":"B2","buildingName":"B2","floor":3,
+                   "roomNo":"A302","temporarilyClosed":true}]}}
+                """);
+        var catalog = new ResourceCatalog(client, Duration.ofMinutes(1));
+        assertThat(catalog.lookup(eligible, TRACE).closed()).isTrue();
+        long rev = catalog.eligibilityRevision(SLOT);
+        request = null;
+        catalog.eligibilityChanged(new EventJsonParser.EligibilityChange(TRACE, "BUILDING", null, "B1", null, null));
+        assertThat(catalog.eligibilityRevision(SLOT)).isEqualTo(rev);
+        assertThat(catalog.lookup(eligible, TRACE).closed()).isTrue();
+        assertThat(request).isNull();
+        catalog.eligibilityChanged(new EventJsonParser.EligibilityChange(TRACE, "BUILDING", null, "B2", null, null));
+        assertThat(catalog.eligibilityRevision(SLOT)).isNotEqualTo(rev);
+        assertThat(catalog.lookup(eligible, TRACE).closed()).isTrue();
+        assertThat(request).startsWith("GET /api/v1/resource/rooms?");
     }
 
     private void reply(int status, String json) {

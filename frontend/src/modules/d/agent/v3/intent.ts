@@ -36,7 +36,9 @@ const SIDE_LEFT = /左边|左侧|左端|靠左|左面|左方/
 const SIDE_RIGHT = /右边|右侧|右端|靠右|右面|右方/
 const POWER_FAULT = /(?:插座|插口|电源).{0,10}(?:坏|不通电|不通|没电|没反应|无反应|松|脱落|故障|不能用|断电|损坏)|(?:插座|插口|电源).{0,4}(?:松了|坏了|没电了)/
 const DEVICE_LOW = /(?:电脑|手机|平板|设备).{0,4}(?:快)?没电|电量(?:快)?(?:没了|不足|低)|快没电了|没电了/
-const POWER_CONSENT_QUERY = /一定要.{0,6}(?:能)?充上?电|必须.{0,6}(?:能)?充电|必须能充|还有空插孔吗|有没有空插孔|还能充电吗|能充上电吗/
+const POWER_CONSENT_QUERY = /(?:一定要?|必须|保证|确保).{0,6}(?:能充上?电|充上?电|有电|有空插[孔座])|必须能充|(?:还有|有没有)空的?插[孔座]|(?<!没)有空的?插[孔座]吗|(?:能不能|可不可以)充上?电|(?:可以|还能|能)充上?电吗|插座.{0,4}(?:通电吗|有电吗|空着吗)/
+const POSITION_REPLY = /^(?:(?:可以|同意|好的?)[，,]?)?(?:先)?按(?:图上|地图上)(?:靠近?)?(?:插座|电源)?(?:的)?位置(?:找座?|选座?)?(?:[，,]?到场再确认)?[。！!]*$/
+const POSITION_REFUSAL = /^(?:我)?(?:暂不|不同意|不要|不想|不可以|先不|不)(?:先)?按(?:图上|地图上)?(?:插座|电源)?的?位置(?:找座?|选座?)?[。！!]*$/
 const NO_POWER_REQUEST = /取消(?:靠近?)?(?:充电|插座|电源)|(?:这次|本次|现在)?(?:不用|不需要|不想|别|不再)(?:再)?(?:靠近?|考虑|找|用)?(?:插座|电源|充电)|不考虑(?:充电|插座|电源)|不用充电了/
 const NO_REPAIR_PATTERN = /不用报修|别报修|不要报修|不用上报|别上报|不要上报|暂不上报|先不上报|不报修|不反馈|不用反馈|插座没问题|插座没坏|没有坏|不用修|不需要修/
 const REPAIR_WORD = /报修|上报|检修|维修|工单/
@@ -141,10 +143,11 @@ export function parsePreferenceText(rawText: string): ParsedPreferenceText {
     return { ...extras, matched: true, rest: text, patch: {} }
   }
 
-  const powerConsent = /(?:可以先?|可以按|按)图?上.{0,8}(?:靠近?|插座|电源)?的位置(?:找|选)?|同意按(?:图上)?位置|到场(?:再|后)确认|先按(?:图上)?(?:靠近?)?插座/.test(text) && !/吗[？?]?$/.test(text)
-  if (powerConsent) {
-    mark('powerConsent', true)
-    mark('power', { mode: 'soft' as PowerMode })
+  // 只识别完整答复，避免把否定或疑问句中的“同意”当作授权。
+  const reply = text.replace(/\s+/g, '')
+  if (POSITION_REFUSAL.test(reply)) return { patch: {}, matched: true, rest: text, powerConsent: false }
+  if (POSITION_REPLY.test(reply) || /^(?:同意按位置找?|到场再确认)[。！!]*$/.test(reply)) {
+    return { patch: {}, matched: true, rest: text, powerConsent: true }
   }
   const anotherSide = /另一头|另一端|另一边|换到另一|换去另一|去另一|换个方向|换一边/.test(text) && !/吗[？?]?$/.test(text)
   if (anotherSide) mark('anotherSide', true)
@@ -265,7 +268,7 @@ export function parsePreferenceText(rawText: string): ParsedPreferenceText {
   const hasExtras = Boolean(
     power || powerConsentNeeded || powerFault || correction || revertPreview || undoPreference || reseatRequest || repairRequest ||
     noRepair || keepPeers || onlyMe || ordinalMatch || anotherSide || useLast || justLikeThat || referSide ||
-    powerUserAll || powerSpecified !== undefined || explicitEdit || rememberRequest || powerConsent || reseatNegated,
+    powerUserAll || powerSpecified !== undefined || explicitEdit || rememberRequest || reseatNegated,
   )
   const matched = hasNumbers || Object.keys(patch).length > 0 || clauseResult.matched || hasExtras
   if (!matched) return { patch: {}, matched: false, rest: text }
@@ -279,7 +282,6 @@ export function parsePreferenceText(rawText: string): ParsedPreferenceText {
     ...(clarification ? { clarification } : {}),
     ...(power ? { power } : {}),
     ...(powerConsentNeeded ? { powerConsentNeeded: true } : {}),
-    ...(powerConsent ? { powerConsent: true } : {}),
     ...(powerFault ? { powerFault: true } : {}),
     ...(faultSide ? { faultSide } : {}),
     ...(correction ? { correction } : {}),
@@ -371,10 +373,10 @@ function parseClauses(text: string, ctx: ClauseContext): {
       }
     }
 
-    const powerQuery = POWER_CONSENT_QUERY.test(clause)
+    const powerQuery = !noPower && POWER_CONSENT_QUERY.test(clause)
     if (powerQuery) {
       powerConsentNeeded = true
-      powerMode = /必须|一定/.test(clause) ? 'hard' : 'soft'
+      powerMode = /必须|一定|确保|保证/.test(clause) ? 'hard' : 'soft'
       if (!powerAssignment) powerAssignment = 'ME'
       if (!powerCount) powerCount = 1
       if (side && clauseHasPowerWord) powerSide = side
