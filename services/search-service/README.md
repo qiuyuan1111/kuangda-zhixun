@@ -45,14 +45,14 @@
 - 讯飞适配器（`campus.search.asr.provider=iflytek`，`IflytekAsrAdapter`）：`base-url` 默认 `wss://iat-api.xfyun.cn/v2/iat`，`app-id/api-key/api-secret` 仅由环境变量注入；仅接受 16 kHz 单声道 16-bit PCM WAV（其余位深/声道/采样率按 40001 拒绝）。连接等待下限 1500 ms，转写整体 deadline 取 `max(2000, request-timeout-ms, min(20000, durationMs + 3000))` ms；每帧发送按剩余 deadline 等待，超时、连接失败、协议错误、非零错误码及提前关闭（未收到 `data.status=2`，即使已有部分文本）均映射为 50301，不返回部分文本。讯飞 IAT 结果不返回置信度，当前 `confidence` 使用保守默认值 `0.90`（与 `confidence-warning-threshold=0.60` 的关系待设计确认）。当前真实讯飞 TEST 环境联调未执行，仅通过本地 WebSocket 桩验证鉴权 URL/签名、请求帧与关闭/超时分支。
 - 幂等与审计：键为 `operatorId|Idempotency-Key`，摘要为音频字节 SHA-256；同键同音频重放原结果不重复调用 ASR，同键不同音频返回 40901；结果缓存复用有界 TTL 缓存 `ProjectionCacheFactory/TtlCache`（`campus.search.asr.idempotency-ttl-seconds` 默认 600 s，`campus.search.asr.idempotency-max-entries` 默认 1024，超限时清理过期条目/整体淘汰保证内存有界；当前为进程内单实例缓存，持久化与多实例一致性方案待组长确认）。音频与转写文本不落库、不写日志原文，仅记录 traceId、时长、置信度与结果码。
 - 语义解析熔断（IF-C-02 / C-13 / TASK-71319794）：连续 LLM 超时/不可用达到 `campus.search.agent.parse-circuit-failure-threshold`（默认 3）后打开熔断，在 `parse-circuit-open-ms`（默认 30000 ms）冷却窗口内直接快速回退原失败原因；冷却结束后仅放行一个半开探测，成功关闭熔断，失败（超时/不可用/普通解析异常/解析线程池拒绝提交）重新打开冷却窗口并保证归还探测槽位。普通解析异常不触发熔断；每次打开/关闭推进代次并随放行凭证校验，熔断前已在途的旧请求成功/失败回调不会提前关闭熔断或延长冷却窗口。
-- DeepSeek 槽位解析（`campus.search.agent.provider=deepseek`，`DeepSeekIntentParser`）：OpenAI 兼容 `/chat/completions`，`base-url/api-key/model` 仅由环境变量注入；模型只输出 JSON 槽位，楼栋按上下文枚举校验；模型标记为歧义的槽位先清空再判定 `tide`，并与 deterministic 共用关键词（潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前）及有效潮汐槽位兜底；非 JSON 或上游异常统一抛 `IntentParserUnavailableException`（50301 来源，计入熔断失败）。
+- OpenAI 兼容槽位解析（`campus.search.agent.provider=deepseek|hy4`，`OpenAiCompatibleIntentParser`）：OpenAI 兼容 `/chat/completions`，`base-url/api-key/model/reasoning-effort` 仅由环境变量注入；Hy4.1 flash 通过本机 WorkBuddy 反向代理接入时配置 `provider=hy4`、`model=hy4.1-flash`、`reasoning-effort=none`（关闭思考，避免思考内容占满 `max_tokens` 且超出 3 秒硬超时）。模型只输出 JSON 槽位，楼栋按上下文枚举校验；模型标记为歧义的槽位先清空再判定 `tide`，并与 deterministic 共用关键词（潮汐/就近/附近/离我近/离我最近/最近的教学楼/到达前）及有效潮汐槽位兜底；非 JSON 或上游异常统一抛 `IntentParserUnavailableException`（50301 来源，计入熔断失败）。
 
 ## 统一业务 Agent 只读工具（C-13 扩展）
 
 - 意图范围：`AgentIntent` 区分普通寻座 `SEARCH` 与四类只读信息查询：`OPEN_RULE`（开放规则/作息时间）、`ROOM_INFO`（教学楼/楼栋与教室清单）、`ROOM_STATUS`（单间教室实时状态），普通寻座语义保持不变；非 `SEARCH` 意图不会进入潮汐分支，也不会触发缺槽追问。
 - 只读工具白名单：`AgentReadOnlyToolRegistry` 仅注册 `room_search`、`nearby_tide`、`building_dir`、`opening_rule`、`room_eligible`、`room_status`、`restriction` 七项只读工具；工具名由服务端按解析意图选择，模型只解析槽位，不能指定工具名、参数类型不符或未注册工具统一 40301 拒绝且零上游调用。
 - 安全与回复：`AgentSafetyPolicy` 在解析前拦截写意图、提示注入、越权/管理员指令、SQL/命令执行及报告/工单/公告/名单等导出写入类请求；`AgentReplyTemplates` 只把只读工具返回值渲染为自然语言，空数据/过期/限制快照不可用时不折算为 0、不编造数值；上游不可用时以既有 `fallback` 事件降级并写审计，不改变冻结 SSE 事件类型。
-- 解析器：`DeterministicIntentParser` 与 `DeepSeekIntentParser` 同步支持四类意图及房间号抽取；DeepSeek 提示词约束非 `SEARCH` 时 `tide=false`，模型缺失/非法意图回落 `SEARCH`。
+- 解析器：`DeterministicIntentParser` 与 `OpenAiCompatibleIntentParser` 同步支持四类意图及房间号抽取；OpenAI 兼容提示词约束非 `SEARCH` 时 `tide=false`，模型缺失/非法意图回落 `SEARCH`。
 
 ## 楼栋地理配置与离线耗时矩阵（C-08 / FR-C-011）
 

@@ -188,6 +188,7 @@ class LauncherTests(unittest.TestCase):
             "ASR_API_SECRET": "asr-secret",
             "AGENT_PROVIDER": "deepseek",
             "AGENT_MODEL": "deepseek-chat",
+            "AGENT_REASONING_EFFORT": "none",
             "LLM_BASE_URL": "https://api.deepseek.com",
             "LLM_API_KEY": "llm-key",
             "UNRELATED": "no",
@@ -199,6 +200,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(env_c.get("ASR_API_SECRET"), "asr-secret")
             self.assertEqual(env_c.get("AGENT_PROVIDER"), "deepseek")
             self.assertEqual(env_c.get("AGENT_MODEL"), "deepseek-chat")
+            self.assertEqual(env_c.get("AGENT_REASONING_EFFORT"), "none")
             self.assertEqual(env_c.get("LLM_BASE_URL"), "https://api.deepseek.com")
             self.assertEqual(env_c.get("LLM_API_KEY"), "llm-key")
             self.assertNotIn("UNRELATED", env_c)

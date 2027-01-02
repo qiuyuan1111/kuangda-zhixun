@@ -28,9 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * DeepSeek 意图解析适配器（NFR-C-012）：OpenAI 兼容请求、JSON 槽位解析与失败回退到 50301 来源。
+ * OpenAI 兼容意图解析适配器（NFR-C-012）：OpenAI 兼容请求、JSON 槽位解析与失败回退到 50301 来源。
  */
-class DeepSeekIntentParserTest {
+class OpenAiCompatibleIntentParserTest {
 
     private static final ZoneOffset BEIJING = ZoneOffset.ofHours(8);
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -95,13 +95,14 @@ class DeepSeekIntentParserTest {
             exchange.close();
         });
 
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         ParsedIntent parsed = parser.parse("明天下午2点去教1楼，至少5个空座，步行10分钟内", context);
 
         assertEquals("Bearer test-deepseek-key", auth.get());
         JsonNode request = objectMapper.readTree(body.get());
         assertEquals("deepseek-chat", request.path("model").asText());
         assertEquals("json_object", request.path("response_format").path("type").asText());
+        assertFalse(request.has("reasoning_effort"), "未配置思考强度时不应发送该字段");
         assertTrue(request.path("messages").get(1).path("content").asText().contains("教1楼"));
         assertTrue(request.path("messages").get(0).path("content").asText().contains("潮汐"));
         assertTrue(request.path("messages").get(0).path("content").asText().contains("绝不是目标楼"));
@@ -122,11 +123,39 @@ class DeepSeekIntentParserTest {
     }
 
     @Test
+    void hy4ProviderSendsReasoningEffortToDisableThinking() throws IOException {
+        AtomicReference<String> body = new AtomicReference<>();
+        String response = completion("{\"date\":\"2026-12-18\",\"slot\":\"S3\",\"building\":\"J1\",\"tide\":false,"
+                + "\"ambiguousSlots\":[],\"invalidSlots\":[]}");
+        SearchProperties properties = propertiesFor(200, response);
+        properties.getAgent().setProvider("hy4");
+        properties.getAgent().setModel("hy4.1-flash");
+        properties.getAgent().setReasoningEffort("none");
+        server.removeContext("/chat/completions");
+        server.createContext("/chat/completions", exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
+        parser.parse("明天第3-4节教1楼有空座吗", context);
+
+        JsonNode request = objectMapper.readTree(body.get());
+        assertEquals("hy4.1-flash", request.path("model").asText());
+        assertEquals("none", request.path("reasoning_effort").asText());
+        assertEquals("json_object", request.path("response_format").path("type").asText());
+    }
+
+    @Test
     void infoIntentAndRoomNoAreParsedAndTideIsSuppressed() throws IOException {
         SearchProperties properties = propertiesFor(200, completion(
                 "{\"intent\":\"ROOM_STATUS\",\"building\":\"J1\",\"roomNo\":\"305\",\"tide\":true,"
                         + "\"ambiguousSlots\":[],\"invalidSlots\":[]}"));
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
 
         ParsedIntent parsed = parser.parse("教1楼305现在有空座吗", context);
 
@@ -142,7 +171,7 @@ class DeepSeekIntentParserTest {
                 "{\"date\":\"2026-12-18\",\"slot\":\"S99\",\"building\":\"不存在楼\",\"minFree\":\"很多\","
                         + "\"ambiguousSlots\":[\"DATE\",\"SLOT\"],\"invalidSlots\":[]}"));
 
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         ParsedIntent parsed = parser.parse("某天去一个空一点的地方", context);
 
         assertNull(parsed.date());
@@ -157,7 +186,7 @@ class DeepSeekIntentParserTest {
         SearchProperties properties = propertiesFor(200, completion(
                 "{\"tide\":false,\"ambiguousSlots\":[],\"invalidSlots\":[]}"));
 
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         ParsedIntent nearby = parser.parse("附近哪里有空的教室", context);
         assertTrue(nearby.tide(), "“附近”应与 deterministic 一致触发潮汐判定");
 
@@ -180,7 +209,7 @@ class DeepSeekIntentParserTest {
                 "{\"startPlace\":\"教1楼\",\"sameBuildingOnly\":true,\"tide\":true,"
                         + "\"ambiguousSlots\":[\"START_PLACE\",\"SAME_BUILDING_ONLY\"],\"invalidSlots\":[]}"));
 
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         ParsedIntent parsed = parser.parse("找个空教室", context);
 
         assertNull(parsed.startPlace());
@@ -214,7 +243,7 @@ class DeepSeekIntentParserTest {
             exchange.close();
         });
 
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         ParsedIntent parsed = parser.parse("从梅二出发，去博二，附近有空教室吗？", aliasContext);
 
         JsonNode request = objectMapper.readTree(body.get());
@@ -246,7 +275,7 @@ class DeepSeekIntentParserTest {
     @Test
     void nonJsonModelContentMapsToIntentParserUnavailable() throws IOException {
         SearchProperties properties = propertiesFor(200, completion("not a json object"));
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         IntentParserUnavailableException error = assertThrows(IntentParserUnavailableException.class,
                 () -> parser.parse("明天去教1楼", context));
         assertTrue(error.getMessage().contains("JSON"));
@@ -254,11 +283,11 @@ class DeepSeekIntentParserTest {
 
     @Test
     void missingCredentialsAndUpstreamErrorsMapToUnavailable() throws IOException {
-        DeepSeekIntentParser noConfig = new DeepSeekIntentParser(new SearchProperties(), objectMapper);
+        OpenAiCompatibleIntentParser noConfig = new OpenAiCompatibleIntentParser(new SearchProperties(), objectMapper);
         assertThrows(IntentParserUnavailableException.class, () -> noConfig.parse("明天去教1楼", context));
 
         SearchProperties properties = propertiesFor(500, "{\"error\":\"boom\"}");
-        DeepSeekIntentParser failing = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser failing = new OpenAiCompatibleIntentParser(properties, objectMapper);
         assertThrows(IntentParserUnavailableException.class, () -> failing.parse("明天去教1楼", context));
     }
 
@@ -266,7 +295,7 @@ class DeepSeekIntentParserTest {
     void malformedJsonResponsesAlsoMapToUnavailable() throws IOException {
         String response = completion("{\"slot\":\"S3\",\"ambiguousSlots\":[}");
         SearchProperties properties = propertiesFor(200, response);
-        DeepSeekIntentParser parser = new DeepSeekIntentParser(properties, objectMapper);
+        OpenAiCompatibleIntentParser parser = new OpenAiCompatibleIntentParser(properties, objectMapper);
         assertThrows(IntentParserUnavailableException.class, () -> parser.parse("明天下午3点去教1楼", context));
     }
 }

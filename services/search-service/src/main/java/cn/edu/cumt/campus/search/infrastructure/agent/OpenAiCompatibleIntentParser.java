@@ -12,7 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
@@ -29,13 +29,15 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * DeepSeek（OpenAI 兼容 Chat Completions）槽位解析适配器（NFR-C-012）。
- * 复用 campus.search.agent.* 配置：base-url / api-key / model / parse-timeout-ms。
+ * OpenAI 兼容 Chat Completions 槽位解析适配器（NFR-C-012）。
+ * 支持 deepseek 与 hy4（如经本地 WorkBuddy 代理接入 Hy4.1 flash）等兼容实现；
+ * 复用 campus.search.agent.* 配置：provider / model / base-url / api-key / reasoning-effort / parse-timeout-ms。
  * 仅让模型输出 JSON 槽位；楼栋等枚举值仍按上下文校验，模型不生成数值。
  */
 @Component
-@ConditionalOnProperty(prefix = "campus.search.agent", name = "provider", havingValue = "deepseek")
-public class DeepSeekIntentParser implements IntentParserPort {
+@ConditionalOnExpression("'${campus.search.agent.provider:deterministic}' == 'deepseek'"
+        + " or '${campus.search.agent.provider:deterministic}' == 'hy4'")
+public class OpenAiCompatibleIntentParser implements IntentParserPort {
 
     private static final Pattern SLOT_CODE = Pattern.compile("^S([1-9]|1[0-2])$");
     private static final Pattern TIDE_KEYWORD = Pattern.compile(
@@ -45,11 +47,13 @@ public class DeepSeekIntentParser implements IntentParserPort {
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
 
-    public DeepSeekIntentParser(SearchProperties properties, ObjectMapper objectMapper) {
+    public OpenAiCompatibleIntentParser(SearchProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         int timeoutMs = Math.max(500, properties.getAgent().getParseTimeoutMs());
+        // 固定 HTTP/1.1：部分本地 OpenAI 兼容代理（如 WorkBuddy 反向代理）不接受默认的 h2c 升级请求
         this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofMillis(timeoutMs))
                 .build();
     }
@@ -57,13 +61,19 @@ public class DeepSeekIntentParser implements IntentParserPort {
     @Override
     public ParsedIntent parse(String message, AgentParseContext context) {
         SearchProperties.Agent config = properties.getAgent();
+        String provider = config.getProvider() == null ? "" : config.getProvider().trim();
         String apiKey = config.getApiKey() == null ? "" : config.getApiKey().trim();
         String baseUrl = config.getBaseUrl() == null ? "" : config.getBaseUrl().trim();
         if (apiKey.isEmpty() || baseUrl.isEmpty()) {
-            throw new IntentParserUnavailableException("DeepSeek 未配置 base-url 或 api-key");
+            throw new IntentParserUnavailableException("模型服务未配置 base-url 或 api-key");
         }
-        String model = config.getModel() == null || config.getModel().isBlank()
-                ? "deepseek-chat" : config.getModel().trim();
+        String model = config.getModel() == null ? "" : config.getModel().trim();
+        if (model.isEmpty() && "deepseek".equalsIgnoreCase(provider)) {
+            model = "deepseek-chat";
+        }
+        if (model.isEmpty()) {
+            throw new IntentParserUnavailableException("模型服务未配置 model");
+        }
         String endpoint = endpoint(baseUrl);
         String prompt = buildPrompt(context, message);
 
@@ -74,6 +84,11 @@ public class DeepSeekIntentParser implements IntentParserPort {
         body.put("max_tokens", 500);
         ObjectNode responseFormat = body.putObject("response_format");
         responseFormat.put("type", "json_object");
+        String reasoningEffort = config.getReasoningEffort() == null
+                ? "" : config.getReasoningEffort().trim();
+        if (!reasoningEffort.isEmpty()) {
+            body.put("reasoning_effort", reasoningEffort);
+        }
         ArrayNode messages = body.putArray("messages");
         messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
         messages.addObject().put("role", "user").put("content", prompt);
@@ -89,12 +104,12 @@ public class DeepSeekIntentParser implements IntentParserPort {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new IntentParserUnavailableException("DeepSeek 调用被中断", ex);
+            throw new IntentParserUnavailableException("模型调用被中断", ex);
         } catch (Exception ex) {
-            throw new IntentParserUnavailableException("DeepSeek 调用超时或连接失败", ex);
+            throw new IntentParserUnavailableException("模型调用超时或连接失败", ex);
         }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IntentParserUnavailableException("DeepSeek 返回非 2xx: " + response.statusCode());
+            throw new IntentParserUnavailableException("模型返回非 2xx: " + response.statusCode());
         }
         String content = extractContent(response.body());
         return parseIntent(content, context, message);
@@ -156,11 +171,11 @@ public class DeepSeekIntentParser implements IntentParserPort {
             root = objectMapper.readTree(responseBody == null ? new byte[0]
                     : responseBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (Exception ex) {
-            throw new IntentParserUnavailableException("DeepSeek 响应解析失败", ex);
+            throw new IntentParserUnavailableException("模型响应解析失败", ex);
         }
         JsonNode content = root == null ? null : root.path("choices").path(0).path("message").path("content");
         if (content == null || !content.isTextual() || content.asText().isBlank()) {
-            throw new IntentParserUnavailableException("DeepSeek 响应缺少 content");
+            throw new IntentParserUnavailableException("模型响应缺少 content");
         }
         return content.asText();
     }

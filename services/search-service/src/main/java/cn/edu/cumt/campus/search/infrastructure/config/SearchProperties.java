@@ -489,10 +489,12 @@ public class SearchProperties {
     }
 
     public static class Agent {
-        /** NFR-C-012 可替换意图解析器提供者：deterministic（默认）| deepseek（OpenAI 兼容 Chat Completions）。 */
+        /** NFR-C-012 可替换意图解析器提供者：deterministic（默认）| deepseek | hy4（后两者走 OpenAI 兼容 Chat Completions）。 */
         private String provider = "deterministic";
         private String model = "";
         private String modelVersion = "";
+        /** 可选思考强度（如 Hy4.1 flash 传 none 关闭思考以适配 3 秒硬超时）；空表示不发送。 */
+        private String reasoningEffort = "";
         private String baseUrl = "";
         private String apiKey = "";
         private int parseTimeoutMs = 3000;
@@ -528,6 +530,14 @@ public class SearchProperties {
 
         public void setModelVersion(String modelVersion) {
             this.modelVersion = modelVersion;
+        }
+
+        public String getReasoningEffort() {
+            return reasoningEffort;
+        }
+
+        public void setReasoningEffort(String reasoningEffort) {
+            this.reasoningEffort = reasoningEffort;
         }
 
         public String getBaseUrl() {
