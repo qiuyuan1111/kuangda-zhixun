@@ -21,6 +21,7 @@ public class GovernanceProperties {
     private final Eligibility eligibility = new Eligibility();
     private final Health health = new Health();
     private final Report report = new Report();
+    private final Agent agent = new Agent();
 
     /**
      * 读取反馈上下文解密密钥。
@@ -110,6 +111,155 @@ public class GovernanceProperties {
      */
     public Report getReport() {
         return report;
+    }
+
+    /**
+     * 读取治理效能 Agent 配置项。
+     *
+     * @return Agent 配置
+     */
+    public Agent getAgent() {
+        return agent;
+    }
+
+    /**
+     * 治理效能 Agent（GEA）配置。
+     */
+    public static class Agent {
+
+        private boolean enabled = true;
+        private Duration proposalTtl = Duration.ofMinutes(10);
+        private boolean llmEnabled = false;
+        private long llmTimeoutMs = 3000;
+        private String llmBaseUrl = "";
+        private String llmApiKey = "";
+        private String llmModel = "deepseek-chat";
+
+        /**
+         * 读取 Agent 总开关。
+         *
+         * @return 是否启用
+         */
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * 设置 Agent 总开关。
+         *
+         * @param enabled 是否启用
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * 读取动作提案有效期。
+         *
+         * @return 有效期
+         */
+        public Duration getProposalTtl() {
+            return proposalTtl;
+        }
+
+        /**
+         * 设置动作提案有效期。
+         *
+         * @param proposalTtl 有效期
+         */
+        public void setProposalTtl(Duration proposalTtl) {
+            this.proposalTtl = proposalTtl == null ? Duration.ofMinutes(10) : proposalTtl;
+        }
+
+        /**
+         * 读取 LLM 解析增强开关。
+         *
+         * @return 是否启用 LLM
+         */
+        public boolean isLlmEnabled() {
+            return llmEnabled;
+        }
+
+        /**
+         * 设置 LLM 解析增强开关。
+         *
+         * @param llmEnabled 是否启用
+         */
+        public void setLlmEnabled(boolean llmEnabled) {
+            this.llmEnabled = llmEnabled;
+        }
+
+        /**
+         * 读取 LLM 超时毫秒。
+         *
+         * @return 超时毫秒
+         */
+        public long getLlmTimeoutMs() {
+            return llmTimeoutMs;
+        }
+
+        /**
+         * 设置 LLM 超时毫秒。
+         *
+         * @param llmTimeoutMs 超时毫秒
+         */
+        public void setLlmTimeoutMs(long llmTimeoutMs) {
+            this.llmTimeoutMs = llmTimeoutMs;
+        }
+
+        /**
+         * 读取 LLM 服务基地址。
+         *
+         * @return 基地址
+         */
+        public String getLlmBaseUrl() {
+            return llmBaseUrl;
+        }
+
+        /**
+         * 设置 LLM 服务基地址。
+         *
+         * @param llmBaseUrl 基地址
+         */
+        public void setLlmBaseUrl(String llmBaseUrl) {
+            this.llmBaseUrl = llmBaseUrl == null ? "" : llmBaseUrl;
+        }
+
+        /**
+         * 读取 LLM 密钥。
+         *
+         * @return 密钥
+         */
+        public String getLlmApiKey() {
+            return llmApiKey;
+        }
+
+        /**
+         * 设置 LLM 密钥。
+         *
+         * @param llmApiKey 密钥
+         */
+        public void setLlmApiKey(String llmApiKey) {
+            this.llmApiKey = llmApiKey == null ? "" : llmApiKey;
+        }
+
+        /**
+         * 读取 LLM 模型名。
+         *
+         * @return 模型名
+         */
+        public String getLlmModel() {
+            return llmModel;
+        }
+
+        /**
+         * 设置 LLM 模型名。
+         *
+         * @param llmModel 模型名
+         */
+        public void setLlmModel(String llmModel) {
+            this.llmModel = llmModel == null ? "deepseek-chat" : llmModel;
+        }
     }
 
     /**

@@ -1,0 +1,15 @@
+[Unit]
+Description=Campus Smart Seat - E module governance-service
+After=network-online.target mysql.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+ExecStart=/opt/campus-e/run.sh
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/opt/campus-e/logs/governance-service.log
+StandardError=append:/opt/campus-e/logs/governance-service.log
+
+[Install]
+WantedBy=multi-user.target

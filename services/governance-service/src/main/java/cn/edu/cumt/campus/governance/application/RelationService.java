@@ -7,6 +7,7 @@ import cn.edu.cumt.campus.governance.domain.GovernanceConstants;
 import cn.edu.cumt.campus.governance.domain.RelationDecisionResult;
 import cn.edu.cumt.campus.governance.domain.RelationItem;
 import cn.edu.cumt.campus.governance.domain.RelationPage;
+import cn.edu.cumt.campus.governance.domain.RelationPreview;
 import cn.edu.cumt.campus.governance.domain.RelationStatus;
 import cn.edu.cumt.campus.governance.domain.StudentPrincipal;
 import cn.edu.cumt.campus.governance.domain.StoredIdempotency;
@@ -135,6 +136,35 @@ public class RelationService {
         log.info("event=ticket_relations route=/api/v1/governance/tickets/{ticketNo}/relations "
                 + "traceId={} status=200 code=0 outcome=SUCCESS", traceId);
         return result == null ? new RelationPage(List.of()) : result;
+    }
+
+    /**
+     * 只读查询工单的重复反馈候选与现有/历史关联记录，不写入任何关联数据。
+     *
+     * @param authorization Authorization 请求头（Bearer 令牌）
+     * @param ticketNo 工单号
+     * @param traceId X-Trace-Id 链路追踪标识
+     * @return 只读预览
+     */
+    public RelationPreview previewRelations(String authorization, String ticketNo, String traceId) {
+        requireAdmin(authorization);
+        requireText(ticketNo, MAX_IDENTIFIER_LENGTH);
+        AdminTicket ticket = ticketRepository.findTicket(ticketNo)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+        Instant from = ticket.createdAt().minus(relationWindow);
+        Instant to = ticket.createdAt().plus(relationWindow);
+        List<String> candidates = relationRepository.findCandidateTicketNos(
+                ticketNo, ticket.roomId(), ticket.layoutVersion(), ticket.posId(),
+                ticket.problemType(), from, to);
+        List<RelationItem> items = relationRepository.findRelationsForTicket(ticketNo).stream()
+                .map(relation -> new RelationItem(
+                        String.valueOf(relation.relationId()),
+                        relation.otherTicketNo(ticketNo),
+                        relation.relationStatus()))
+                .toList();
+        log.info("event=ticket_relation_candidates route=/api/v1/governance/tickets/{ticketNo}/relations "
+                + "traceId={} status=200 code=0 outcome=SUCCESS", traceId);
+        return new RelationPreview(items, candidates);
     }
 
     /**

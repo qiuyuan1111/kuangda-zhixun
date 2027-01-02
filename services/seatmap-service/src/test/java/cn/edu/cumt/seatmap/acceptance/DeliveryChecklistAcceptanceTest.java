@@ -97,20 +97,29 @@ class DeliveryChecklistAcceptanceTest {
                 "<arg>-Xlint:all</arg>", "<arg>-Werror</arg>");
 
         String openapi = Files.readString(REPO.resolve("contracts/openapi/module-d.yaml"), StandardCharsets.UTF_8);
-        assertThat(openapi.lines().filter(line -> line.trim().startsWith("operationId:")).count()).isEqualTo(4);
+        assertThat(openapi.lines().filter(line -> line.trim().startsWith("operationId:")).count()).isEqualTo(7);
         for (String expected : List.of(
                 "  /api/v1/seatmap/rooms/{roomId}:",
                 "  /api/v1/seatmap/rooms/{roomId}/stream:",
                 "  /api/v1/seatmap/rooms/{roomId}/replay:",
                 "  /api/v1/seatmap/rooms/{roomId}/feedback-contexts:",
+                "  /api/v1/seatmap/agent-tools/rooms/{roomId}/availability:",
+                "  /api/v1/seatmap/agent-tools/rooms/{roomId}/seat-map:",
+                "  /api/v1/seatmap/agent-tools/rooms/{roomId}/context:",
                 "operationId: IF_D_01",
                 "operationId: IF_D_02",
                 "operationId: IF_D_03",
                 "operationId: D_API_05",
+                "operationId: D_API_06",
+                "operationId: D_API_07",
+                "operationId: D_API_08",
                 "x-interface-id: IF-D-01",
                 "x-interface-id: IF-D-02",
                 "x-interface-id: IF-D-03",
                 "x-interface-id: D-API-05",
+                "x-interface-id: D-API-06",
+                "x-interface-id: D-API-07",
+                "x-interface-id: D-API-08",
                 "DetailResponse:",
                 "Detail:",
                 "Seat:",

@@ -150,9 +150,17 @@ public final class SeatStreamService {
     private final Audit audit;
     private final Clock clock;
     private final Duration recheck;
+    private final java.util.function.ToLongFunction<RoomSlot> revision;
 
     public SeatStreamService(SeatMapQuery.EligibilityPort eligibility, Pages pages, Projection projection,
                              Audit audit, Clock clock, Duration recheck) {
+        this(eligibility, pages, projection, audit, clock, recheck, ignored -> 0L);
+    }
+
+    public SeatStreamService(SeatMapQuery.EligibilityPort eligibility, Pages pages, Projection projection,
+                             Audit audit, Clock clock, Duration recheck,
+                             java.util.function.ToLongFunction<RoomSlot> revision) {
+        this.revision = Objects.requireNonNull(revision);
         this.eligibility = Objects.requireNonNull(eligibility);
         this.pages = Objects.requireNonNull(pages);
         this.projection = Objects.requireNonNull(projection);
@@ -190,6 +198,8 @@ public final class SeatStreamService {
         }
         StreamPage page = found.page();
         var requested = new RoomSlot(roomId, page.date(), page.slot());
+        // 复核前读取序号，HTTP 请求在途时出现的通知会在下一次轮询被看到。
+        long checked = revision.applyAsLong(requested);
         RoomEligibility allowed;
         try {
             var decision = eligibility.lookup(requested, traceId);
@@ -221,7 +231,7 @@ public final class SeatStreamService {
         if (!covers(page, state)) {
             return deny(traceId, caller, roomId, Denial.PAGE_CONFLICT, now);
         }
-        return new Opened(new Session(caller, roomId, pageId, traceId, page, allowed, clock.instant()));
+        return new Opened(new Session(caller, roomId, pageId, traceId, page, allowed, clock.instant(), checked));
     }
 
     private OpenResult deny(UUID traceId, Caller caller, String roomId, Denial denial, Instant now) {
@@ -245,12 +255,16 @@ public final class SeatStreamService {
         private final Map<String, Cause> lastCauses = new HashMap<>();
         private volatile RoomEligibility eligible;
         private Instant nextAuth;
+        private long checkedRevision;
+        private final RoomSlot roomSlot;
         private Source lastSource;
         private Instant lastLatest;
         private volatile boolean finished;
 
         private Session(Caller caller, String roomId, String pageId, UUID traceId, StreamPage page,
-                        RoomEligibility eligible, Instant openedAt) {
+                        RoomEligibility eligible, Instant openedAt, long checked) {
+            this.checkedRevision = checked;
+            this.roomSlot = new RoomSlot(roomId, page.date(), page.slot());
             this.caller = caller;
             this.roomId = roomId;
             this.pageId = pageId;
@@ -304,11 +318,13 @@ public final class SeatStreamService {
             if (!now.isBefore(eligible.validTo().toInstant())) {
                 return close(now, "SLOT_ENDED");
             }
-            if (!now.isBefore(nextAuth)) {
+            long observed = revision.applyAsLong(roomSlot);
+            if (observed != checkedRevision || !now.isBefore(nextAuth)) {
                 List<StreamEvent> refused = recheck(now);
                 if (refused != null) {
                     return refused;
                 }
+                checkedRevision = observed;
             }
             Current current;
             try {
@@ -460,7 +476,7 @@ public final class SeatStreamService {
         private Cause causeOf(SeatObservation row, Instant now) {
             if (row.invalidType() != null && row.signalAt() != null) {
                 Instant since = row.signalAt();
-                if (!since.isBefore(eligible.validFrom().toInstant()) && !since.isAfter(now)) {
+                if (eligible.includesObservation(since, now)) {
                     InvalidType type = invalidType(row.invalidType());
                     if (type != null) {
                         return new Cause(type, since);

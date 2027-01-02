@@ -365,6 +365,68 @@ export async function downloadReport(downloadUrl: string): Promise<Blob> {
   return response.blob()
 }
 
+export interface AgentProposal {
+  proposalId: string
+  sessionId: string
+  operatorId: string
+  action: string
+  targetRef: string | null
+  paramsJson: string
+  reason: string
+  riskNote: string | null
+  status: string
+  expiresAt: string
+  createdAt: string
+  decidedAt: string | null
+  decidedBy: string | null
+  resultJson: string | null
+}
+
+export interface AgentToolCall {
+  tool: string
+  params: Record<string, unknown>
+  status: string
+  durationMs: number
+  summary: string
+}
+
+export interface AgentMessageResult {
+  sessionId: string
+  intent: string
+  reply: string
+  degraded: boolean
+  toolCalls: AgentToolCall[]
+  proposal: AgentProposal | null
+}
+
+export function createAgentSession() {
+  return apiPost<{ sessionId: string }>('/api/v1/governance/agent/sessions', {}, { role: 'GOVERNANCE_ADMIN' })
+}
+
+export function sendAgentMessage(sessionId: string, message: string) {
+  return apiPost<AgentMessageResult>(
+    `/api/v1/governance/agent/sessions/${encodeURIComponent(sessionId)}/messages`,
+    { message },
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export function confirmAgentProposal(proposalId: string) {
+  return apiPost<AgentProposal>(
+    `/api/v1/governance/agent/proposals/${encodeURIComponent(proposalId)}/confirm`,
+    {},
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
+export function rejectAgentProposal(proposalId: string) {
+  return apiPost<AgentProposal>(
+    `/api/v1/governance/agent/proposals/${encodeURIComponent(proposalId)}/reject`,
+    {},
+    { role: 'GOVERNANCE_ADMIN' },
+  )
+}
+
 export const PROBLEM_TYPE_OPTIONS: Array<{ value: ProblemType; label: string }> = [
   { value: 'DAMAGED', label: '座位损坏' },
   { value: 'FACILITY', label: '公共设施问题' },

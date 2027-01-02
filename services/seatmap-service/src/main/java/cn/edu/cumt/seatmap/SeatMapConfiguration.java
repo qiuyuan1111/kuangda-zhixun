@@ -12,6 +12,7 @@ import cn.edu.cumt.seatmap.application.SeatMapReplay;
 import cn.edu.cumt.seatmap.application.SeatStreamService;
 import cn.edu.cumt.seatmap.application.ProjectionSyncService;
 import cn.edu.cumt.seatmap.application.SeatMapQuery;
+import cn.edu.cumt.seatmap.infrastructure.AgentToolsConfiguration;
 import cn.edu.cumt.seatmap.infrastructure.AesGcmFeedbackContextSigner;
 import cn.edu.cumt.seatmap.infrastructure.EventJsonParser;
 import cn.edu.cumt.seatmap.infrastructure.JdbcAccessAudit;
@@ -26,6 +27,7 @@ import cn.edu.cumt.seatmap.infrastructure.RedisFeedbackIdempotency;
 import cn.edu.cumt.seatmap.infrastructure.ReplayLayouts;
 import cn.edu.cumt.seatmap.infrastructure.RedisPageMappings;
 import cn.edu.cumt.seatmap.infrastructure.ResourceCatalog;
+import cn.edu.cumt.seatmap.infrastructure.EligibilityEventConsumer;
 import cn.edu.cumt.seatmap.infrastructure.ResourceEligibilityClient;
 import cn.edu.cumt.seatmap.infrastructure.SeatMapEventConsumer;
 import cn.edu.cumt.seatmap.infrastructure.SeatMapKafkaConfiguration;
@@ -49,7 +51,8 @@ import java.util.concurrent.TimeUnit;
 
 /** 认证层提供 IdentityResolver 与使用 SERVICE_D 的 ResourceEligibilityClient。 */
 @Configuration(proxyBeanMethods = false)
-@Import({DetailController.class, DetailErrorAdvice.class, StreamController.class, SeatMapKafkaConfiguration.class})
+@Import({DetailController.class, DetailErrorAdvice.class, StreamController.class, SeatMapKafkaConfiguration.class,
+        AgentToolsConfiguration.class})
 public class SeatMapConfiguration {
     @Bean
     RedisPageMappings seatMapPages(StringRedisTemplate redis,
@@ -155,10 +158,16 @@ public class SeatMapConfiguration {
     }
 
     @Bean
+    EligibilityEventConsumer eligibilityEventConsumer(EventJsonParser parser, ResourceCatalog catalog) {
+        return new EligibilityEventConsumer(parser, catalog);
+    }
+
+    @Bean
     SeatStreamService seatStreamService(ResourceEligibilityClient resource, RedisPageMappings pages,
+                                        ResourceCatalog catalog,
                                         JdbcStreamProjection projection, JdbcStreamAudit audit, Clock clock,
                                         @Value("${seatmap.stream.recheck:PT2S}") String recheck) {
-        return new SeatStreamService(resource, pages, projection, audit, clock, Duration.parse(recheck));
+        return new SeatStreamService(resource, pages, projection, audit, clock, Duration.parse(recheck), catalog::eligibilityRevision);
     }
 
     @Bean(destroyMethod = "close")

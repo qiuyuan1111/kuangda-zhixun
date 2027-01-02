@@ -117,6 +117,7 @@ public class HealthEventMessageListener {
      * @return 处理结果或查询结果
      */
     public Optional<HealthEvent> process(String message, String expectedEventType, String expectedSource) {
+        long startedNanos = System.nanoTime();
         ParsedEvent parsed;
         try {
             parsed = parse(message, expectedEventType, expectedSource);
@@ -140,8 +141,10 @@ public class HealthEventMessageListener {
                     return Optional.<HealthEvent>empty();
                 }
                 Optional<HealthEvent> event = healthDiagnosisService.recordSignalInTransaction(parsed.signal());
-                log.info("event=health_kafka_consumed eventType={} source={} eventId={} traceId={} outcome=SUCCESS",
-                        parsed.eventType(), parsed.sourceModule(), parsed.eventId(), parsed.traceId());
+                log.info("event=health_kafka_consumed eventType={} source={} eventId={} traceId={} "
+                                + "durationMs={} outcome=SUCCESS",
+                        parsed.eventType(), parsed.sourceModule(), parsed.eventId(), parsed.traceId(),
+                        elapsedMs(startedNanos));
                 return event;
             });
             return result == null ? Optional.empty() : result;
@@ -157,10 +160,14 @@ public class HealthEventMessageListener {
                     expectedEventType, e.errorCode().code());
             throw e;
         } catch (RuntimeException e) {
-            log.warn("Health event processing failed, will retry eventType={} error={}",
-                    expectedEventType, e.getClass().getSimpleName());
+            log.warn("Health event processing failed, will retry eventType={} durationMs={} error={}",
+                    expectedEventType, elapsedMs(startedNanos), e.getClass().getSimpleName());
             throw e;
         }
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     private ParsedEvent parse(String message, String expectedEventType, String expectedSource)
