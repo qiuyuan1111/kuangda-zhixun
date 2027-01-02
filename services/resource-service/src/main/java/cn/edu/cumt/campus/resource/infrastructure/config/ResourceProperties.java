@@ -16,6 +16,7 @@ public class ResourceProperties {
     private Auth auth = new Auth();
     private Collector collector = new Collector();
     private Agent agent = new Agent();
+    private Showcase showcase = new Showcase();
 
     public Storage getStorage() {
         return storage;
@@ -47,6 +48,14 @@ public class ResourceProperties {
 
     public void setAgent(Agent agent) {
         this.agent = agent;
+    }
+
+    public Showcase getShowcase() {
+        return showcase;
+    }
+
+    public void setShowcase(Showcase showcase) {
+        this.showcase = showcase;
     }
 
     public static class Storage {
@@ -406,5 +415,65 @@ public class ResourceProperties {
         public void setPromptVersion(String promptVersion) { this.promptVersion = promptVersion; }
         public String getWorkDir() { return workDir; }
         public void setWorkDir(String workDir) { this.workDir = workDir; }
+    }
+
+    /**
+     * 固定展示教室覆盖配置（默认关闭，仅通过外部部署配置启用，不改动历史数据库记录）。
+     */
+    public static class Showcase {
+        private boolean enabled = false;
+        private String layoutsFile = "";
+        private int layoutVersion = 1;
+        private String noticeVersionPrefix = "SHOWCASE-FIXED";
+        private String publishedAt = "2026-12-30T12:00:00Z";
+        private List<String> alwaysOpenRooms = List.of();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getLayoutsFile() {
+            return layoutsFile;
+        }
+
+        public void setLayoutsFile(String layoutsFile) {
+            this.layoutsFile = layoutsFile;
+        }
+
+        public int getLayoutVersion() {
+            return layoutVersion;
+        }
+
+        public void setLayoutVersion(int layoutVersion) {
+            this.layoutVersion = layoutVersion;
+        }
+
+        public String getNoticeVersionPrefix() {
+            return noticeVersionPrefix;
+        }
+
+        public void setNoticeVersionPrefix(String noticeVersionPrefix) {
+            this.noticeVersionPrefix = noticeVersionPrefix;
+        }
+
+        public String getPublishedAt() {
+            return publishedAt;
+        }
+
+        public void setPublishedAt(String publishedAt) {
+            this.publishedAt = publishedAt;
+        }
+
+        public List<String> getAlwaysOpenRooms() {
+            return alwaysOpenRooms;
+        }
+
+        public void setAlwaysOpenRooms(List<String> alwaysOpenRooms) {
+            this.alwaysOpenRooms = alwaysOpenRooms;
+        }
     }
 }

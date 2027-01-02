@@ -4,6 +4,7 @@ import cn.edu.cumt.campus.resource.domain.exception.BizException;
 import cn.edu.cumt.campus.resource.domain.exception.ErrorCode;
 import cn.edu.cumt.campus.resource.domain.model.ApiTimeFormat;
 import cn.edu.cumt.campus.resource.domain.policy.EligibilityPolicy;
+import cn.edu.cumt.campus.resource.infrastructure.config.ShowcaseOverrideProvider;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.BuildingEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.ClassroomEntity;
 import cn.edu.cumt.campus.resource.infrastructure.persistence.entity.NoticeScopeStateEntity;
@@ -63,19 +64,22 @@ public class EligibilityQueryUseCase {
     private final RoomSlotEligibilityRepository roomSlotEligibilityRepository;
     private final OpeningRuleRepository openingRuleRepository;
     private final ObjectMapper objectMapper;
+    private final ShowcaseOverrideProvider showcaseOverrideProvider;
 
     public EligibilityQueryUseCase(BuildingRepository buildingRepository,
                                    ClassroomRepository classroomRepository,
                                    NoticeScopeStateRepository scopeStateRepository,
                                    RoomSlotEligibilityRepository roomSlotEligibilityRepository,
                                    OpeningRuleRepository openingRuleRepository,
-                                   ObjectMapper objectMapper) {
+                                   ObjectMapper objectMapper,
+                                   ShowcaseOverrideProvider showcaseOverrideProvider) {
         this.buildingRepository = buildingRepository;
         this.classroomRepository = classroomRepository;
         this.scopeStateRepository = scopeStateRepository;
         this.roomSlotEligibilityRepository = roomSlotEligibilityRepository;
         this.openingRuleRepository = openingRuleRepository;
         this.objectMapper = objectMapper;
+        this.showcaseOverrideProvider = showcaseOverrideProvider;
     }
 
     /**
@@ -164,24 +168,34 @@ public class EligibilityQueryUseCase {
 
             RoomSlotEligibilityEntity slotElig = roomEligMap.get(room.getRoomId());
             boolean listedAvailable = slotElig != null && slotElig.isListedAvailable();
-            snapshotFingerprints.put("elig:" + room.getRoomId(), slotElig == null ? "NONE"
-                    : slotElig.isListedAvailable() + ":" + slotElig.getNoticeId() + ":"
-                    + slotElig.getNoticeVersion() + ":" + slotElig.getCapturedAt() + ":"
-                    + slotElig.getValidFrom() + ":" + slotElig.getValidTo());
-
-            EligibilityPolicy.Decision decision = EligibilityPolicy.evaluate(
-                    buildingEnabled,
-                    room.isEnabled(),
-                    room.isTemporarilyClosed(),
-                    scopeState != null ? scopeState.getSourceStatus() : null,
-                    scopeState != null ? scopeState.getActiveNoticeVersion() : null,
-                    scopeState != null && scopeState.isActiveIsZeroEmpty(),
-                    scopeState != null ? scopeState.getActiveValidFrom() : null,
-                    scopeState != null ? scopeState.getActiveValidTo() : null,
-                    listedAvailable,
-                    now,
-                    priorityOrder
-            );
+            EligibilityPolicy.Decision decision;
+            if (showcaseOverrideProvider.isAlwaysOpenRoom(room.getRoomId())
+                    && buildingEnabled
+                    && room.isEnabled()
+                    && !room.isTemporarilyClosed()) {
+                decision = showcaseOverrideProvider.buildAlwaysOpenDecision(date, now);
+                snapshotFingerprints.put("elig:" + room.getRoomId(),
+                        "SHOWCASE:" + decision.noticeVersion() + ":"
+                                + decision.validFrom() + ":" + decision.validTo());
+            } else {
+                snapshotFingerprints.put("elig:" + room.getRoomId(), slotElig == null ? "NONE"
+                        : slotElig.isListedAvailable() + ":" + slotElig.getNoticeId() + ":"
+                        + slotElig.getNoticeVersion() + ":" + slotElig.getCapturedAt() + ":"
+                        + slotElig.getValidFrom() + ":" + slotElig.getValidTo());
+                decision = EligibilityPolicy.evaluate(
+                        buildingEnabled,
+                        room.isEnabled(),
+                        room.isTemporarilyClosed(),
+                        scopeState != null ? scopeState.getSourceStatus() : null,
+                        scopeState != null ? scopeState.getActiveNoticeVersion() : null,
+                        scopeState != null && scopeState.isActiveIsZeroEmpty(),
+                        scopeState != null ? scopeState.getActiveValidFrom() : null,
+                        scopeState != null ? scopeState.getActiveValidTo() : null,
+                        listedAvailable,
+                        now,
+                        priorityOrder
+                );
+            }
             snapshotFingerprints.put("decision:" + room.getRoomId(),
                     decision.eligibility() + ":" + (decision.reason() == null ? "" : decision.reason())
                             + ":" + (decision.noticeVersion() == null ? "" : decision.noticeVersion()));
@@ -276,19 +290,28 @@ public class EligibilityQueryUseCase {
                 .findByRoomIdAndTargetDateAndPeriodPair(room.getRoomId(), date, periodPair)
                 .orElse(null);
 
-        EligibilityPolicy.Decision decision = EligibilityPolicy.evaluate(
-                building.isEnabled(),
-                room.isEnabled(),
-                room.isTemporarilyClosed(),
-                scopeState != null ? scopeState.getSourceStatus() : null,
-                scopeState != null ? scopeState.getActiveNoticeVersion() : null,
-                scopeState != null && scopeState.isActiveIsZeroEmpty(),
-                scopeState != null ? scopeState.getActiveValidFrom() : null,
-                scopeState != null ? scopeState.getActiveValidTo() : null,
-                slotElig != null && slotElig.isListedAvailable(),
-                Instant.now(),
-                priorityOrder
-        );
+        Instant now = Instant.now();
+        EligibilityPolicy.Decision decision;
+        if (showcaseOverrideProvider.isAlwaysOpenRoom(room.getRoomId())
+                && building.isEnabled()
+                && room.isEnabled()
+                && !room.isTemporarilyClosed()) {
+            decision = showcaseOverrideProvider.buildAlwaysOpenDecision(date, now);
+        } else {
+            decision = EligibilityPolicy.evaluate(
+                    building.isEnabled(),
+                    room.isEnabled(),
+                    room.isTemporarilyClosed(),
+                    scopeState != null ? scopeState.getSourceStatus() : null,
+                    scopeState != null ? scopeState.getActiveNoticeVersion() : null,
+                    scopeState != null && scopeState.isActiveIsZeroEmpty(),
+                    scopeState != null ? scopeState.getActiveValidFrom() : null,
+                    scopeState != null ? scopeState.getActiveValidTo() : null,
+                    slotElig != null && slotElig.isListedAvailable(),
+                    now,
+                    priorityOrder
+            );
+        }
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("roomId", room.getRoomId());

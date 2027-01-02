@@ -114,3 +114,10 @@ campus:
       max-steps: ${RESOURCE_AGENT_MAX_STEPS:4}
       prompt-version: ${RESOURCE_AGENT_PROMPT_VERSION:RESOURCE-COPILOT-V1.0}
       work-dir: ${RESOURCE_AGENT_WORK_DIR:./data/agent}
+    showcase:
+      enabled: ${SHOWCASE_ENABLED:false}
+      layouts-file: ${SHOWCASE_LAYOUTS_FILE:}
+      layout-version: ${SHOWCASE_LAYOUT_VERSION:1}
+      notice-version-prefix: ${SHOWCASE_NOTICE_VERSION_PREFIX:SHOWCASE-FIXED}
+      published-at: ${SHOWCASE_PUBLISHED_AT:2026-12-30T12:00:00Z}
+      always-open-rooms: []
