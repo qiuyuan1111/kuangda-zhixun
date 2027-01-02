@@ -7,6 +7,9 @@ import httpx
 
 # Presets support Responses and function calling. They do not imply billing eligibility.
 OPENAI_MODEL = "gpt-5.4-mini"
+DEEPSEEK_MODEL = "deepseek-flash"
+BASE_URLS = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com"}
+DEFAULTS = {"deepseek": DEEPSEEK_MODEL, "openai": OPENAI_MODEL}
 PRESETS = {
     OPENAI_MODEL: "推荐 · 日常巡检",
     "gpt-5.4-mini-2026-03-17": "固定版本",
@@ -46,7 +49,14 @@ def retired(model):
     return bool(shutdown and shutdown <= datetime.now(UTC).date().isoformat())
 
 
-def catalog():
+def catalog(provider="openai"):
+    if provider == "deepseek":
+        return {
+            "default": DEEPSEEK_MODEL,
+            "presets": {DEEPSEEK_MODEL: "推荐 · 日常巡检", "deepseek-v4-pro": "复杂分析"},
+            "shutdown": {},
+            "retired": [],
+        }
     return {
         "default": OPENAI_MODEL,
         "presets": PRESETS,
@@ -55,7 +65,12 @@ def catalog():
     }
 
 
-def list_text_models(key, transport=None):
+def list_text_models(key, transport=None, *, provider="openai"):
+    pattern = (
+        r"deepseek-[a-z0-9][a-z0-9.-]{0,110}"
+        if provider == "deepseek"
+        else r"gpt-(?:[4-9]|[1-9][0-9])[a-z0-9.-]{0,114}"
+    )
     # No inference, project identifiers, model owners or provider error bodies in the reply.
     with httpx.Client(
         timeout=httpx.Timeout(10, connect=4),
@@ -65,7 +80,7 @@ def list_text_models(key, transport=None):
     ) as client:
         result = (
             client.get(
-                "https://api.openai.com/v1/models",
+                BASE_URLS[provider] + "/models",
                 headers={"Authorization": "Bearer " + key.get_secret_value()},
             )
             .raise_for_status()
@@ -79,7 +94,7 @@ def list_text_models(key, transport=None):
             for row in result["data"]
             if isinstance(row, dict)
             and isinstance(name := row.get("id"), str)
-            and re.fullmatch(r"gpt-(?:[4-9]|[1-9][0-9])[a-z0-9.-]{0,114}", name)
+            and re.fullmatch(pattern, name)
             and not re.search(
                 r"-(audio|realtime|transcribe|tts|image|search|codex|deep-research|sk-)", name
             )

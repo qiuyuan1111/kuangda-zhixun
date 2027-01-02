@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import httpx
 
 from .checks import seat_checks, time_checks
-from .models import OPENAI_MODEL
+from .models import BASE_URLS, DEFAULTS
 
 GUIDE = """你在分析一份教室录像回放。你只选择下一项检查，必须调用一个所提供的工具。
 缺帧、故障优先排查时序。无故障时优先解决可通过画面复查的疑点，关注已有人或物品却转为不确定的情况。
@@ -96,10 +96,10 @@ def locate(tool, channels, frame):
 
 class Planner:
     def __init__(self, provider="rules", model=None, transport=None, *, key=None):
-        if provider not in ("openai", "rules"):
+        if provider != "rules" and provider not in DEFAULTS:
             raise ValueError("未知的分析方式")
         self.provider = provider
-        self.model = (model or OPENAI_MODEL) if provider == "openai" else ""
+        self.model = (model or DEFAULTS[provider]) if provider != "rules" else ""
         self.transport = transport
         self._key = key
 
@@ -137,20 +137,21 @@ class Planner:
             }
             for t in options
         ]
-        if self.provider != "openai" or not self._key:
+        if self.provider == "rules" or not self._key:
             raise ValueError("模型未启用或缺少服务端凭据")
         with httpx.Client(
-            timeout=httpx.Timeout(35, connect=2), trust_env=False, transport=self.transport
+            timeout=httpx.Timeout(35, connect=6), trust_env=False, transport=self.transport
         ) as client:
             response = client.post(
-                "https://api.openai.com/v1/responses",
+                BASE_URLS[self.provider] + "/responses",
                 headers={"Authorization": "Bearer " + self._key.get_secret_value()},
                 json={
                     "model": self.model,
                     "instructions": GUIDE,
                     "input": summary,
                     "store": False,
-                    "max_output_tokens": 768,
+                    "max_output_tokens": 96 if self.provider == "deepseek" else 768,
+                    **({"reasoning": {"effort": "none"}} if self.provider == "deepseek" else {}),
                     "tool_choice": "required",
                     "parallel_tool_calls": False,
                     "tools": [{"type": "function", "strict": True, **t} for t in tools],
